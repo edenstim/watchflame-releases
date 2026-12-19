@@ -62,6 +62,14 @@ footer div { display: flex; align-items: center; gap: 8px; }
 footer .links { gap: 20px; }
 footer a { color: var(--muted); }
 
+.new { max-width: 900px; margin: 0 auto; }
+.new h2 { margin-bottom: 6px; }
+.releases { display: flex; flex-direction: column; gap: 12px; margin: 24px 0 14px; }
+.rel { background: var(--bg1); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; }
+.rel-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.rel-head b { color: var(--accent2); }
+.rel p { margin: 8px 0 0; color: #ddd2c8; font-size: 15px; }
+
 /* Terms and privacy */
 .doc { max-width: 760px; margin: 0 auto; padding: 50px 6vw 80px; }
 .doc h1 { font-size: 38px; }

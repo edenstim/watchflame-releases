@@ -4,7 +4,7 @@
 
 Watchflame is a voice chat, text chat and screen sharing app made by Mineral Heights LLC ("we", "us"). This page explains what information Watchflame handles, where it goes, and the choices you have. We've tried to keep it short and plain.
 
-**The short version:** Watchflame has no ads, no analytics and no tracking. We don't sell your data and never will. Most of what you do in Watchflame stays between you, the people you talk to, and whoever hosts the server you're on.
+**The short version:** the Watchflame app has no ads, no analytics and no tracking. Our website counts visits anonymously, without cookies. We don't sell your data and never will. Most of what you do in Watchflame stays between you, the people you talk to, and whoever hosts the server you're on.
 
 ## How Watchflame works
 
@@ -51,11 +51,12 @@ Stripe's privacy policy explains how it handles your information: https://stripe
 - **YouTube and Twitch:** if you use Watch together with a YouTube or Twitch video, their players load inside the app, and those companies' own privacy policies apply.
 - **Link previews:** when someone posts a link, the app may load that web page to show a preview.
 - **Updates:** the app checks GitHub for new versions and downloads updates from there.
+- **Our website:** www.watchflame.net uses GoatCounter to count visits and download clicks. It records the page, where you came from, your browser and screen size, and your country, but no cookies, no IP addresses kept, and nothing that identifies you or follows you to other sites.
 
 ## What we don't do
 
 - We don't sell, rent or trade your information.
-- We don't show ads, use analytics, or track you across apps or websites.
+- We don't show ads, put analytics in the app, or track you across apps or websites.
 - We don't read your DMs. They're encrypted so that we can't.
 
 ## Your choices

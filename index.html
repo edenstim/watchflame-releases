@@ -16,6 +16,7 @@
   <a class="brand" href="./"><img src="icon.png" alt="" width="32" height="32"> Watchflame</a>
   <nav>
     <a href="#features">Features</a>
+    <a href="#new">What's new</a>
     <a href="#plus">Plus</a>
     <a href="#faq">FAQ</a>
     <a class="btn small" href="#download" data-dl>Download</a>
@@ -45,8 +46,15 @@
     <div class="card"><div class="ico">🎬</div><h3>Clips and replay</h3><p>Missed the play? Save the last moments of a share and post the clip straight to chat, thumbnail and all.</p></div>
     <div class="card"><div class="ico">📅</div><h3>Game night, planned</h3><p>Weekly hangouts with Going / Maybe / Can't, reminders, and a ping with a Join button when your friends turn up.</p></div>
     <div class="card"><div class="ico">💬</div><h3>Chat and DMs</h3><p>Channels, replies, reactions, custom emoji, images and files. Direct messages are end-to-end encrypted.</p></div>
-    <div class="card"><div class="ico">🛡️</div><h3>Roles and safety</h3><p>Owners, admins and moderators, private channels, stage channels, and recording that's always visible, with a way to opt out.</p></div>
+    <div class="card"><div class="ico">🛡️</div><h3>Roles, safety and teams</h3><p>Admins, moderators, private channels and visible recording. Guest links that open one channel and expire, message retention, legal hold and audit exports.</p></div>
   </div>
+</section>
+
+<section id="new" class="new" hidden>
+  <h2>What's new</h2>
+  <p class="muted">Watchflame updates itself, so you always have the latest.</p>
+  <div class="releases" id="releases"></div>
+  <p class="small"><a href="https://github.com/edenstim/watchflame-releases/releases">Every release</a></p>
 </section>
 
 <section id="plus" class="plus">
@@ -84,17 +92,48 @@
 </footer>
 
 <script>
-// The download buttons go straight to the newest installer.
-fetch('https://api.github.com/repos/edenstim/watchflame-releases/releases/latest')
+// The newest releases: the download buttons go to the newest installer, and "What's new" lists the latest notes.
+fetch('https://api.github.com/repos/edenstim/watchflame-releases/releases?per_page=10')
   .then((r) => r.json())
-  .then((rel) => {
+  .then((list) => {
+    const rels = (Array.isArray(list) ? list : []).filter((r) => !r.draft && !r.prerelease);
+    const rel = rels[0];
+    if (!rel) return;
     const a = (rel.assets || []).find((x) => /x64-setup\.exe$/i.test(x.name));
-    if (!a) return;
-    document.querySelectorAll('[data-dl]').forEach((el) => { el.href = a.browser_download_url; });
-    const mb = Math.round(a.size / 1048576);
-    document.getElementById('dl-note').textContent = `Free · Version ${rel.tag_name.replace(/^v/, '')} · ${mb} MB · Windows 10 and 11 · updates itself`;
+    if (a) {
+      document.querySelectorAll('[data-dl]').forEach((el) => { el.href = a.browser_download_url; });
+      const mb = Math.round(a.size / 1048576);
+      document.getElementById('dl-note').textContent = `Free · Version ${rel.tag_name.replace(/^v/, '')} · ${mb} MB · Windows 10 and 11 · updates itself`;
+    }
+    const box = document.getElementById('releases');
+    for (const r of rels.slice(0, 4)) {
+      const notes = (r.body || '').trim();
+      if (!notes) continue;
+      const card = document.createElement('article');
+      card.className = 'rel';
+      const head = document.createElement('div');
+      head.className = 'rel-head';
+      const v = document.createElement('b');
+      v.textContent = `Version ${r.tag_name.replace(/^v/, '')}`;
+      const d = document.createElement('span');
+      d.className = 'muted small';
+      d.textContent = new Date(r.published_at).toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' });
+      head.append(v, d);
+      const p = document.createElement('p');
+      p.textContent = notes.length > 420 ? `${notes.slice(0, 400).replace(/\s+\S*$/, '')}…` : notes;
+      card.append(head, p);
+      box.append(card);
+    }
+    if (box.children.length) document.getElementById('new').hidden = false;
   })
   .catch(() => {});
 </script>
+<script>
+// Download clicks, counted by GoatCounter (no cookies).
+document.querySelectorAll('[data-dl]').forEach((el) => el.addEventListener('click', () => {
+  window.goatcounter?.count?.({ path: 'download-click', title: 'Download clicked', event: true });
+}));
+</script>
+<script data-goatcounter="https://watchflame.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
 </body>
 </html>
