@@ -34,7 +34,7 @@ h3 { margin: 6px 0 6px; font-size: 19px; }
 .shot img { width: 100%; height: auto; border-radius: 14px; border: 1px solid var(--line); box-shadow: 0 40px 100px -30px #000, 0 0 80px -30px var(--accent); display: block; }
 
 .features { text-align: center; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; max-width: 1200px; margin: 0 auto; text-align: left; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; max-width: 1200px; margin: 0 auto; text-align: left; }
 .card { background: var(--bg1); border: 1px solid var(--line); border-radius: 14px; padding: 24px; }
 .card p { margin: 0; color: var(--muted); font-size: 15px; }
 .ico { font-size: 28px; }
@@ -68,7 +68,9 @@ footer a { color: var(--muted); }
 .doc h2 { font-size: 24px; margin: 36px 0 10px; }
 .doc p, .doc li { color: #ddd2c8; }
 
+@media (max-width: 960px) { .grid { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 640px) {
+  .grid { grid-template-columns: 1fr; }
   .top nav a:not(.btn) { display: none; }
   section { padding: 56px 5vw; }
 }
