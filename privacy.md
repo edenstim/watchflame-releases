@@ -23,6 +23,7 @@ Who hosts a server affects who stores its content, so keep that in mind when you
 - your account keys, locked with your password or recovery code so that we can't read them
 - your display name and profile picture
 - the list of servers you've saved, so your other PCs can see them
+- the date you were last online (just the day), so we can count how many accounts are active
 
 We never see or store your actual password.
 
@@ -39,6 +40,8 @@ We never see or store your actual password.
 **Connection information.** Like any internet service, our VPS and relay see your IP address while you're connected. We use it only to deliver your connection. The VPS keeps short operational logs, for example when a server starts or when a Plus checkout is opened, to keep things running and fix problems. They hold no message content, and the oldest are deleted automatically as new ones come in.
 
 **Usage numbers.** For servers we host, we count roughly how much data each server uses each month and when it was last used. That's so we can keep costs under control and put unused servers to sleep.
+
+**Counting installs.** Once a day the app tells our VPS it's in use. It sends a random number made on your PC when you first run Watchflame, and the app's version. That number isn't linked to your account, your name or anything else about you, and we keep only the first and last day we heard from it, to count how many copies of Watchflame are in use and which versions they run. We forget it after 400 days without a ping.
 
 ## Payments
 
