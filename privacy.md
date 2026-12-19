@@ -81,4 +81,4 @@ If we change this policy, we'll update the date at the top. For important change
 ## Contact
 
 Mineral Heights LLC, Missouri, USA
-Email: support@mineralheights.net
+Email: support@watchflame.net
