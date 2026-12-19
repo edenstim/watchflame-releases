@@ -6,7 +6,7 @@ Voice chat, text chat and screen sharing for gaming groups and small communities
 
 Watchflame is free. Watchflame Plus ($3 a month or $30 a year) adds higher-quality screen sharing, bigger file sharing and extras, and tips are welcome. Payments are handled by Stripe inside the app.
 
-Watchflame is made by Mineral Heights LLC. Contact: tim@mineralheights.net
+Watchflame is made by Mineral Heights LLC. Contact: support@mineralheights.net
 
 [Terms of Service](terms.md) · [Privacy Policy](privacy.md)
 
