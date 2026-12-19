@@ -81,4 +81,4 @@ If we change this policy, we'll update the date at the top. For important change
 ## Contact
 
 Mineral Heights LLC, Missouri, USA
-Email: tim@mineralheights.net
+Email: support@mineralheights.net
