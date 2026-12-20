@@ -2,9 +2,10 @@
 // so the same interface (ui/) runs unchanged. Servers are reached through the VPS's
 // WebSocket pipe (/web), which carries the protocol's JSON messages both ways.
 import init, * as wf from './pkg/watchflame_webcore.js';
+import { Voice, voiceSupported } from './voice.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-const VERSION = '0.1.101';
+const VERSION = '0.1.102';
 const PROTOCOL_VERSION = 1;
 // What this client understands. Voice, screens and files come later.
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 16384 | 65536 | 131072 | 524288 | 134217728 | 268435456 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
@@ -52,7 +53,9 @@ function pipe(id, to) {
     ws.binaryType = 'arraybuffer';
     const fail = (m) => { clearTimeout(t); ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(); } catch {} reject(m); };
     const t = setTimeout(() => fail('Timed out reaching the server. Is it online?'), 35000);
-    ws.onopen = () => ws.send(JSON.stringify({ connect: id, to }));
+    // Testing on one PC only: direct addresses for ids (the VPS ignores them).
+    const lab = store.get('wf-lab-addrs', null);
+    ws.onopen = () => ws.send(JSON.stringify(lab?.[id] ? { connect: id, to, addrs: lab[id] } : { connect: id, to }));
     ws.onerror = () => fail('Could not reach Watchflame. Check your internet connection and try again.');
     ws.onclose = () => fail('Could not reach the server.');
     ws.onmessage = (e) => {
@@ -78,7 +81,8 @@ async function mgr(host, req) {
       resolve(r);
     };
     ws.onclose = () => { clearTimeout(t); reject('The hosting server closed the connection.'); };
-    ws.send(JSON.stringify({ version: 1, user: myId(), sig: wf.deviceSig(key, server, device), req }));
+    // `req` may need the account host's id (sign-up signs it): then it's a function of it.
+    ws.send(JSON.stringify({ version: 1, user: myId(), sig: wf.deviceSig(key, server, device), req: typeof req === 'function' ? req(server) : req }));
   });
 }
 
@@ -131,7 +135,63 @@ function decrypt(msg) {
   return msg;
 }
 
+// ---------- voice ----------
+let voice = null;
+let voiceTimer = null;
+let selfState = { muted: false, deafened: false };
+const sessionIds = new Map(); // session -> account id, for saved volumes
+
+function volumeFor(session) {
+  const id = sessionIds.get(session);
+  return id && settings.user_volumes?.[id] != null ? settings.user_volumes[id] : 1;
+}
+
+async function voiceStart() {
+  if (voice) return voice;
+  if (!(await voiceSupported())) throw "This browser can't do Watchflame voice. Use Chrome, Edge or Firefox, or the Watchflame app.";
+  const v = new Voice({
+    send: (p) => { if (conn?.inVoice) try { conn.ws.send(p); } catch {} },
+    getSettings: () => settings,
+  });
+  voice = v;
+  try {
+    await v.start();
+  } catch (e) {
+    v.stop();
+    if (voice === v) voice = null;
+    throw `Could not start voice: ${e?.message || e}`;
+  }
+  v.setState(selfState.muted, selfState.deafened);
+  for (const s of sessionIds.keys()) v.setVolume(s, volumeFor(s));
+  clearInterval(voiceTimer);
+  voiceTimer = setInterval(() => { if (voice) emit('wf-audio', voice.status()); }, 50);
+  if (v.micError) emit('wf-msg', { t: 'notice', text: v.micError });
+  return v;
+}
+
+function voiceStop() {
+  clearInterval(voiceTimer);
+  voiceTimer = null;
+  if (voice) { voice.stop(); voice = null; }
+  emit('wf-audio', { level_db: -100, gate_db: -45, transmitting: false, whispering: false, whisper_from: [], speaking: [], rec_state: 0, rec_secs: 0 });
+}
+
+/// Follows voice-related server messages: whether you're in voice, who's who.
+function voiceWatch(c, m) {
+  const users = m.t === 'welcome' ? m.users : m.t === 'user_joined' || m.t === 'user_updated' ? [m.user] : [];
+  for (const u of users || []) if (u?.session != null && u.id) sessionIds.set(u.session, u.id);
+  if (m.t === 'user_updated' && m.user.session === c.session) {
+    c.inVoice = m.user.voice != null;
+    if (c.inVoice) voiceStart().catch((e) => emit('wf-msg', { t: 'notice', text: String(e) }));
+    else voiceStop();
+  }
+  if (m.t === 'user_left') { sessionIds.delete(m.session); voice?.forget(m.session); }
+  if (voice && (m.t === 'user_joined' || m.t === 'user_updated') && m.user.session !== c.session) voice.setVolume(m.user.session, volumeFor(m.user.session));
+}
+
 function closeConn() {
+  voiceStop();
+  sessionIds.clear();
   if (!conn) return;
   clearInterval(conn.timer);
   conn.ws.onmessage = conn.ws.onclose = null;
@@ -162,10 +222,11 @@ async function connect({ target, password }) {
   });
   if (first.t === 'rejected') { ws.close(); throw first.reason; }
   if (first.t !== 'welcome') { ws.close(); throw 'Unexpected reply from server'; }
-  const c = { ws, server, session: first.session, pings: [], sent: new Map(), n: 0 };
+  const c = { ws, server, session: first.session, pings: [], sent: new Map(), n: 0, inVoice: false };
   conn = c;
+  voiceWatch(c, first);
   ws.onmessage = (e) => {
-    if (typeof e.data !== 'string') return; // voice: not yet
+    if (typeof e.data !== 'string') { voice?.onPacket(e.data); return; }
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.t === 'pong') {
@@ -173,6 +234,7 @@ async function connect({ target, password }) {
       if (at != null) { c.sent.delete(m.n); c.pings.push(performance.now() - at); if (c.pings.length > 9) c.pings.shift(); }
       return;
     }
+    voiceWatch(c, m);
     if (m.t === 'server_info') {
       const s = servers.find((x) => x.id === c.server);
       if (s) { s.name = m.name; s.icon = m.icon ?? null; saveServers(); }
@@ -197,7 +259,6 @@ async function connect({ target, password }) {
 
 function send(msg) {
   if (!conn) throw 'Not connected';
-  if (msg.t === 'join_voice') throw 'Voice isn\'t in the browser version yet. Use the Watchflame app to talk.';
   conn.ws.send(JSON.stringify(msg));
 }
 
@@ -209,15 +270,49 @@ async function signin({ host, username, password }) {
   try { [auth, lock] = wf.passwordKeys(user, password); } catch { throw 'Wrong username or password.'; }
   const r = await mgr(host, { op: 'signin', username: user, auth });
   if (!r.blob) throw 'Unexpected answer from the server.';
-  key = wf.unlockKey(lock, user, r.blob);
+  finishSignin(user, wf.unlockKey(lock, user, r.blob), r.servers);
+  return true;
+}
+
+function finishSignin(user, k, list) {
+  key = k;
   store.set('wf-key', key);
   settings.account = user;
   if (!settings.display_name || settings.display_name === 'Player') settings.display_name = user;
   store.set('wf-settings', settings);
-  servers = (r.servers || []).filter((s) => !s.removed).map((s) => ({ id: s.id, name: s.name, addr: { id: s.id, addrs: [] }, last_used: s.at, icon: s.icon || null, dedicated: !!s.dedicated, mine: !!s.mine }));
+  servers = (list || []).filter((s) => !s.removed).map((s) => ({ id: s.id, name: s.name, addr: { id: s.id, addrs: [] }, last_used: s.at, icon: s.icon || null, dedicated: !!s.dedicated, mine: !!s.mine }));
   store.set('wf-servers', servers);
   location.reload();
-  return true;
+}
+
+/// Saves settings, stamping when the name, picture or color changed (the newest wins across PCs).
+function saveSettings(s) {
+  const old = settings;
+  settings = { ...settings, ...s };
+  const now = Date.now();
+  if (settings.display_name !== old.display_name) settings.name_at = now;
+  if (settings.avatar !== old.avatar) settings.avatar_at = now;
+  if (settings.name_color !== old.name_color) settings.color_at = now;
+  store.set('wf-settings', settings);
+}
+
+/// Takes the name / picture / color set on another PC, if newer than this browser's.
+function applyProfile(p) {
+  const newName = p.name?.trim() && p.name_at > (settings.name_at || 0) && p.name !== settings.display_name;
+  const newPic = p.avatar_at > (settings.avatar_at || 0) && p.avatar !== settings.avatar;
+  const newColor = p.color_at > (settings.color_at || 0) && p.color !== settings.name_color;
+  if (!newName && !newPic && !newColor) return;
+  if (newName) { settings.display_name = p.name; settings.name_at = p.name_at; }
+  if (newPic) { settings.avatar = p.avatar ?? null; settings.avatar_at = p.avatar_at; }
+  if (newColor) { settings.name_color = p.color ?? null; settings.color_at = p.color_at; }
+  store.set('wf-settings', settings);
+  emit('wf-settings', settings);
+  if (conn) {
+    try {
+      if (newName) send({ t: 'set_name', name: settings.display_name });
+      if (newPic) send({ t: 'set_avatar', avatar: settings.avatar });
+    } catch { /* next connect sends them */ }
+  }
 }
 
 /// Merges this browser's server list with the account's, as the app does on each PC.
@@ -227,8 +322,14 @@ async function accountSync({ host }) {
   const thumbs = store.get('wf-thumbs', {});
   const mine = servers.map((s) => ({ id: s.id, name: s.name, at: s.last_used || 0, removed: false, dedicated: !!s.dedicated, mine: !!s.mine, icon: thumbs[s.id] || undefined }));
   for (const [id, at] of forgotten) if (!servers.some((s) => s.id === id)) mine.push({ id, name: '', at, removed: true, dedicated: false, mine: false });
-  const r = await mgr(host, { op: 'sync', servers: mine });
+  const profile = {
+    name: settings.display_name || '', name_at: settings.name_at || 0,
+    avatar: settings.avatar || null, avatar_at: settings.avatar_at || 0,
+    color: settings.name_color || null, color_at: settings.color_at || 0,
+  };
+  const r = await mgr(host, { op: 'sync', servers: mine, profile });
   if (r.t !== 'synced') return null;
+  if (r.profile) applyProfile(r.profile);
   let changed = false;
   for (const m of r.servers || []) {
     const i = servers.findIndex((s) => s.id === m.id);
@@ -248,6 +349,130 @@ async function accountSync({ host }) {
   return null;
 }
 
+// ---------- account chats: DMs, group chats, friends (convo.rs) ----------
+let home = null; // { ws, timer }
+let homeGen = 0;
+const homeConvs = new Map(); // id -> ConvInfo, for sealing to its members
+const HOME_SYS = 'sys:';
+
+function openHomeMsg(m) {
+  const v = { id: m.id, conv: m.conv, from: m.from, ts: m.ts, edited: m.edited ?? null, reply_to: m.reply_to ?? null, reactions: m.reactions || {} };
+  if (m.body.startsWith(HOME_SYS)) {
+    try { v.sys = JSON.parse(m.body.slice(HOME_SYS.length)); } catch { v.sys = null; }
+    return v;
+  }
+  try {
+    const b = JSON.parse(wf.openFor(key, m.conv, m.from, m.body));
+    v.text = b.t || '';
+    if (b.img) v.image = b.img;
+    if (b.f && m.file) v.file = { id: m.file, name: b.f.name, size: b.f.size, key: b.f.key };
+  } catch { v.bad = true; }
+  return v;
+}
+
+/// As the app's home_event_json: opens messages, keeps member lists current.
+function homeEvent(ev) {
+  if (ev.t === 'welcome') { homeConvs.clear(); for (const c of ev.convs || []) homeConvs.set(c.id, c); }
+  else if (ev.t === 'conv') homeConvs.set(ev.conv.id, ev.conv);
+  else if (ev.t === 'conv_gone') homeConvs.delete(ev.id);
+  if (ev.t === 'msg') return { t: 'msg', msg: openHomeMsg(ev.msg) };
+  if (ev.t === 'history') return { t: 'history', conv: ev.conv, msgs: ev.msgs.map(openHomeMsg), more: ev.more };
+  if (ev.t === 'edited') {
+    // The editor is the sender: try each member until one opens it.
+    for (const from of homeConvs.get(ev.conv)?.members || []) {
+      const v = openHomeMsg({ id: ev.id, conv: ev.conv, from, ts: 0, body: ev.body });
+      if (!v.bad) return { t: 'edited', conv: ev.conv, id: ev.id, text: v.text, image: v.image ?? null, edited: ev.edited };
+    }
+    return { t: 'edited', conv: ev.conv, id: ev.id, bad: true, edited: ev.edited };
+  }
+  return ev;
+}
+
+function homeClose() {
+  if (!home) return;
+  clearInterval(home.timer);
+  home.ws.onmessage = home.ws.onclose = null;
+  try { home.ws.close(); } catch {}
+  home = null;
+}
+
+async function homeConnect({ host }) {
+  const g = ++homeGen;
+  homeClose();
+  const { ws, device, server } = await pipe(host, 'home');
+  if (g !== homeGen) { ws.close(); throw 'Canceled.'; }
+  ws.send(JSON.stringify({ version: 1, user: myId(), sig: wf.deviceSig(key, server, device) }));
+  const first = await new Promise((resolve, reject) => {
+    const t = setTimeout(() => { ws.close(); reject('The conversations server did not answer.'); }, 15000);
+    ws.onmessage = (e) => { clearTimeout(t); try { resolve(JSON.parse(e.data)); } catch { reject('Unexpected answer.'); } };
+    ws.onclose = () => { clearTimeout(t); reject('Could not reach the conversations server.'); };
+  });
+  if (first.t === 'error') { ws.close(); throw first.message; }
+  const me = { ws, timer: null, n: 0 };
+  home = me;
+  emit('wf-home', homeEvent(first));
+  ws.onmessage = (e) => {
+    let ev;
+    try { ev = JSON.parse(e.data); } catch { return; }
+    if (ev.t === 'pong') return;
+    emit('wf-home', homeEvent(ev));
+  };
+  ws.onclose = () => {
+    if (home !== me) return;
+    homeClose();
+    emit('wf-home-closed', null);
+  };
+  // Keeps the connection from looking idle.
+  me.timer = setInterval(() => { try { ws.send(JSON.stringify({ t: 'ping', n: ++me.n })); } catch {} }, 25000);
+}
+
+function homeSend(req) {
+  if (!home) throw "Messages aren't connected.";
+  home.ws.send(JSON.stringify(req));
+}
+
+function sealHome(conv, body) {
+  const c = homeConvs.get(conv);
+  if (!c) throw "That conversation isn't open.";
+  const json = JSON.stringify(body);
+  if (json.length > 1.5 * 1024 * 1024) throw "That's too big to send. Pictures can be up to about 1.5 MB.";
+  return wf.sealFor(key, conv, c.members, json);
+}
+
+/// A new account for this browser's key. Returns the recovery code to show.
+async function signup({ host, username, password, name }) {
+  const user = wf.normalizeUsername(username);
+  const [auth, lock] = wf.passwordKeys(user, password);
+  const code = wf.newRecoveryCode();
+  const [recAuth, recLock] = wf.recoveryKeys(user, code);
+  await mgr(host, (manager) => ({
+    op: 'signup', username: user, account_id: myId(), sig: wf.signupSig(key, manager, user),
+    auth, blob: wf.lockKey(lock, user, key), rec_auth: recAuth, rec_blob: wf.lockKey(recLock, user, key),
+  }));
+  settings.account = user;
+  const shown = (name || '').trim().slice(0, 32);
+  if (shown) settings.display_name = shown;
+  else if (!settings.display_name || settings.display_name === 'Player') settings.display_name = user;
+  settings.name_at = Date.now();
+  store.set('wf-settings', settings);
+  try { await accountSync({ host }); } catch { /* next time */ }
+  return code;
+}
+
+/// Signs in with the recovery code, setting a new password.
+async function recover({ host, username, code, password }) {
+  let user;
+  try { user = wf.normalizeUsername(username); } catch { throw 'Wrong username or recovery code.'; }
+  const [recAuth, recLock] = wf.recoveryKeys(user, code);
+  const [auth, lock] = wf.passwordKeys(user, password);
+  const r = await mgr(host, { op: 'recover', username: user, rec_auth: recAuth });
+  if (!r.blob) throw 'Unexpected answer from the server.';
+  const k = wf.unlockKey(recLock, user, r.blob);
+  await mgr(host, { op: 'reset_password', username: user, rec_auth: recAuth, auth, blob: wf.lockKey(lock, user, k) });
+  finishSignin(user, k, r.servers);
+  return true;
+}
+
 // ---------- commands ----------
 const commands = {
   get_policy: () => ({ no_hosting: true, no_cloud_servers: true }),
@@ -263,10 +488,28 @@ const commands = {
     saveServers();
     return servers;
   },
-  save_settings: ({ settings: s }) => { settings = { ...settings, ...s }; store.set('wf-settings', settings); },
+  save_settings: ({ settings: s }) => saveSettings(s),
   connect,
   disconnect: () => { gen++; closeConn(); },
-  send: ({ msg }) => send(msg),
+  send: async ({ msg }) => {
+    // Start the audio while the click that asked for it still counts (browsers
+    // only let a page make sound or open the microphone after one).
+    if (msg.t === 'join_voice') await voiceStart();
+    send(msg);
+  },
+  set_self_state: ({ muted, deafened }) => {
+    selfState = { muted, deafened };
+    voice?.setState(muted, deafened);
+    if (conn) send({ t: 'set_state', muted, deafened });
+  },
+  set_user_volume: ({ id, session, volume }) => {
+    volume = Math.max(0, Math.min(3, volume));
+    voice?.setVolume(session, volume);
+    const v = { ...(settings.user_volumes || {}) };
+    if (Math.abs(volume - 1) < 0.01) delete v[id]; else v[id] = volume;
+    settings.user_volumes = v;
+    store.set('wf-settings', settings);
+  },
   send_dm: ({ to, text, image }) => {
     const [enc, blob] = wf.sealDm(key, to, text.trim(), image || undefined);
     send({ t: 'send_dm', to, enc, image_blob: blob || null });
@@ -278,9 +521,14 @@ const commands = {
     return { rtt_ms: p.length ? p[p.length >> 1] : null, server_id: conn.server, session: conn.session };
   },
   account_signin: signin,
-  account_signup: () => { throw 'Make your account in the Watchflame app for now, then sign in here.'; },
-  account_recover: () => { throw NOT_YET; },
-  account_change_password: () => { throw NOT_YET; },
+  account_signup: signup,
+  account_recover: recover,
+  account_change_password: async ({ host, password }) => {
+    const user = settings.account;
+    if (!user) throw 'Sign in first.';
+    const [auth, lock] = wf.passwordKeys(user, password);
+    await mgr(host, { op: 'change_password', auth, blob: wf.lockKey(lock, user, key) });
+  },
   account_signout: () => { for (const k of ['wf-key', 'wf-settings', 'wf-servers', 'wf-last-server', 'wf-forgotten', 'wf-thumbs', 'wf-thumb-src']) localStorage.removeItem(k); location.reload(); },
   account_sync: accountSync,
   set_server_thumb: ({ id, thumb }) => {
@@ -289,7 +537,21 @@ const commands = {
     store.set('wf-thumbs', t);
     return true;
   },
-  home_connect: () => { throw NOT_YET; },
+  home_connect: homeConnect,
+  home_disconnect: () => { homeGen++; homeClose(); },
+  home_req: ({ req }) => {
+    if (req.t === 'send' || req.t === 'edit') throw 'Use home_send.';
+    homeSend(req);
+  },
+  home_send: ({ conv, text, image, replyTo }) => {
+    const body = { t: text || '' };
+    if (image) body.img = image;
+    homeSend({ t: 'send', conv, body: sealHome(conv, body), reply_to: replyTo || null, file: null });
+  },
+  home_edit: ({ conv, id, text }) => homeSend({ t: 'edit', conv, id, body: sealHome(conv, { t: text || '' }) }),
+  home_upload_begin: () => { throw 'Sending files in chats isn\'t in the browser version yet. Pictures work: paste or drop one.'; },
+  home_upload_cancel: () => null,
+  home_download: () => { throw 'Downloading chat files isn\'t in the browser version yet. Use the Watchflame app for it.'; },
   vps_wake: () => false,
   open_link: ({ url }) => { window.open(url, '_blank', 'noopener'); },
   notify: ({ title, body }) => {
@@ -310,8 +572,8 @@ const commands = {
   save_text: ({ name, text }) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text])); a.download = name; a.click(); return name; },
 };
 // Things that only make sense on a PC: quietly nothing.
-const QUIET = ['set_user_volume', 'set_stream_volume', 'set_voice_pans', 'set_voice_flags', 'set_user_eq', 'set_whisper', 'set_listen_only',
-  'set_self_state', 'set_titlebar', 'set_ui_scale', 'set_autostart', 'my_game', 'overlay_set', 'gpu_boost', 'draw_overlay', 'lan_announce', 'capture_bind', 'steam_open'];
+const QUIET = ['set_stream_volume', 'set_voice_pans', 'set_voice_flags', 'set_user_eq', 'set_whisper', 'set_listen_only',
+  'set_titlebar', 'set_ui_scale', 'set_autostart', 'my_game', 'overlay_set', 'gpu_boost', 'draw_overlay', 'lan_announce', 'capture_bind', 'steam_open'];
 
 async function invoke(cmd, args = {}) {
   if (commands[cmd]) {
@@ -326,6 +588,12 @@ class Channel { constructor() { this.onmessage = null; } }
 
 export async function start() {
   await init();
+  // Testing on one PC only: a local account host instead of the real one.
+  const labHost = localStorage.getItem('wf-lab-host');
+  if (labHost) {
+    const real = window.fetch.bind(window);
+    window.fetch = (u, o) => (String(u).includes('/hosting.json') ? Promise.resolve(new Response(JSON.stringify({ hosts: [{ id: labHost }] }))) : real(u, o));
+  }
   if (!key) { key = wf.newKey(); store.set('wf-key', key); }
   window.WF_WEB = true;
   window.__TAURI__ = { core: { invoke, Channel }, event: { listen } };
