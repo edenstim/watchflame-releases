@@ -2,13 +2,15 @@
 // so the same interface (ui/) runs unchanged. Servers are reached through the VPS's
 // WebSocket pipe (/web), which carries the protocol's JSON messages both ways.
 import init, * as wf from './pkg/watchflame_webcore.js';
-import { Voice, voiceSupported, listDevices, MOUSE_BUTTON } from './voice.js';
+import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeClip, playPcm } from './voice.js';
+import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-const VERSION = '0.1.104';
+export const VERSION = '0.1.105';
 const PROTOCOL_VERSION = 1;
-// What this client understands. Voice, screens and files come later.
-const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 4096 | 16384 | 65536 | 131072 | 524288 | 134217728 | 268435456 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
+// What this client understands (not: Steam games, priority speakers).
+const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 524288 | 1048576 | 2097152
+  | 4194304 | 8388608 | 16777216 | 33554432 | 67108864 | 134217728 | 268435456 | 536870912 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
 const FEATURES2 = 2 | 4 | 8 | 16 | 64 | 128 | 256;
 const NOT_YET = 'That isn\'t in the browser version yet. Use the Watchflame app for it.';
 
@@ -55,7 +57,7 @@ function pipe(id, to) {
     const t = setTimeout(() => fail('Timed out reaching the server. Is it online?'), 35000);
     // Testing on one PC only: direct addresses for ids (the VPS ignores them).
     const lab = store.get('wf-lab-addrs', null);
-    ws.onopen = () => ws.send(JSON.stringify(lab?.[id] ? { connect: id, to, addrs: lab[id] } : { connect: id, to }));
+    ws.onopen = () => ws.send(JSON.stringify(lab?.[id] ? { connect: id, to, streams: 1, addrs: lab[id] } : { connect: id, to, streams: 1 }));
     ws.onerror = () => fail('Could not reach Watchflame. Check your internet connection and try again.');
     ws.onclose = () => fail('Could not reach the server.');
     ws.onmessage = (e) => {
@@ -64,7 +66,7 @@ function pipe(id, to) {
       try { m = JSON.parse(e.data); } catch { return fail('Unexpected answer.'); }
       if (m.error) return fail(/timed out|deadline/i.test(m.error) ? 'Timed out reaching the server. Is it online?' : `Could not reach the server: ${m.error}`);
       ws.onmessage = ws.onclose = ws.onerror = null;
-      resolve({ ws, device: m.device, server: m.server });
+      resolve({ ws, device: m.device, server: m.server, streams: !!m.streams });
     };
   });
 }
@@ -148,8 +150,18 @@ async function vpsUsage({ host }) {
 }
 
 // ---------- the server connection ----------
-let conn = null; // { ws, server, session, pings, sent, n, timer }
+let conn = null; // { ws, server, session, pings, sent, n, timer, mux }
 let gen = 0;
+/// A friend or group call: its own server connection, which has the mic, speakers
+/// and video while it lasts (the server stays connected for text).
+let call = null;
+let callGen = 0;
+const av = () => call || conn;
+function sendAv(msg) {
+  const a = av();
+  if (!a) throw 'Not connected';
+  a.ws.send(JSON.stringify(msg));
+}
 const imageKeys = new Map();
 
 function openDm(m) {
@@ -218,7 +230,7 @@ async function voiceStart() {
   testStop();
   if (!(await voiceSupported())) throw "This browser can't do Watchflame voice. Use Chrome, Edge or Firefox, or the Watchflame app.";
   const v = new Voice({
-    send: (p) => { if (conn?.inVoice) try { conn.ws.send(p); } catch {} },
+    send: (p) => { const a = av(); if (a?.inVoice) try { a.mux ? a.mux.sendDatagram(p) : a.ws.send(p); } catch {} },
     getSettings: () => settings,
   });
   voice = v;
@@ -231,6 +243,8 @@ async function voiceStart() {
   }
   v.setState(selfState.muted, selfState.deafened);
   for (const s of sessionIds.keys()) v.setVolume(s, volumeFor(s));
+  v.setStreamVolume(streamVolume);
+  v.recordFlags(recFlags.exclude, recFlags.me);
   startStatus();
   if (v.micError) emit('wf-msg', { t: 'notice', text: v.micError });
   return v;
@@ -239,6 +253,8 @@ async function voiceStart() {
 function voiceStop() {
   clearInterval(voiceTimer);
   voiceTimer = null;
+  // A recording still going is finished, not lost: record_stop picks it up.
+  if (voice?.recorder) pendingRec = voice.recordStop();
   if (voice) { voice.stop(); voice = null; }
   emit('wf-audio', { level_db: -100, gate_db: -45, transmitting: false, whispering: false, whisper_from: [], speaking: [], rec_state: 0, rec_secs: 0 });
 }
@@ -249,32 +265,225 @@ function voiceWatch(c, m) {
   for (const u of users || []) if (u?.session != null && u.id) sessionIds.set(u.session, u.id);
   if (m.t === 'user_updated' && m.user.session === c.session) {
     c.inVoice = m.user.voice != null;
-    if (c.inVoice) voiceStart().catch((e) => emit('wf-msg', { t: 'notice', text: String(e) }));
-    else voiceStop();
+    // Only the connection that has the audio (a call, else the server) starts or stops it.
+    if (c === av()) {
+      if (c.inVoice) voiceStart().catch((e) => emit('wf-msg', { t: 'notice', text: String(e) }));
+      else voiceStop();
+    }
   }
   if (m.t === 'user_left') { sessionIds.delete(m.session); voice?.forget(m.session); }
   if (voice && (m.t === 'user_joined' || m.t === 'user_updated') && m.user.session !== c.session) voice.setVolume(m.user.session, volumeFor(m.user.session));
 }
 
+// ---------- watching screen shares and cameras ----------
+// The server opens a one-way stream per share you watch: [1][sharer u16 LE], then
+// records ([len u32 LE][record]). Pictures go to the page's Channel (as the app's
+// Event::Screen: sharer, then the record); sound to the speakers.
+let screenView = null;
+let streamVolume = 1;
+const watches = new Map();
+function onServerStream(c, st) {
+  if (st.bi) { st.reset(); return; }
+  (async () => {
+    let head;
+    try { head = await st.read(3, 0); } catch { return; }
+    if (head[0] !== 1) { st.reset(); return; }
+    watches.set(st, { c, stop: () => st.reset() });
+    try {
+      for (;;) {
+        const n = new DataView((await st.read(4, 0)).buffer).getUint32(0, true);
+        if (n > 4 << 20) break;
+        const rec = new Uint8Array(2 + n);
+        rec[0] = head[1]; rec[1] = head[2];
+        rec.set(await st.read(n, 0), 2);
+        if (conn !== c && call !== c) break;
+        if (c !== av()) continue;
+        if (rec[2] & 2) {
+          const ml = rec[11] | (rec[12] << 8);
+          voice?.streamPacket(rec.subarray(13 + ml));
+          continue;
+        }
+        try { screenView?.onmessage?.(rec.buffer); } catch (e) { console.error(e); }
+      }
+    } catch {} finally { watches.delete(st); st.reset(); }
+  })();
+}
+function screenWatch({ session, channel }) {
+  muxOf(av());
+  screenView = channel;
+  sendAv({ t: 'watch', session });
+}
+function videoWatch({ sessions, channel }) {
+  muxOf(av());
+  if (!(av().features & 2097152)) throw "This server can't show several videos at once yet.";
+  screenView = channel;
+  sendAv({ t: 'watch_set', sessions });
+}
+function screenUnwatch() {
+  screenView = null;
+  voice?.streamStop();
+  if (av()) sendAv({ t: 'watch', session: null });
+}
+
+// ---------- sharing your screen or camera (the page captures and encodes) ----------
+// A one-way stream per share: [1] screen or [2] camera, then records
+// ([len u32 LE][key u8][ts u64 LE][meta len u16 LE][meta][frame]).
+const shareOut = { screen: null, cam: null };
+const FEAT_VIDEO = 2097152, FEAT_VIDEO2 = 16777216;
+function screenStart({ audio, camera, cam }) {
+  const a = av();
+  const mux = muxOf(a);
+  if (cam && !(a.features & FEAT_VIDEO2)) throw "This server can't show a camera and a screen at once yet (it needs updating).";
+  if (!cam && a.features & FEAT_VIDEO) sendAv({ t: 'share_kind', camera: !!camera });
+  const slot = cam ? 'cam' : 'screen';
+  shareOut[slot]?.s.finish();
+  const s = mux.open(false);
+  s.write(new Uint8Array([cam ? 2 : 1])).catch(() => {});
+  shareOut[slot] = { s, gap: false, c: a };
+  return audio && !cam ? "Your computer's sound isn't shared from the browser version, only the picture. The Watchflame app shares both." : null;
+}
+/// Returns true when the next frame should be a key frame (one was dropped: the network is behind).
+function screenFrame(data, opts) {
+  const h = opts?.headers || {};
+  const o = shareOut[h['x-cam'] === '1' ? 'cam' : 'screen'];
+  if (!o || o.s.closed || o.s.failed) throw 'Screen sharing has stopped.';
+  if (o.c !== av() || o.c.ws.readyState !== 1) throw 'Screen sharing has stopped.';
+  const key = h['x-key'] === '1';
+  if (o.gap && !key) return true;
+  // Behind: drop this frame rather than queue it (voice must keep flowing).
+  if (o.c.ws.bufferedAmount > 1 << 20) { o.gap = true; return true; }
+  const frame = bytesOf(data);
+  const meta = new TextEncoder().encode(String(h['x-meta'] || '')).subarray(0, 200);
+  const rec = new Uint8Array(15 + meta.length + frame.length);
+  const dv = new DataView(rec.buffer);
+  dv.setUint32(0, 11 + meta.length + frame.length, true);
+  rec[4] = key ? 1 : 0;
+  dv.setBigUint64(5, BigInt(Math.max(0, Number(h['x-ts']) || 0)), true);
+  dv.setUint16(13, meta.length, true);
+  rec.set(meta, 15);
+  rec.set(frame, 15 + meta.length);
+  o.s.write(rec).catch(() => {});
+  o.gap = false;
+  return false;
+}
+function screenStop({ cam } = {}) {
+  const slot = cam ? 'cam' : 'screen';
+  shareOut[slot]?.s.finish();
+  shareOut[slot] = null;
+}
+function stopShares(c) {
+  for (const k of ['screen', 'cam']) if (!c || shareOut[k]?.c === c) { shareOut[k]?.s.reset(); shareOut[k] = null; }
+}
+
+// ---------- calls ----------
+async function callConnect({ target, password }) {
+  let inv;
+  try { inv = decodeInvite(target); } catch { throw "That call link isn't valid."; }
+  closeCall();
+  screenView = null;
+  voice?.streamStop();
+  const g = ++callGen;
+  const { ws, server, streams, first } = await openServer(inv, password);
+  if (g !== callGen) { ws.close(); throw 'Canceled.'; }
+  const c = { ws, server, session: first.session, features: first.features || 0, features2: first.features2 || 0, inVoice: false, isCall: true };
+  c.mux = streams ? new Mux(ws, (st) => onServerStream(c, st)) : null;
+  call = c;
+  voiceWatch(c, first);
+  ws.onmessage = (e) => {
+    if (typeof e.data !== 'string') {
+      const d = c.mux ? c.mux.handle(e.data) : e.data;
+      if (d && c === av()) voice?.onPacket(d);
+      return;
+    }
+    let m;
+    try { m = JSON.parse(e.data); } catch { return; }
+    if (m.t === 'pong') return;
+    voiceWatch(c, m);
+    emit('wf-call-msg', m);
+  };
+  ws.onclose = () => {
+    if (call !== c) return;
+    closeCall();
+    emit('wf-call-closed', 'Connection lost.');
+  };
+  if (selfState.muted || selfState.deafened) ws.send(JSON.stringify({ t: 'set_state', muted: selfState.muted, deafened: selfState.deafened }));
+  return first;
+}
+/// Leaves the call: the mic and speakers go back to the server you're on.
+function closeCall() {
+  const c = call;
+  if (!c) return;
+  call = null;
+  stopShares(c);
+  for (const [st, w] of watches) if (w.c === c) { w.stop(); watches.delete(st); }
+  screenView = null;
+  voice?.streamStop();
+  c.mux?.close();
+  c.ws.onmessage = c.ws.onclose = null;
+  try { c.ws.close(); } catch {}
+  if (!conn?.inVoice) voiceStop();
+}
+async function callSend({ msg }) {
+  if (!call) throw 'Not in a call';
+  if (msg?.t === 'join_voice') await voiceStart();
+  call.ws.send(JSON.stringify(msg));
+}
+
+// ---------- soundboard and recording ----------
+async function soundPlay({ data, volume }) {
+  const clip = Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0));
+  // Through voice's speakers (its volume applies there), else the default ones.
+  playPcm(voice, await decodeClip(clip), Math.max(0, Math.min(2, volume)) * (voice ? 1 : settings.output_volume ?? 1));
+}
+async function soundEncode(pcm) {
+  const f = pcm instanceof Float32Array ? pcm : new Float32Array(pcm instanceof ArrayBuffer ? pcm : pcm.buffer);
+  const clip = await encodeClip(f);
+  let bin = '';
+  for (let i = 0; i < clip.length; i += 0x8000) bin += String.fromCharCode(...clip.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+let recFlags = { exclude: [], me: true };
+let recName = '';
+let pendingRec = null;
+function setVoiceFlags({ noRecord, meRecorded }) {
+  recFlags = { exclude: noRecord || [], me: meRecorded !== false };
+  voice?.recordFlags(recFlags.exclude, recFlags.me);
+}
+function recordStart({ name }) {
+  if (!voice) throw 'Join a voice channel to record it.';
+  recName = String(name || 'Watchflame recording').replace(/[\\/:*?"<>|]/g, '-');
+  voice.recordFlags(recFlags.exclude, recFlags.me);
+  voice.recordStart();
+}
+async function recordStop() {
+  const p = pendingRec || voice?.recordStop() || Promise.resolve(null);
+  pendingRec = null;
+  const blob = await p;
+  if (!blob) return null;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${recName || 'Watchflame recording'}.${/ogg/.test(blob.type) ? 'ogg' : 'webm'}`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  emit('wf-msg', { t: 'notice', text: 'Recording saved to your downloads.' });
+  return null;
+}
+
 function closeConn() {
-  voiceStop();
-  sessionIds.clear();
+  if (!call) { voiceStop(); sessionIds.clear(); }
   if (!conn) return;
   clearInterval(conn.timer);
+  stopShares(conn);
+  conn.mux?.close();
+  for (const [st, w] of watches) if (w.c === conn) { w.stop(); watches.delete(st); }
   conn.ws.onmessage = conn.ws.onclose = null;
   try { conn.ws.close(); } catch {}
   conn = null;
 }
 
-async function connect({ target, password }) {
-  let inv;
-  const saved = servers.find((s) => s.id === target);
-  if (saved) inv = { id: saved.id, code: null, name: saved.name };
-  else inv = decodeInvite(target);
-  const g = ++gen;
-  closeConn();
-  const { ws, device, server } = await pipe(inv.id, 'server');
-  if (g !== gen) { ws.close(); throw 'Canceled.'; }
+/// Reaches a server through the pipe and says hello; resolves once welcomed.
+async function openServer(inv, password) {
+  const { ws, device, server, streams } = await pipe(inv.id, 'server');
   ws.send(JSON.stringify({
     t: 'hello', version: PROTOCOL_VERSION, name: settings.display_name || settings.account || 'Player',
     password: password || null, invite: inv.code, features: FEATURES, features2: FEATURES2,
@@ -284,16 +493,34 @@ async function connect({ target, password }) {
   }));
   const first = await new Promise((resolve, reject) => {
     const t = setTimeout(() => { ws.close(); reject('The server did not answer.'); }, 15000);
-    ws.onmessage = (e) => { clearTimeout(t); resolve(JSON.parse(e.data)); };
+    // Anything binary before the welcome is ignored.
+    ws.onmessage = (e) => { if (typeof e.data !== 'string') return; clearTimeout(t); try { resolve(JSON.parse(e.data)); } catch { reject('Unexpected reply from server'); } };
     ws.onclose = () => { clearTimeout(t); reject('The server closed the connection.'); };
   });
   if (first.t === 'rejected') { ws.close(); throw first.reason; }
   if (first.t !== 'welcome') { ws.close(); throw 'Unexpected reply from server'; }
+  return { ws, server, streams, first };
+}
+
+async function connect({ target, password }) {
+  let inv;
+  const saved = servers.find((s) => s.id === target);
+  if (saved) inv = { id: saved.id, code: null, name: saved.name };
+  else inv = decodeInvite(target);
+  const g = ++gen;
+  closeConn();
+  const { ws, server, streams, first } = await openServer(inv, password);
+  if (g !== gen) { ws.close(); throw 'Canceled.'; }
   const c = { ws, server, session: first.session, features: first.features || 0, features2: first.features2 || 0, pings: [], sent: new Map(), n: 0, inVoice: false };
+  c.mux = streams ? new Mux(ws, (st) => onServerStream(c, st)) : null;
   conn = c;
   voiceWatch(c, first);
   ws.onmessage = (e) => {
-    if (typeof e.data !== 'string') { voice?.onPacket(e.data); return; }
+    if (typeof e.data !== 'string') {
+      const d = c.mux ? c.mux.handle(e.data) : e.data;
+      if (d && c === av()) voice?.onPacket(d);
+      return;
+    }
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.t === 'pong') {
@@ -520,6 +747,7 @@ function homeEvent(ev) {
 function homeClose() {
   if (!home) return;
   clearInterval(home.timer);
+  home.mux?.close();
   home.ws.onmessage = home.ws.onclose = null;
   try { home.ws.close(); } catch {}
   home = null;
@@ -528,7 +756,7 @@ function homeClose() {
 async function homeConnect({ host }) {
   const g = ++homeGen;
   homeClose();
-  const { ws, device, server } = await pipe(host, 'home');
+  const { ws, device, server, streams } = await pipe(host, 'home');
   if (g !== homeGen) { ws.close(); throw 'Canceled.'; }
   ws.send(JSON.stringify({ version: 1, user: myId(), sig: wf.deviceSig(key, server, device) }));
   const first = await new Promise((resolve, reject) => {
@@ -537,10 +765,11 @@ async function homeConnect({ host }) {
     ws.onclose = () => { clearTimeout(t); reject('Could not reach the conversations server.'); };
   });
   if (first.t === 'error') { ws.close(); throw first.message; }
-  const me = { ws, timer: null, n: 0 };
+  const me = { ws, timer: null, n: 0, mux: streams ? new Mux(ws, (st) => st.reset()) : null };
   home = me;
   emit('wf-home', homeEvent(first));
   ws.onmessage = (e) => {
+    if (typeof e.data !== 'string') { me.mux?.handle(e.data); return; }
     let ev;
     try { ev = JSON.parse(e.data); } catch { return; }
     if (ev.t === 'pong') return;
@@ -606,6 +835,196 @@ async function recover({ host, username, code, password }) {
 let capturing = null;
 
 /// The next key or mouse side button, for a keybind (Esc cancels).
+// ---------- files (FEAT_FILES; chats' files sealed for their members) ----------
+const NEED_STREAMS = 'Files need the newest Watchflame relay. Try again in a few minutes, or use the Watchflame app.';
+const uploads = new Map(); // token -> { s, tag, done, total, home?, seal?, buf? }
+const token = () => Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+const xfer = (tag, done, total) => emit('wf-xfer', { tag, done, total });
+function muxOf(c) {
+  if (!c) throw 'Not connected';
+  if (!c.mux) throw NEED_STREAMS;
+  return c.mux;
+}
+function upOf(opts, args) {
+  const t = opts?.headers?.['x-token'] || args?.token;
+  const u = uploads.get(t);
+  if (!u) throw 'That upload was canceled.';
+  return [t, u];
+}
+const bytesOf = (a) => (a instanceof Uint8Array ? a : a instanceof ArrayBuffer ? new Uint8Array(a) : new Uint8Array(a.buffer, a.byteOffset, a.byteLength));
+async function uploadBegin({ name, size, tag }) {
+  const s = muxOf(conn).open(true);
+  await s.writeMsg({ t: 'upload', name, size });
+  const t = token();
+  uploads.set(t, { s, tag, done: 0, total: size });
+  return t;
+}
+/// If the server said no before reading it all, that's the reason to show.
+async function earlyNo(s) {
+  if (!s.waiting) return;
+  let m;
+  try { m = await s.readMsg(2000); } catch { return; }
+  if (m?.t === 'failed') throw m.reason;
+}
+async function uploadChunk(data, opts) {
+  const [t, u] = upOf(opts);
+  const b = bytesOf(data);
+  if (u.done + b.length > u.total) throw 'More data than the file\'s size.';
+  try { await earlyNo(u.s); await u.s.write(b); await earlyNo(u.s); }
+  catch (e) { uploads.delete(t); u.s.reset(); throw e; }
+  u.done += b.length;
+  xfer(u.tag, u.done, u.total);
+}
+async function uploadFinish({ token: t }) {
+  const u = uploads.get(t);
+  if (!u) throw 'That upload was canceled.';
+  uploads.delete(t);
+  u.s.finish();
+  const m = await u.s.readMsg(120000).catch(() => { throw "The server didn't confirm the upload."; });
+  if (m.t === 'stored') return m.id;
+  throw m.reason || 'Unexpected answer from the server.';
+}
+function uploadCancel({ token: t }) {
+  const u = uploads.get(t);
+  uploads.delete(t);
+  u?.s.reset();
+}
+/// Where a download goes: a file the person picks (Chrome, Edge), else memory then a save.
+async function saveTarget(name) {
+  if (window.showSaveFilePicker) {
+    try {
+      const h = await window.showSaveFilePicker({ suggestedName: name });
+      return { w: await h.createWritable() };
+    } catch (e) {
+      if (e?.name === 'AbortError') return null;
+    }
+  }
+  return { parts: [] };
+}
+async function saveDone(target, name) {
+  if (target.w) { await target.w.close(); return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(target.parts));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+async function saveAbort(target) {
+  try { await target?.w?.abort(); } catch {}
+}
+/// Fetches a server file; each piece goes to `put`.
+async function fetchFile(id, tag, put) {
+  const s = muxOf(conn).open(true);
+  try {
+    await s.writeMsg({ t: 'download', id });
+    s.finish();
+    const m = await s.readMsg(30000).catch(() => { throw "The server didn't answer."; });
+    if (m.t === 'failed') throw m.reason;
+    if (m.t !== 'sending') throw 'Unexpected answer from the server.';
+    let done = 0;
+    while (done < m.size) {
+      const c = await s.next();
+      if (!c) throw 'The download was cut short.';
+      await put(c);
+      done += c.length;
+      xfer(tag, done, m.size);
+    }
+    return m.size;
+  } catch (e) { s.reset(); throw e; }
+}
+async function downloadFile({ id, name, tag }) {
+  muxOf(conn);
+  const target = await saveTarget(name);
+  if (!target) return null;
+  try {
+    await fetchFile(id, tag, (c) => (target.w ? target.w.write(c) : target.parts.push(c)));
+    await saveDone(target, name);
+  } catch (e) { await saveAbort(target); throw e; }
+  emit('wf-msg', { t: 'notice', text: `Saved ${name}.` });
+  return null;
+}
+async function fileBytes({ id, size, tag }) {
+  const out = new Uint8Array(size);
+  let at = 0;
+  await fetchFile(id, tag, (c) => { out.set(c.subarray(0, Math.max(0, size - at)), at); at += c.length; });
+  return out.buffer;
+}
+
+// A chat's file is sealed here piece by piece (FILE_CHUNK), so the host never sees it.
+const FILE_CHUNK = 64 << 10;
+const HOME_MAX_FILE = 100 << 20;
+async function homeUploadBegin({ conv, size, tag }) {
+  if (size > HOME_MAX_FILE) throw 'Files can be up to 100 MB.';
+  if (!home) throw "Messages aren't connected.";
+  const s = muxOf(home).open(true);
+  await s.writeMsg({ t: 'put', conv, size: wf.sealedFileSize(size) });
+  const seal = new wf.FileSeal();
+  await s.write(seal.header);
+  const t = token();
+  uploads.set(t, { s, tag, done: 0, total: size, seal, buf: new Uint8Array(0) });
+  return t;
+}
+async function homeUploadChunk(data, opts) {
+  const [t, u] = upOf(opts);
+  const b = bytesOf(data);
+  if (u.done + b.length > u.total) throw 'More data than the file\'s size.';
+  u.done += b.length;
+  const all = new Uint8Array(u.buf.length + b.length);
+  all.set(u.buf); all.set(b, u.buf.length);
+  let at = 0;
+  try {
+    // Keep the last piece back until the end (it may be the short one).
+    while (all.length - at > FILE_CHUNK || (all.length - at === FILE_CHUNK && u.done < u.total)) {
+      await u.s.write(u.seal.seal(all.subarray(at, at + FILE_CHUNK)));
+      at += FILE_CHUNK;
+    }
+  } catch (e) { uploads.delete(t); u.s.reset(); throw e; }
+  u.buf = all.slice(at);
+  xfer(u.tag, u.done, u.total);
+}
+async function homeUploadFinish({ token: t, conv, name, text, replyTo }) {
+  const u = uploads.get(t);
+  if (!u) throw 'That upload was canceled.';
+  uploads.delete(t);
+  if (u.done !== u.total) { u.s.reset(); throw 'The file was cut short.'; }
+  await u.s.write(u.seal.seal(u.buf));
+  u.s.finish();
+  const m = await u.s.readMsg(120000).catch(() => { throw "The server didn't confirm the upload."; });
+  if (m.t !== 'ok') throw m.message || 'Unexpected answer from the server.';
+  const clean = [...String(name)].filter((ch) => ch >= ' ').slice(0, 200).join('');
+  const body = sealHome(conv, { t: text || '', img: null, f: { name: clean, size: u.total, key: u.seal.key } });
+  homeSend({ t: 'send', conv, body, reply_to: replyTo ?? null, file: m.id });
+  u.seal.free();
+}
+async function homeDownload({ conv, id, key: fkey, name, size, tag }) {
+  if (!home) throw "Messages aren't connected.";
+  muxOf(home);
+  const target = await saveTarget(name);
+  if (!target) return null;
+  const s = home.mux.open(true);
+  try {
+    await s.writeMsg({ t: 'get', conv, id });
+    s.finish();
+    const m = await s.readMsg(30000).catch(() => { throw "The server didn't answer."; });
+    if (m.t === 'err') throw m.message;
+    if (m.t !== 'ok') throw 'Unexpected answer from the server.';
+    if (m.size !== wf.sealedFileSize(size)) throw 'The file was damaged or changed.';
+    const opener = new wf.FileOpen(fkey, await s.read(16));
+    let done = 0;
+    while (done < size) {
+      const n = Math.min(FILE_CHUNK, size - done);
+      const plain = opener.open(await s.read(n + 16));
+      await (target.w ? target.w.write(plain) : target.parts.push(plain));
+      done += n;
+      xfer(tag, done, size);
+    }
+    opener.free();
+    await saveDone(target, name);
+  } catch (e) { s.reset(); await saveAbort(target); throw e; }
+  emit('wf-msg', { t: 'notice', text: `Saved ${name}.` });
+  return null;
+}
+
 function captureBind() {
   return new Promise((resolve) => {
     const done = (v) => {
@@ -724,6 +1143,7 @@ const commands = {
     selfState = { muted, deafened };
     voice?.setState(muted, deafened);
     if (conn) send({ t: 'set_state', muted, deafened });
+    if (call) try { call.ws.send(JSON.stringify({ t: 'set_state', muted, deafened })); } catch {}
   },
   set_user_volume: ({ id, session, volume }) => {
     volume = Math.max(0, Math.min(3, volume));
@@ -797,17 +1217,46 @@ const commands = {
   lan_servers: () => [],
   usage_ping: () => null,
   wrapped_load: () => null,
+  upload_begin: uploadBegin,
+  upload_chunk: uploadChunk,
+  upload_finish: uploadFinish,
+  upload_cancel: uploadCancel,
+  download_file: downloadFile,
+  file_bytes: fileBytes,
+  home_upload_begin: homeUploadBegin,
+  home_upload_chunk: homeUploadChunk,
+  home_upload_finish: homeUploadFinish,
+  home_upload_cancel: uploadCancel,
+  home_download: homeDownload,
+  show_in_folder: () => null,
+  screen_watch: screenWatch,
+  screen_start: screenStart,
+  screen_frame: screenFrame,
+  screen_stop: screenStop,
+  call_connect: callConnect,
+  call_send: callSend,
+  call_disconnect: () => { callGen++; closeCall(); },
+  video_watch: videoWatch,
+  screen_unwatch: screenUnwatch,
+  set_stream_volume: ({ volume }) => { streamVolume = volume; voice?.setStreamVolume(volume); },
+  sound_play: soundPlay,
+  sound_encode: soundEncode,
+  set_voice_flags: setVoiceFlags,
+  record_start: recordStart,
+  record_stop: recordStop,
+  record_track_names: () => null,
+  transcribe_ready: () => false,
   wrapped_others: () => [],
   wrapped_save: ({ data }) => { localStorage.setItem('wf-wrapped', data); },
   save_text: ({ name, text }) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text])); a.download = name; a.click(); return name; },
 };
 // Things that only make sense on a PC: quietly nothing.
-const QUIET = ['set_stream_volume', 'set_voice_pans', 'set_voice_flags', 'set_user_eq', 'set_whisper', 'set_listen_only',
+const QUIET = ['set_voice_pans', 'set_user_eq', 'set_whisper', 'set_listen_only',
   'set_titlebar', 'set_autostart', 'my_game', 'overlay_set', 'gpu_boost', 'draw_overlay', 'lan_announce', 'capture_bind', 'steam_open'];
 
-async function invoke(cmd, args = {}) {
+async function invoke(cmd, args = {}, opts = {}) {
   if (commands[cmd]) {
-    try { return await commands[cmd](args); } catch (e) { throw typeof e === 'string' ? e : e?.message || String(e); }
+    try { return await commands[cmd](args, opts); } catch (e) { throw typeof e === 'string' ? e : e?.message || String(e); }
   }
   if (QUIET.includes(cmd)) return null;
   console.warn('[web] not in the browser version:', cmd, args);
