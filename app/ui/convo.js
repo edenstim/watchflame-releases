@@ -408,7 +408,7 @@ function chatsSection(outer) {
       const recent = [...H.convs.values()].sort((a, b) => b.last - a.last);
       const ids = [...new Set(recent.flatMap((c) => (c.group ? others(c).slice(0, 1) : others(c))))];
       const n = H.unread.size;
-      box.append(facesPreview(ids, `${H.convs.size} chat${H.convs.size === 1 ? '' : 's'}${n ? ` · ${n} unread` : ''}`));
+      box.append(facesPreview(ids, (H.convs.size === 1 ? '1 chat' : `${H.convs.size} chats`) + (n ? ` · ${n} unread` : '')));
       box.lastChild.onclick = () => head.onclick();
     }
     return;
@@ -452,7 +452,7 @@ function paintFriendsRail() {
   const on = $('#rail-friends-on');
   on.hidden = !online || !!inc.length;
   on.textContent = online > 9 ? '9+' : String(online);
-  btn.title = `Friends${online ? ` · ${online} online` : ''}${inc.length ? ` · ${inc.length} request${inc.length === 1 ? '' : 's'}` : ''}`;
+  btn.title = `Friends${online ? ` · ${online} online` : ''}${inc.length ? (inc.length === 1 ? ' · 1 request' : ` · ${inc.length} requests`) : ''}`;
   if (!$('#friends-pop').hidden) renderFriendsPop();
 }
 function toggleFriendsPop(force) {
