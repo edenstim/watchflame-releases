@@ -620,6 +620,7 @@ function prompt2({ title, label, value = '', type = 'text', ok = 'Save', note = 
 
 // ---------- rendering ----------
 function renderRail() {
+  scheduleThumbs();
   const box = $('#rail-servers');
   box.innerHTML = '';
   $('#rail-home').classList.toggle('active', !S.conn && S.view !== 'msgs');
@@ -5737,6 +5738,49 @@ async function authDone() {
   renderAll();
   syncAccount();
   homeConnect();
+}
+
+// ---------- small icons for the account's server list ----------
+// Each server's icon, shrunk, goes in your account's list, so your other PCs and the
+// browser show it before you've joined from there.
+var thumbSrc = (() => { try { return JSON.parse(localStorage.getItem('wf-thumb-src') || '{}'); } catch { return {}; } })();
+var thumbTimer = null;
+function scheduleThumbs() {
+  if (!S.settings?.account) return;
+  clearTimeout(thumbTimer);
+  thumbTimer = setTimeout(makeThumbs, 3000);
+}
+const iconSig = (i) => `${i.length}:${i.slice(-40)}`;
+async function makeThumbs() {
+  let any = false;
+  for (const s of [...(S.servers || []), ...(S.hosts || [])]) {
+    if (!s.id || !s.icon?.startsWith('data:image/') || thumbSrc[s.id] === iconSig(s.icon)) continue;
+    const t = s.icon.length <= 12000 && !s.icon.startsWith('data:image/svg') ? s.icon : await shrinkIcon(s.icon);
+    if (!t) continue;
+    try { await invoke('set_server_thumb', { id: s.id, thumb: t }); } catch { continue; }
+    thumbSrc[s.id] = iconSig(s.icon);
+    any = true;
+  }
+  if (any) { localStorage.setItem('wf-thumb-src', JSON.stringify(thumbSrc)); syncAccount(500); }
+}
+function shrinkIcon(src) {
+  return new Promise((done) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = c.height = 64;
+      const k = Math.max(64 / img.width, 64 / img.height);
+      const w = img.width * k, ht = img.height * k;
+      try {
+        c.getContext('2d').drawImage(img, (64 - w) / 2, (64 - ht) / 2, w, ht);
+        let d = c.toDataURL('image/webp', 0.8);
+        if (!d.startsWith('data:image/webp')) d = c.toDataURL('image/png');
+        done(d.length <= 16000 ? d : null);
+      } catch { done(null); } // a picture from another site can't be copied
+    };
+    img.onerror = () => done(null);
+    img.src = src;
+  });
 }
 
 let syncTimer = null;
