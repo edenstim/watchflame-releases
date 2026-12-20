@@ -249,7 +249,7 @@ async function connect({ target, password }) {
   });
   if (first.t === 'rejected') { ws.close(); throw first.reason; }
   if (first.t !== 'welcome') { ws.close(); throw 'Unexpected reply from server'; }
-  const c = { ws, server, session: first.session, pings: [], sent: new Map(), n: 0, inVoice: false };
+  const c = { ws, server, session: first.session, features: first.features || 0, pings: [], sent: new Map(), n: 0, inVoice: false };
   conn = c;
   voiceWatch(c, first);
   ws.onmessage = (e) => {
@@ -316,11 +316,52 @@ function finishSignin(user, k, list) {
 function saveSettings(s) {
   const old = settings;
   settings = { ...settings, ...s };
+  // Managed here, not by the page: its copy may be out of date.
+  settings.plus_pass = old.plus_pass;
+  settings.ui_scale = old.ui_scale;
   const now = Date.now();
   if (settings.display_name !== old.display_name) settings.name_at = now;
   if (settings.avatar !== old.avatar) settings.avatar_at = now;
   if (settings.name_color !== old.name_color) settings.color_at = now;
   store.set('wf-settings', settings);
+  if (settings.name_color !== old.name_color) sendPlus();
+}
+
+// ---------- Watchflame Plus ----------
+/// Tells the server you're on your Plus pass and name color.
+function sendPlus() {
+  if (!conn || !(conn.features & 16)) return;
+  try { send({ t: 'set_plus', pass: settings.plus_pass || null, color: settings.name_color || null }); } catch { /* sent on the next connect */ }
+}
+
+/// Your Plus status from the VPS, and a fresh pass that proves it to servers.
+async function plusStatus({ host }) {
+  if (!settings.account) return { until: 0, subscribed: false, available: false };
+  const r = await mgr(host, { op: 'plus_status' });
+  if (r.t !== 'plus') throw 'Unexpected answer from the server.';
+  const pass = r.pass || null;
+  if ((settings.plus_pass || null) !== pass) {
+    settings.plus_pass = pass;
+    store.set('wf-settings', settings);
+    sendPlus();
+  }
+  return { until: r.until || 0, subscribed: !!r.subscribed, available: !!r.available };
+}
+
+/// Opens a Stripe page (checkout, your subscription, or a tip) in a new tab.
+async function openStripe(host, req) {
+  if (!settings.account) throw 'Sign in to your Watchflame account first.';
+  // Open the tab now, while the click still counts, so the browser doesn't block it.
+  const tab = window.open('', '_blank');
+  try {
+    const r = await mgr(host, req);
+    if (r.t !== 'url' || !/^https:\/\//.test(r.url || '')) throw 'Unexpected answer from the server.';
+    if (tab) tab.location.href = r.url;
+    else if (!window.open(r.url, '_blank')) throw 'Your browser blocked the payment page. Allow pop-ups for watchflame.net and try again.';
+  } catch (e) {
+    tab?.close();
+    throw e;
+  }
 }
 
 /// Takes the name / picture / color set on another PC, if newer than this browser's.
@@ -683,7 +724,10 @@ const commands = {
   get_autostart: () => false,
   auto_backup_status: () => null,
   check_update: () => null,
-  plus_status: () => ({ until: 0, subscribed: false, available: false }),
+  plus_status: plusStatus,
+  plus_checkout: ({ host, yearly }) => openStripe(host, { op: 'plus_checkout', yearly: !!yearly }),
+  plus_portal: ({ host }) => openStripe(host, { op: 'plus_portal' }),
+  plus_tip: ({ host, cents }) => openStripe(host, { op: 'tip', cents }),
   lan_servers: () => [],
   usage_ping: () => null,
   wrapped_load: () => null,
