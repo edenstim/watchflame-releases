@@ -924,7 +924,8 @@ function paintVoiceBar() {
     const here = localById(S.conn.serverId);
     const onVps = myVpsServers().find((x) => x.id === S.conn.serverId);
     const mv = $('#srv-move');
-    mv.hidden = S.conn.role !== 'owner' || !(here || onVps);
+    // A browser has no PC to move a server to.
+    mv.hidden = S.conn.role !== 'owner' || !(here || onVps) || !!window.WF_WEB;
     mv.textContent = here ? 'Move to the VPS…' : 'Move to this PC…';
     if (here ? S.policy?.no_cloud_servers : S.policy?.no_hosting) mv.hidden = true;
     $('#srv-health').hidden = S.conn.role !== 'owner' || !onVps;
@@ -1945,7 +1946,7 @@ function renderHome() {
       h('button', { class: 'primary', onclick: () => joinSaved(s) }, 'Open'),
       (() => {
         const more = h('button', { class: 'icon-btn', title: 'More' }, '⋯');
-        more.onclick = (e) => showCtx(e, [h('div', { class: 'menu-label' }, s.name), ctxBtn('Move to this PC…', () => moveServer('pc', s)), ctxBtn('Delete server…', () => deleteVps(s), 'danger')]);
+        more.onclick = (e) => showCtx(e, [h('div', { class: 'menu-label' }, s.name), window.WF_WEB ? null : ctxBtn('Move to this PC…', () => moveServer('pc', s)), ctxBtn('Delete server…', () => deleteVps(s), 'danger')].filter(Boolean));
         return more;
       })(),
     ));
@@ -2192,7 +2193,11 @@ function netQuality(n) {
   return 'bad';
 }
 function netText(n) {
-  return `Ping ${n.ping} ms · ${n.loss ? `${n.loss}% lost` : 'no loss'} · ${n.direct ? 'Direct' : 'Relayed'}`;
+  return `Ping ${n.ping} ms · ${n.loss ? `${n.loss}% lost` : 'no loss'} · ${netKind(n)}`;
+}
+/// Direct, Relayed, or Browser (through the VPS's web gateway).
+function netKind(n) {
+  return n.web ? 'Browser' : n.direct ? 'Direct' : 'Relayed';
 }
 function netBars(session) {
   const n = S.net?.get(session);
@@ -2207,7 +2212,7 @@ function openNetDetails() {
     const body = h('div', { class: 'net-list' });
     m.append(
       h('h2', {}, 'Connections'),
-      h('p', { class: 'muted small' }, `Each person's connection to ${S.conn.serverName}. Between two people, the delay is about both pings added together. "Relayed" means a direct link couldn't be made, so it goes through a relay server, which usually adds some delay.`),
+      h('p', { class: 'muted small' }, `Each person's connection to ${S.conn.serverName}. Between two people, the delay is about both pings added together. "Relayed" means a direct link couldn't be made, so it goes through a relay server, which usually adds some delay. "Browser" is someone using Watchflame in a web browser, connected through our server.`),
       body,
       h('div', { class: 'modal-actions' }, h('button', { 'data-close': '' }, 'Close')),
     );
@@ -2228,9 +2233,9 @@ function openNetDetails() {
           h('span', { class: 'who' }, netBars(u.session), `${u.name}${isMe ? ' (you)' : ''}`),
           h('span', {}, `${n.ping} ms`),
           h('span', {}, `${n.loss}%`),
-          h('span', {}, n.direct ? 'Direct' : 'Relayed')));
+          h('span', {}, netKind(n))));
       }
-      const relayed = users.filter((u) => S.net.get(u.session) && !S.net.get(u.session).direct);
+      const relayed = users.filter((u) => S.net.get(u.session) && !S.net.get(u.session).direct && !S.net.get(u.session).web);
       if (relayed.length) {
         const meRelayed = relayed.some((u) => u.session === S.conn.session);
         body.append(h('div', { class: 'net-hint' },
@@ -5619,7 +5624,7 @@ function openAddVps() {
     nameIn.addEventListener('keydown', (e) => e.key === 'Enter' && go());
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, 'New VPS server'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
-      h('p', { class: 'muted' }, 'Runs around the clock on the VPS, even when your PC is off. Separate from the servers on this PC, even with the same name.'),
+      h('p', { class: 'muted' }, `Runs around the clock on the VPS, even when your PC is off.${window.WF_WEB ? '' : ' Separate from the servers on this PC, even with the same name.'}`),
       h('p', { class: 'free-note' }, h('b', {}, 'Free during early access. '), 'Watchflame hosts it for you: nothing to pay, no card, nothing to set up. Up to 2 per account. A server nobody joins for 30 days goes to sleep and wakes up when someone joins.'),
       h('label', {}, 'Server name', nameIn),
       where,
