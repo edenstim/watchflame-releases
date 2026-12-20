@@ -82,3 +82,7 @@ footer a { color: var(--muted); }
   .top nav a:not(.btn) { display: none; }
   section { padding: 56px 5vw; }
 }
+
+/* Teams */
+.teams { background: linear-gradient(180deg, var(--bg1), transparent); }
+.teams-lead { max-width: 640px; margin: -8px auto 32px; }
