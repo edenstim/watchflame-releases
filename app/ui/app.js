@@ -5661,9 +5661,9 @@ function showAuth(mode) {
     );
     setTimeout(() => user.focus(), 0);
   } else if (mode === 'signup') {
-    const user = input({ placeholder: 'e.g. joras', maxlength: 24 });
+    const user = input({ placeholder: 'e.g. nightowl', maxlength: 24 });
     // What everyone sees. Starts empty: the Windows profile name is rarely what people want.
-    const shown = input({ placeholder: 'e.g. Joras the Bold', maxlength: 32 });
+    const shown = input({ placeholder: 'e.g. Night Owl', maxlength: 32 });
     const pass = input({ type: 'password', placeholder: 'At least 8 characters' });
     const pass2 = input({ type: 'password', placeholder: 'Type it again' });
     const btn = h('button', { class: 'primary wide' }, 'Create account');
