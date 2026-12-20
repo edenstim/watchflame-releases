@@ -1,6 +1,9 @@
 // Account-wide DMs and group chats (on the VPS, end-to-end encrypted), and calls in them.
 // Loaded before app.js: only definitions here; everything runs after app.js has set up.
 
+/// Video formats this PC has no hardware decoder for (shared with app.js): decoded in software.
+const softDecode = new Set();
+
 const H = {
   on: false,
   connecting: false,
@@ -1531,8 +1534,10 @@ function vidState(session) {
 }
 function syncCallVideo() {
   if (!S.call) return stopCallVideo();
-  const want = [...S.call.users.values()].filter((u) => u.voice != null && u.session !== S.call.session && !videoHidden(u)).flatMap((u) => [u.screen ? u.session : null, u.cam ? u.session | CAM_BIT : null]).filter((x) => x != null).sort((a, b) => a - b).slice(0, 9);
-  const key = want.join(',');
+  // The server only takes a watch from someone in the call's voice: ask once you're in it.
+  const mine = S.call.users.get(S.call.session)?.voice ?? null;
+  const want = mine == null ? [] : [...S.call.users.values()].filter((u) => u.voice != null && u.session !== S.call.session && !videoHidden(u)).flatMap((u) => [u.screen ? u.session : null, u.cam ? u.session | CAM_BIT : null]).filter((x) => x != null).sort((a, b) => a - b).slice(0, 9);
+  const key = `${mine}:${want.join(',')}`;
   if (key === V.set) return;
   V.set = key;
   for (const [s, w] of V.decs) if (!want.includes(s)) { try { w.dec?.close(); } catch {} V.decs.delete(s); }
@@ -1574,10 +1579,11 @@ function onVidFrame(buf) {
         frame.close();
         if (!w.frames++) cv.parentElement?.querySelector('.tile-msg')?.remove();
       },
-      error: () => { w.dec = null; w.cfg = ''; w.waitKey = true; callAskKey(w); },
+      // No hardware decoder for this kind of video: the next key frame tries software.
+      error: () => { softDecode.add(codec); w.dec = null; w.cfg = ''; w.waitKey = true; callAskKey(w); },
     });
     try {
-      w.dec.configure({ codec, codedWidth: Number(cw), codedHeight: Number(chh), optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware' });
+      w.dec.configure({ codec, codedWidth: Number(cw), codedHeight: Number(chh), optimizeForLatency: true, hardwareAcceleration: softDecode.has(codec) ? 'no-preference' : 'prefer-hardware' });
       w.cfg = meta;
     } catch { w.dec = null; return; }
   }
