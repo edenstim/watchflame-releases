@@ -355,7 +355,7 @@
       <button data-tab="appearance">Appearance</button>
       <button data-tab="profile">Profile</button>
       <button data-tab="plus" class="plus-tab">Plus</button>
-      <button data-tab="backup">Backup</button>
+      <button data-tab="backup" class="app-only">Backup</button>
       <button data-tab="about">About</button>
     </div>
     <div class="tab" data-tab="voice">
@@ -390,7 +390,8 @@
       </div>
       <div id="s-ptt-wrap">
         <label>Release delay <span class="val" id="s-ptt-rel-v"></span><input type="range" id="s-ptt-rel" min="0" max="600" step="10" /></label>
-        <p class="muted small">Push-to-talk key is set under Keybinds. Keys work while games are focused.</p>
+        <p class="muted small app-only">Push-to-talk key is set under Keybinds. Keys work while games are focused.</p>
+        <p class="muted small web-only">Push-to-talk key is set under Keybinds. In the browser, keys only work while this tab is in front. For keys that work in games, use the Watchflame app.</p>
       </div>
 
       <h4>Processing</h4>
@@ -406,7 +407,7 @@
       </label>
       <label class="check"><input type="checkbox" id="s-aec" /> Echo cancellation (needed when using speakers instead of headphones)</label>
       <label class="check"><input type="checkbox" id="s-agc" /> Automatic gain control (keeps your volume even)</label>
-      <label>Studio voice <span class="plus-tag" id="s-studio-plus">Plus</span>
+      <label class="app-only">Studio voice <span class="plus-tag" id="s-studio-plus">Plus</span>
         <select id="s-studio">
           <option value="off">Off</option>
           <option value="broadcast">Broadcast: radio voice, even and up front</option>
@@ -414,9 +415,9 @@
           <option value="clear">Clear: easy to follow over game sound</option>
         </select>
       </label>
-      <label class="check"><input type="checkbox" id="s-rec-tracks" /> Multi-track recordings: also save each person on their own track, for editing <span class="plus-tag" id="s-rec-tracks-plus">Plus</span></label>
-      <p class="muted small" id="s-studio-note">A mic chain like streamers use: low cut, EQ, a de-esser for harsh "s" sounds, a compressor and a limiter. Try it with Test my mic.</p>
-      <label class="check"><input type="checkbox" id="s-level" /> Keep each person's volume steady (smooths out swings around how loud they normally are, remembered between restarts; per-person volume still applies on top)</label>
+      <label class="check app-only"><input type="checkbox" id="s-rec-tracks" /> Multi-track recordings: also save each person on their own track, for editing <span class="plus-tag" id="s-rec-tracks-plus">Plus</span></label>
+      <p class="muted small app-only" id="s-studio-note">A mic chain like streamers use: low cut, EQ, a de-esser for harsh "s" sounds, a compressor and a limiter. Try it with Test my mic.</p>
+      <label class="check app-only"><input type="checkbox" id="s-level" /> Keep each person's volume steady (smooths out swings around how loud they normally are, remembered between restarts; per-person volume still applies on top)</label>
 
       <details>
         <summary>Advanced</summary>
@@ -440,9 +441,10 @@
       <div class="bind-row"><div><b>Push to talk</b><div class="muted small">Hold to transmit</div></div><button class="bind" data-bind="ptt_key"></button><button class="icon-btn" data-clear="ptt_key" title="Clear">✕</button></div>
       <div class="bind-row"><div><b>Toggle mute</b></div><button class="bind" data-bind="mute_key"></button><button class="icon-btn" data-clear="mute_key" title="Clear">✕</button></div>
       <div class="bind-row"><div><b>Toggle deafen</b></div><button class="bind" data-bind="deafen_key"></button><button class="icon-btn" data-clear="deafen_key" title="Clear">✕</button></div>
-      <div class="bind-row"><div><b>Whisper</b><div class="muted small">Hold to talk only to the person or channel you picked (right-click them → Whisper)</div></div><button class="bind" data-bind="whisper_key"></button><button class="icon-btn" data-clear="whisper_key" title="Clear">✕</button></div>
-      <div class="bind-row"><div><b>Save instant replay</b><div class="muted small">Saves the last 30 seconds of your screen share to Videos\Watchflame</div></div><button class="bind" data-bind="replay_key"></button><button class="icon-btn" data-clear="replay_key" title="Clear">✕</button></div>
+      <div class="bind-row app-only"><div><b>Whisper</b><div class="muted small">Hold to talk only to the person or channel you picked (right-click them → Whisper)</div></div><button class="bind" data-bind="whisper_key"></button><button class="icon-btn" data-clear="whisper_key" title="Clear">✕</button></div>
+      <div class="bind-row app-only"><div><b>Save instant replay</b><div class="muted small">Saves the last 30 seconds of your screen share to Videos\Watchflame</div></div><button class="bind" data-bind="replay_key"></button><button class="icon-btn" data-clear="replay_key" title="Clear">✕</button></div>
       <p class="muted small">Click a bind, then press any key or mouse side button. Esc cancels.</p>
+      <p class="muted small web-only">In the browser, these keys work only while the Watchflame tab is in front, and not while you type in a text box.</p>
     </div>
     <div class="tab" data-tab="appearance" hidden>
       <h4>Theme</h4>
@@ -482,12 +484,12 @@
         <input id="s-id" readonly />
       </label>
       <h4>App</h4>
-      <label class="check"><input type="checkbox" id="s-tray" /> Closing the window keeps Watchflame running in the tray (your server and voice stay on)</label>
-      <label class="check"><input type="checkbox" id="s-autostart" /> Start Watchflame when Windows starts (opens quietly in the tray)</label>
-      <label class="check"><input type="checkbox" id="s-notify" /> Notify me about @mentions and private messages (a Windows pop-up and a sound; not while Do Not Disturb)</label>
-      <label class="check"><input type="checkbox" id="s-game" /> Show the game I'm playing ("Playing …" under my name in the member list)</label>
-      <label>In-game overlay <span class="muted small">— who's in voice and who's talking, on top of your game (works with borderless or windowed games, not exclusive full screen)</span></label>
-      <div class="row-inline">
+      <label class="check app-only"><input type="checkbox" id="s-tray" /> Closing the window keeps Watchflame running in the tray (your server and voice stay on)</label>
+      <label class="check app-only"><input type="checkbox" id="s-autostart" /> Start Watchflame when Windows starts (opens quietly in the tray)</label>
+      <label class="check"><input type="checkbox" id="s-notify" /> Notify me about @mentions and private messages <span class="app-only">(a Windows pop-up and a sound; not while Do Not Disturb)</span><span class="web-only">(a browser pop-up while this tab is in the background; not while Do Not Disturb)</span></label>
+      <label class="check app-only"><input type="checkbox" id="s-game" /> Show the game I'm playing ("Playing …" under my name in the member list)</label>
+      <label class="app-only">In-game overlay <span class="muted small">— who's in voice and who's talking, on top of your game (works with borderless or windowed games, not exclusive full screen)</span></label>
+      <div class="row-inline app-only">
         <select id="s-overlay">
           <option value="game">While I'm in voice and playing a game</option>
           <option value="voice">Whenever I'm in voice</option>
@@ -500,12 +502,12 @@
           <option value="br">Bottom right</option>
         </select>
       </div>
-      <label class="check"><input type="checkbox" id="s-lan" /> LAN party mode: let PCs on my network see the servers I host here (they still need an invite if a server is invite-only)</label>
-      <label class="check"><input type="checkbox" id="s-squad" /> Squad up: when friends on a server play the same game as me, offer a voice room for it</label>
-      <label class="check"><input type="checkbox" id="s-squad-back" /> When my game closes, take me back out of its room to where I was</label>
-      <label class="check"><input type="checkbox" id="s-steam" /> Let friends join my Steam games (shares my Steam profile with the game, for a Join button)</label>
-      <label>Ringtone <span class="muted small">— when someone calls you in a DM or group chat</span></label>
-      <div class="row-inline">
+      <label class="check app-only"><input type="checkbox" id="s-lan" /> LAN party mode: let PCs on my network see the servers I host here (they still need an invite if a server is invite-only)</label>
+      <label class="check app-only"><input type="checkbox" id="s-squad" /> Squad up: when friends on a server play the same game as me, offer a voice room for it</label>
+      <label class="check app-only"><input type="checkbox" id="s-squad-back" /> When my game closes, take me back out of its room to where I was</label>
+      <label class="check app-only"><input type="checkbox" id="s-steam" /> Let friends join my Steam games (shares my Steam profile with the game, for a Join button)</label>
+      <label class="app-only">Ringtone <span class="muted small">— when someone calls you in a DM or group chat</span></label>
+      <div class="row-inline app-only">
         <select id="s-ring">
           <option value="classic">Classic</option>
           <option value="soft">Soft</option>
@@ -577,9 +579,10 @@
     </div>
     <div class="tab" data-tab="about" hidden>
       <h4 style="margin-top:0">Watchflame <span id="s-version"></span></h4>
-      <p class="muted small">Low-latency voice and chat for your group. Updates install in about a minute and keep all your settings and servers.</p>
+      <p class="muted small app-only">Low-latency voice and chat for your group. Updates install in about a minute and keep all your settings and servers.</p>
+      <p class="muted small web-only">The browser version of Watchflame. It updates itself: reload the page to get the newest. For the full app (screen sharing, files, overlay, keys that work in games), <a href="https://www.watchflame.net/#download" target="_blank" rel="noopener">download Watchflame for Windows</a>.</p>
       <p class="muted small managed-note" id="s-managed" hidden></p>
-      <div class="row"><button class="primary" id="s-check-update">Check for updates</button><span class="muted small" id="s-update-status"></span></div>
+      <div class="row app-only"><button class="primary" id="s-check-update">Check for updates</button><span class="muted small" id="s-update-status"></span></div>
       <div class="support-box">
         <div>
           <b>Enjoying Watchflame?</b>
