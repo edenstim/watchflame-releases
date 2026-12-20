@@ -1,0 +1,618 @@
+<!doctype html>
+<html lang="en" data-theme="graphite">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Watchflame</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Server rail -->
+    <nav id="rail">
+      <button class="rail-btn home active" id="rail-home" title="Home">
+        <svg viewBox="0 0 24 24"><path d="M12 2c1.4 3.6 5.5 5.8 5.5 11a5.5 5.5 0 0 1-11 0c0-2.7 1.3-4.4 2.7-5.8.2 2 1.1 3.2 2.3 3.7-.7-3.2.3-6.5.5-8.9z"/></svg>
+      </button>
+      <button class="rail-btn friends" id="rail-friends" title="Friends">
+        <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 19.5c.6-3.4 3.2-5.5 6.5-5.5s5.9 2.1 6.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M15.5 4.8a3.5 3.5 0 0 1 0 6.4M18 14.4c1.9.8 3.1 2.6 3.5 5.1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <span class="rail-badge" id="rail-friends-badge" hidden></span>
+        <span class="rail-on" id="rail-friends-on" hidden></span>
+      </button>
+      <button class="rail-btn saved" id="rail-saved" title="Saved messages and reminders">
+        <svg viewBox="0 0 24 24"><path d="M6.5 3.5h11v17l-5.5-4-5.5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        <span class="rail-badge" id="rail-saved-badge" hidden></span>
+      </button>
+      <div class="rail-sep"></div>
+      <div id="rail-servers"></div>
+      <button class="rail-btn add" id="rail-join" title="Join a server">
+        <svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
+      </button>
+    </nav>
+    <div id="friends-pop" hidden></div>
+
+    <!-- Channel sidebar -->
+    <aside id="sidebar">
+      <header id="side-header">
+        <div class="srv-icon" id="server-icon" hidden></div>
+        <div id="server-title-box"><div id="server-title">Watchflame</div><div id="server-host" hidden></div></div>
+        <button class="icon-btn" id="server-menu-btn" title="Server options" hidden>
+          <svg viewBox="0 0 24 24"><path d="M12 15.5 6.5 10l1.4-1.4 4.1 4.1 4.1-4.1 1.4 1.4z"/></svg>
+        </button>
+        <div class="menu" id="server-menu" hidden>
+          <button data-act="invite" class="mod-only">Invite people</button>
+          <button data-act="notify">Notifications</button>
+          <button data-act="rules" class="rules-only">Server rules</button>
+          <button data-act="clips" class="rooms-only">Clips</button>
+          <button data-act="emoji" class="emoji-only">Emoji</button>
+          <button data-act="net">Connections</button>
+          <div class="submenu" data-group="people">
+            <button class="sub-head" aria-haspopup="true" aria-expanded="false">People &amp; channels</button>
+            <div class="sub" role="menu">
+              <button data-act="members" class="mod-only">Members &amp; bans</button>
+              <button data-act="roles" class="admin-only roles2-only">Roles</button>
+              <button data-act="add-voice" class="admin-only">Add voice channel</button>
+              <button data-act="add-text" class="admin-only">Add text channel</button>
+            </div>
+          </div>
+          <div class="submenu" data-group="mod">
+            <button class="sub-head" aria-haspopup="true" aria-expanded="false">Moderation</button>
+            <div class="sub" role="menu">
+              <button data-act="console" class="admin-only console-only">Admin console</button>
+              <button data-act="audit" class="mod-only modtools-only">Audit log</button>
+              <button data-act="words" class="admin-only modtools-only">Word filter</button>
+              <button data-act="welcome" class="admin-only modtools-only">Welcome &amp; rules</button>
+              <button data-act="retention" class="admin-only retention-only">Retention &amp; legal hold</button>
+            </div>
+          </div>
+          <div class="submenu" data-group="apps">
+            <button class="sub-head" aria-haspopup="true" aria-expanded="false">Integrations</button>
+            <div class="sub" role="menu">
+              <button data-act="integrations" class="admin-only bots-only">Webhooks &amp; bots</button>
+              <button data-act="ai" class="admin-only ai-only">Meeting notes AI</button>
+            </div>
+          </div>
+          <div class="submenu" data-group="server">
+            <button class="sub-head" aria-haspopup="true" aria-expanded="false">Server</button>
+            <div class="sub" role="menu">
+              <button data-act="server-settings" class="owner-only">Server settings</button>
+              <button data-act="health" id="srv-health" hidden>Uptime &amp; backups…</button>
+              <button data-act="move" id="srv-move" hidden>Move to the VPS…</button>
+              <button data-act="export" id="srv-export" hidden>Export server…</button>
+            </div>
+          </div>
+          <hr />
+          <button data-act="disconnect" class="danger">Disconnect</button>
+        </div>
+      </header>
+      <div id="channels"></div>
+
+      <div id="update-bar" hidden>
+        <div class="ub-text">
+          <b id="ub-title">Update available</b>
+          <div class="ub-sub" id="ub-sub"></div>
+          <div class="ub-progress" id="ub-progress" hidden><div id="ub-fill"></div></div>
+        </div>
+        <button class="primary" id="ub-btn">Update &amp; restart</button>
+      </div>
+
+      <div id="rec-bar" hidden><span class="rec-dot"></span><span id="rec-text" class="grow"></span><button id="rec-optout"></button></div>
+      <div id="voice-bar" hidden>
+        <div>
+          <div class="vb-status"><span class="dot"></span> Voice connected</div>
+          <div class="vb-chan" id="vb-chan"></div>
+        </div>
+        <button class="icon-btn" id="vb-hand" title="Raise your hand to speak" hidden>✋</button>
+        <button class="icon-btn" id="vb-tg" title="Watch a YouTube video together" hidden>
+          <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 9.2v5.6l4.8-2.8z"/></svg>
+        </button>
+        <button class="icon-btn" id="vb-screen" title="Share your screen" hidden>
+          <svg viewBox="0 0 24 24"><path d="M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-7v2h3v2H7v-2h3v-2H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v9h16V6zm8 1 4 3.5-4 3.5v-2.2c-2 0-3.4.6-4.5 2 .4-2.8 1.9-5 4.5-5.4z"/></svg>
+        </button>
+        <button class="icon-btn" id="vb-rec" title="Record this channel" hidden>
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>
+        </button>
+        <button class="icon-btn" id="vb-sounds" title="Soundboard" hidden>
+          <svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="18" r="3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="18" cy="16" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+        </button>
+        <button class="icon-btn" id="vb-leave" title="Leave voice">
+          <svg viewBox="0 0 24 24"><path d="M12 9c-1.6 0-3.1.3-4.5.7v3.1c0 .4-.2.7-.6.9-1 .5-1.9 1.1-2.6 1.8-.2.2-.4.3-.7.3s-.5-.1-.7-.3L.3 13c-.2-.2-.3-.4-.3-.7s.1-.5.3-.7C3.3 8.8 7.4 7 12 7s8.7 1.8 11.7 4.6c.2.2.3.4.3.7s-.1.5-.3.7l-2.5 2.5c-.2.2-.4.3-.7.3s-.5-.1-.7-.3c-.8-.7-1.7-1.3-2.6-1.8-.3-.2-.6-.5-.6-.9V9.7C15.1 9.3 13.6 9 12 9z"/></svg>
+        </button>
+      </div>
+      <div id="whisper-bar" hidden></div>
+
+      <footer id="me-panel">
+        <div class="me-avatar" id="me-avatar">?</div>
+        <div class="me-info">
+          <div class="me-name" id="me-name">Player</div>
+          <div class="me-sub" id="me-sub">Not connected</div>
+        </div>
+        <button class="icon-btn toggle" id="btn-mute" title="Mute">
+          <svg class="on" viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11z"/></svg>
+          <svg class="off" viewBox="0 0 24 24"><path d="M19 11a7 7 0 0 1-1.2 3.9l-1.5-1.5c.4-.7.7-1.5.7-2.4zm-4 .2L9 5.2V5a3 3 0 0 1 6 0zM4.3 3 3 4.3l6 6V11a3 3 0 0 0 4.5 2.6l1.6 1.6A5 5 0 0 1 7 11H5a7 7 0 0 0 6 6.9V21h2v-3.1a7 7 0 0 0 3.6-1.5l3.1 3.1 1.3-1.3z"/></svg>
+        </button>
+        <button class="icon-btn toggle" id="btn-deafen" title="Deafen">
+          <svg class="on" viewBox="0 0 24 24"><path d="M12 3a9 9 0 0 0-9 9v7a2 2 0 0 0 2 2h2a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1H5a7 7 0 0 1 14 0h-2a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2a2 2 0 0 0 2-2v-7a9 9 0 0 0-9-9z"/></svg>
+          <svg class="off" viewBox="0 0 24 24"><path d="M3.3 2 2 3.3l3.2 3.2A9 9 0 0 0 3 12v7a2 2 0 0 0 2 2h2a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1H5a7 7 0 0 1 1.6-4.4l9.6 9.6c-.1.1-.2.3-.2.5v.3a1 1 0 0 0 1 1h.7l2 2 1.3-1.3zM12 5c3.5 0 6.4 2.6 6.9 6H17a1 1 0 0 0-1 .8l5 5V12a9 9 0 0 0-14-7.5l1.5 1.5A7 7 0 0 1 12 5z"/></svg>
+        </button>
+        <button class="icon-btn" id="btn-settings" title="Settings">
+          <svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3h-4l-.4 2.9a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1L11 21h4l.4-2.9c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
+        </button>
+      </footer>
+    </aside>
+
+    <!-- Main area -->
+    <main id="main">
+      <div id="reconnect" hidden></div>
+      <!-- Home -->
+      <section id="home" class="view">
+        <div class="home-inner">
+          <div class="brand">
+            <svg viewBox="0 0 24 24"><path d="M12 2c1.4 3.6 5.5 5.8 5.5 11a5.5 5.5 0 0 1-11 0c0-2.7 1.3-4.4 2.7-5.8.2 2 1.1 3.2 2.3 3.7-.7-3.2.3-6.5.5-8.9z"/></svg>
+            <div>
+              <h1>Watchflame</h1>
+              <p>Low-latency voice for you and your crew. No port forwarding.</p>
+            </div>
+          </div>
+          <div id="wrapped-card" hidden></div>
+
+          <div class="cards single">
+            <div class="card">
+              <h2>Join a server</h2>
+              <p class="muted">Paste an invite link someone shared with you.</p>
+              <div class="row">
+                <input id="join-input" placeholder="wf2.…" spellcheck="false" />
+                <button class="primary" id="join-btn">Join</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="cards single" id="lan-cards" hidden>
+            <div class="card" id="lan-card">
+              <div class="card-head"><h2><span class="where lan">LAN</span> On your network</h2></div>
+              <p class="muted small">Servers hosted on PCs on this network. They connect straight over the network, so a LAN party works without the internet.</p>
+              <div class="srv-list" id="lan-list"></div>
+            </div>
+          </div>
+
+          <div class="cards single">
+            <div class="card" id="local-card">
+              <div class="card-head"><h2><span class="where pc">PC</span> Servers on this PC</h2><span class="row"><button id="local-import" title="Set up a server from an exported .wfserver file">Import…</button><button id="local-new">+ New server</button></span></div>
+              <p class="muted small">Run inside this app. Online while this PC and Watchflame are on.</p>
+              <div class="srv-list" id="local-list"></div>
+              <div id="local-form" hidden>
+                <label>Server name <input id="host-name" maxlength="64" placeholder="e.g. DTL" /></label>
+                <label>Password <span class="muted">(optional)</span>
+                  <input id="host-pass" type="password" placeholder="Leave empty for none" />
+                </label>
+                <label class="check"><input type="checkbox" id="host-invite-only" checked /> Invite-only (new people need an invite link)</label>
+                <div class="row wrap"><button class="primary" id="host-start">Create &amp; start</button><button id="local-cancel">Cancel</button></div>
+              </div>
+            </div>
+
+            <div class="card" id="vps-card">
+              <div class="card-head"><h2><span class="where vps">VPS</span> My VPS servers</h2><button id="vps-add">+ New VPS server</button></div>
+              <p class="muted small">Always on, even when your PC is off. Free during early access. Separate from the servers on this PC, even with the same name.</p>
+              <div class="srv-list" id="vps-list"></div>
+            </div>
+          </div>
+
+          <p class="muted small rail-hint" id="rail-hint">Servers you join appear on the left. Click one to connect, or right-click it to forget it.</p>
+        </div>
+      </section>
+
+      <!-- Text chat -->
+      <section id="chat" class="view" hidden>
+        <header class="chat-header"><span class="hash" id="chat-sigil">#</span><span id="chat-title"></span>
+          <button class="e2e" id="e2e-badge" title="End-to-end encrypted. Click to verify." hidden>
+            <svg viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5zm-3 8V7a3 3 0 0 1 6 0v3z"/></svg>
+            Encrypted
+          </button>
+          <span class="grow"></span>
+          <button class="icon-btn" id="btn-pins" title="Pinned messages" hidden>
+            <svg viewBox="0 0 24 24"><path d="M16 3v2h-1v6l2 3v2h-4v5l-1 1-1-1v-5H7v-2l2-3V5H8V3z"/></svg>
+          </button>
+          <button class="icon-btn" id="btn-search" title="Search messages (Ctrl+F)" hidden>
+            <svg viewBox="0 0 24 24"><path d="M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10z"/></svg>
+          </button>
+          <button class="icon-btn on" id="btn-members" title="Show member list">
+            <svg viewBox="0 0 24 24"><path d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 1.9 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/></svg>
+          </button>
+        </header>
+        <div id="messages"></div>
+        <div id="attach" hidden>
+          <img id="attach-img" alt="" />
+          <div class="file-ico" id="attach-ico" hidden></div>
+          <div class="grow"><div id="attach-info"></div><div class="xbar" id="attach-bar" hidden><i></i></div></div>
+          <button class="icon-btn" id="attach-clear" title="Remove">✕</button>
+        </div>
+        <div id="reply-bar" hidden><span class="grow" id="reply-text"></span><button type="button" class="icon-btn" id="reply-cancel" title="Cancel reply">✕</button></div>
+        <div id="mention-pop" hidden></div>
+        <form id="composer">
+          <button type="button" class="icon-btn" id="attach-btn" title="Attach a file or image (or paste / drop one)">
+            <svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
+          </button>
+          <input type="file" id="attach-file" hidden />
+          <textarea id="composer-input" rows="1" autocomplete="off" placeholder="Message" maxlength="4000"></textarea>
+          <button type="button" class="icon-btn mic-btn" id="vm-btn" title="Hold to record a voice message"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+          <button type="button" class="icon-btn" id="emoji-btn" title="Emoji">☺</button>
+        </form>
+        <div id="typing"></div>
+      </section>
+
+      <!-- Watching a screen share -->
+      <section id="together" class="view" hidden>
+        <header class="chat-header"><span class="live-tag tg">▶ TOGETHER</span><span id="tg-title">Watching together</span>
+          <span class="muted small" id="tg-by"></span>
+          <button id="tg-change" title="Play a different video for everyone">Change</button>
+          <button id="tg-stop" class="danger" title="Stop the video for everyone">Stop</button>
+          <button class="icon-btn" id="tg-chat" title="Show chat beside the video">
+            <svg viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+          </button>
+          <button class="icon-btn" id="tg-close" title="Hide it (it keeps playing for the others)">✕</button>
+        </header>
+        <div id="tg-body"><div id="tg-player"></div><div id="tg-msg" hidden></div></div>
+      </section>
+      <section id="stage" class="view" hidden>
+        <header class="chat-header"><span class="live-tag">LIVE</span><span id="stage-title"></span><span id="stage-stats" class="muted small"></span>
+          <span class="grow"></span>
+          <label class="stage-vol" title="Stream sound volume">
+            <svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 8a5 5 0 0 1 0 8M18.5 5.5a8.5 8.5 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <input type="range" id="stage-vol" min="0" max="200" step="5" />
+          </label>
+          <button class="icon-btn" id="stage-draw" title="Draw on their screen (D): everyone watching sees it, and so do they, on their real screen" hidden>✏️</button>
+          <button class="icon-btn" id="stage-chat" title="Show chat beside the stream (C)">
+            <svg viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+          </button>
+          <button class="icon-btn" id="stage-full" title="Full screen (F)">
+            <svg viewBox="0 0 24 24"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/></svg>
+          </button>
+          <button class="icon-btn" id="stage-close" title="Stop watching">✕</button>
+        </header>
+        <div id="stage-body"><canvas id="stage-canvas"></canvas><canvas id="draw-canvas"></canvas><div id="stage-msg">Connecting to the stream…</div></div>
+      </section>
+
+      <!-- Connected, no text channel -->
+      <!-- DMs and group chats (account-wide) -->
+      <section id="convo" class="view" hidden>
+        <div id="cv-none">
+          <div class="cv-none-inner">
+            <div class="cv-none-icon">💬</div>
+            <p id="cv-none-text" class="muted"></p>
+            <button class="primary" id="cv-new">New message</button>
+          </div>
+        </div>
+        <div id="cv-body" hidden>
+          <header class="chat-header" id="cv-head"></header>
+          <div id="cv-call" hidden></div>
+          <div id="cv-msgs"></div>
+          <div id="cv-typing" class="typing-line"></div>
+          <div id="cv-reply" hidden><span id="cv-reply-text"></span><button class="icon-btn" id="cv-reply-x" title="Cancel reply">✕</button></div>
+          <div id="cv-attach" hidden></div>
+          <form id="cv-form" onsubmit="return false">
+            <button type="button" class="icon-btn" id="cv-img" title="Send a picture or file">
+              <svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
+            </button>
+            <textarea id="cv-input" rows="1" maxlength="4000"></textarea>
+            <button type="button" class="icon-btn mic-btn" id="cv-vm-btn" title="Hold to record a voice message"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+          </form>
+        </div>
+      </section>
+
+      <section id="lobby" class="view" hidden>
+        <div class="lobby-inner">
+          <h2 id="lobby-title"></h2>
+          <p class="muted">Pick a voice channel on the left to start talking, or a text channel to chat.</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- Member list -->
+    <aside id="members" hidden></aside>
+    <div id="mem-resize" title="Drag to resize. Double-click to reset."></div>
+
+    <!-- A thread -->
+    <aside id="thread" hidden>
+      <div class="thread-head"><b id="thread-title">Thread</b><button class="icon-btn" id="thread-close" title="Close thread">✕</button></div>
+      <div id="thread-msgs"></div>
+      <form id="thread-form"><textarea id="thread-input" rows="1" maxlength="4000" placeholder="Reply in thread"></textarea></form>
+    </aside>
+  </div>
+
+  <!-- What you're sharing -->
+  <div id="share-preview" hidden>
+    <div class="sp-bar" title="Drag to move">
+      <span class="live-tag">LIVE</span>
+      <span class="sp-info" id="sp-info"></span>
+      <button class="icon-btn" id="sp-copy" title="Copy the share's details (frame rates, colors, graphics card) to send to whoever's helping">📋</button>
+      <button class="icon-btn" id="sp-mini" title="Shrink">–</button>
+      <button class="sp-stop" id="sp-stop" title="Stop sharing">Stop</button>
+    </div>
+    <video id="sp-video" muted autoplay playsinline></video>
+    <div class="sp-file" id="sp-file" hidden></div>
+  </div>
+
+  <!-- Sign in / create account -->
+  <div id="auth" hidden></div>
+
+  <!-- Modal host -->
+  <div id="modal-root" hidden>
+    <div class="modal-backdrop"></div>
+    <div class="modal" id="modal"></div>
+  </div>
+
+  <!-- Context menu -->
+  <div class="menu ctx" id="ctx" hidden></div>
+  <div id="toast" hidden></div>
+
+  <template id="tpl-settings">
+    <div class="modal-head">
+      <h2>Settings</h2>
+      <button class="icon-btn" data-close>✕</button>
+    </div>
+    <div class="tabs">
+      <button data-tab="voice" class="active">Voice &amp; Audio</button>
+      <button data-tab="keys">Keybinds</button>
+      <button data-tab="appearance">Appearance</button>
+      <button data-tab="profile">Profile</button>
+      <button data-tab="plus" class="plus-tab">Plus</button>
+      <button data-tab="backup">Backup</button>
+      <button data-tab="about">About</button>
+    </div>
+    <div class="tab" data-tab="voice">
+      <div class="grid2">
+        <label>Microphone <select id="s-input"></select></label>
+        <label>Speakers / headphones <select id="s-output"></select></label>
+      </div>
+      <div class="grid2">
+        <label>Input gain <span class="val" id="s-gain-v"></span><input type="range" id="s-gain" min="-20" max="20" step="1" /></label>
+        <label>Output volume <span class="val" id="s-vol-v"></span><input type="range" id="s-vol" min="0" max="200" step="5" /></label>
+      </div>
+      <div class="grid2">
+        <label class="check-row"><input type="checkbox" id="s-sounds" /><span>Sounds when people join or leave, go live, or start watching you</span></label>
+        <label>Sound volume<input type="range" id="s-sounds-vol" min="5" max="100" step="5" /></label>
+      </div>
+
+      <h4>Input mode</h4>
+      <div class="seg" id="s-mode">
+        <button data-v="voice_activity">Voice activity</button>
+        <button data-v="push_to_talk">Push to talk</button>
+      </div>
+      <div id="s-vad-wrap">
+        <label>Sensitivity <span class="val" id="s-vad-v"></span> <span class="muted small">— you transmit when the bar passes the marker</span></label>
+        <div class="meter" id="s-meter">
+          <div class="meter-fill" id="s-meter-fill"></div>
+          <input type="range" id="s-vad" min="-80" max="-10" step="1" />
+        </div>
+        <div class="vad-row">
+          <label class="check"><input type="checkbox" id="s-vad-auto" /><span>Set it automatically <span class="muted small">(follows how noisy your room is)</span></span></label>
+          <span class="muted small" id="s-level-v"></span>
+        </div>
+      </div>
+      <div id="s-ptt-wrap">
+        <label>Release delay <span class="val" id="s-ptt-rel-v"></span><input type="range" id="s-ptt-rel" min="0" max="600" step="10" /></label>
+        <p class="muted small">Push-to-talk key is set under Keybinds. Keys work while games are focused.</p>
+      </div>
+
+      <h4>Processing</h4>
+      <label>Noise suppression
+        <select id="s-noise">
+          <option value="ai">AI (RNNoise): best for keyboards, fans, background chatter</option>
+          <option value="very_high">Very high (WebRTC)</option>
+          <option value="high">High (WebRTC)</option>
+          <option value="moderate">Moderate (WebRTC)</option>
+          <option value="low">Low (WebRTC)</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="s-aec" /> Echo cancellation (needed when using speakers instead of headphones)</label>
+      <label class="check"><input type="checkbox" id="s-agc" /> Automatic gain control (keeps your volume even)</label>
+      <label>Studio voice <span class="plus-tag" id="s-studio-plus">Plus</span>
+        <select id="s-studio">
+          <option value="off">Off</option>
+          <option value="broadcast">Broadcast: radio voice, even and up front</option>
+          <option value="warm">Warm: fuller and softer</option>
+          <option value="clear">Clear: easy to follow over game sound</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="s-rec-tracks" /> Multi-track recordings: also save each person on their own track, for editing <span class="plus-tag" id="s-rec-tracks-plus">Plus</span></label>
+      <p class="muted small" id="s-studio-note">A mic chain like streamers use: low cut, EQ, a de-esser for harsh "s" sounds, a compressor and a limiter. Try it with Test my mic.</p>
+      <label class="check"><input type="checkbox" id="s-level" /> Keep each person's volume steady (smooths out swings around how loud they normally are, remembered between restarts; per-person volume still applies on top)</label>
+
+      <details>
+        <summary>Advanced</summary>
+        <div class="grid2">
+          <label>Voice bitrate <span class="val" id="s-br-v"></span><input type="range" id="s-br" min="24" max="128" step="8" /><span class="muted small" id="s-br-plus">Up to 256 kbps with Watchflame Plus</span></label>
+          <label>Jitter buffer <span class="val" id="s-jit-v"></span><input type="range" id="s-jit" min="1" max="8" step="1" /></label>
+        </div>
+        <p class="muted small">A smaller jitter buffer means lower delay; raise it if voices sound choppy on bad connections.</p>
+        <p class="muted small" id="s-br-note" hidden></p>
+      </details>
+
+      <h4>Test your microphone</h4>
+      <div class="rec-row">
+        <button id="s-test">Live monitor (hear yourself)</button>
+        <button id="s-rec">Record a test clip</button>
+        <span class="muted small" id="s-rec-status"></span>
+      </div>
+      <p class="muted small">The test clip records exactly what others hear: after noise and echo cleanup, your push-to-talk or voice-activity gate, and voice compression. Then it plays back to you (up to 15 seconds).</p>
+    </div>
+    <div class="tab" data-tab="keys" hidden>
+      <div class="bind-row"><div><b>Push to talk</b><div class="muted small">Hold to transmit</div></div><button class="bind" data-bind="ptt_key"></button><button class="icon-btn" data-clear="ptt_key" title="Clear">✕</button></div>
+      <div class="bind-row"><div><b>Toggle mute</b></div><button class="bind" data-bind="mute_key"></button><button class="icon-btn" data-clear="mute_key" title="Clear">✕</button></div>
+      <div class="bind-row"><div><b>Toggle deafen</b></div><button class="bind" data-bind="deafen_key"></button><button class="icon-btn" data-clear="deafen_key" title="Clear">✕</button></div>
+      <div class="bind-row"><div><b>Whisper</b><div class="muted small">Hold to talk only to the person or channel you picked (right-click them → Whisper)</div></div><button class="bind" data-bind="whisper_key"></button><button class="icon-btn" data-clear="whisper_key" title="Clear">✕</button></div>
+      <div class="bind-row"><div><b>Save instant replay</b><div class="muted small">Saves the last 30 seconds of your screen share to Videos\Watchflame</div></div><button class="bind" data-bind="replay_key"></button><button class="icon-btn" data-clear="replay_key" title="Clear">✕</button></div>
+      <p class="muted small">Click a bind, then press any key or mouse side button. Esc cancels.</p>
+    </div>
+    <div class="tab" data-tab="appearance" hidden>
+      <h4>Theme</h4>
+      <div class="theme-grid" id="s-themes"></div>
+      <div class="accent-row">
+        <label class="check" style="margin:0"><input type="checkbox" id="s-accent-on" /> Custom accent color</label>
+        <input type="color" id="s-accent" value="#ff7a2f" />
+      </div>
+      <div class="accent-row" id="s-custom-row" hidden>
+        <span>Custom theme background</span>
+        <input type="color" id="s-custom-bg" value="#1d2330" />
+      </div>
+      <h4>Size</h4>
+      <div class="scale-row">
+        <span class="muted small">A</span>
+        <input type="range" id="s-scale" min="0.8" max="1.5" step="0.05" />
+        <span style="font-size:18px" class="muted">A</span>
+        <b id="s-scale-val"></b>
+        <button id="s-scale-reset">Reset</button>
+      </div>
+      <p class="muted small">Makes everything in the window bigger or smaller. Shortcut: Ctrl + plus / Ctrl + minus, Ctrl + 0 to reset.</p>
+    </div>
+    <div class="tab" data-tab="profile" hidden>
+      <div class="row wr-row"><span><b>Your year</b><span class="muted small"> · hours in voice, top games, your crew</span></span><button id="s-wrapped" type="button">🔥 Wrapped</button></div>
+      <div class="avatar-edit">
+        <div id="s-avatar"></div>
+        <div>
+          <div class="row"><button id="s-avatar-pick">Upload picture</button><button id="s-avatar-remove">Remove</button></div>
+          <div class="muted small">Shown next to your name on every server. Square images look best; it's cropped and resized for you.</div>
+        </div>
+        <input type="file" id="s-avatar-file" accept="image/*" hidden />
+      </div>
+      <h4>Account</h4>
+      <div class="row wrap"><span class="grow">Signed in as <b id="s-account"></b></span><button id="s-pass">Change password</button><button class="danger" id="s-signout">Sign out</button></div>
+      <label>Display name <span class="val" id="s-name-status" style="color:var(--ok)"></span><input id="s-name" maxlength="32" /></label>
+      <label>Your Watchflame ID <span class="muted small">(servers recognize you by this)</span>
+        <input id="s-id" readonly />
+      </label>
+      <h4>App</h4>
+      <label class="check"><input type="checkbox" id="s-tray" /> Closing the window keeps Watchflame running in the tray (your server and voice stay on)</label>
+      <label class="check"><input type="checkbox" id="s-autostart" /> Start Watchflame when Windows starts (opens quietly in the tray)</label>
+      <label class="check"><input type="checkbox" id="s-notify" /> Notify me about @mentions and private messages (a Windows pop-up and a sound; not while Do Not Disturb)</label>
+      <label class="check"><input type="checkbox" id="s-game" /> Show the game I'm playing ("Playing …" under my name in the member list)</label>
+      <label>In-game overlay <span class="muted small">— who's in voice and who's talking, on top of your game (works with borderless or windowed games, not exclusive full screen)</span></label>
+      <div class="row-inline">
+        <select id="s-overlay">
+          <option value="game">While I'm in voice and playing a game</option>
+          <option value="voice">Whenever I'm in voice</option>
+          <option value="off">Off</option>
+        </select>
+        <select id="s-overlay-corner">
+          <option value="tl">Top left</option>
+          <option value="tr">Top right</option>
+          <option value="bl">Bottom left</option>
+          <option value="br">Bottom right</option>
+        </select>
+      </div>
+      <label class="check"><input type="checkbox" id="s-lan" /> LAN party mode: let PCs on my network see the servers I host here (they still need an invite if a server is invite-only)</label>
+      <label class="check"><input type="checkbox" id="s-squad" /> Squad up: when friends on a server play the same game as me, offer a voice room for it</label>
+      <label class="check"><input type="checkbox" id="s-squad-back" /> When my game closes, take me back out of its room to where I was</label>
+      <label class="check"><input type="checkbox" id="s-steam" /> Let friends join my Steam games (shares my Steam profile with the game, for a Join button)</label>
+      <label>Ringtone <span class="muted small">— when someone calls you in a DM or group chat</span></label>
+      <div class="row-inline">
+        <select id="s-ring">
+          <option value="classic">Classic</option>
+          <option value="soft">Soft</option>
+          <option value="bells">Bells</option>
+          <option value="pulse">Pulse</option>
+          <option value="off">Silent (just the pop-up)</option>
+        </select>
+        <input type="range" id="s-ring-vol" min="5" max="100" step="5" title="Ringtone volume" />
+        <button id="s-ring-test" type="button">▶ Play</button>
+      </div>
+    </div>
+    <div class="tab" data-tab="plus" hidden>
+      <div class="plus-hero">
+        <div class="plus-title"><span class="plus-badge big"></span> Watchflame Plus</div>
+        <div class="muted small" id="p-status">Checking…</div>
+      </div>
+      <ul class="plus-perks">
+        <li><b>Plus badge</b> next to your name, on every server</li>
+        <li><b>Name color</b> that everyone sees in chat, voice and the member list</li>
+        <li><b>Plus themes</b> and a custom theme with your own colors</li>
+        <li><b>Screen sharing up to 1440p, 60 fps</b> (free shares are 720p, 30 fps)</li>
+        <li><b>Stream video files at 1080p</b> to your voice channel (free: 720p)</li>
+        <li><b>60 seconds of instant replay</b> to clip (free: 15 seconds)</li>
+        <li><b>Studio voice</b>: Broadcast, Warm and Clear mic presets, and bass and treble for each person you hear</li>
+        <li><b>256 kbps voice</b> (free: 128 kbps)</li>
+        <li><b>Recordings with no time limit</b>, and multi-track: each person on their own track (free: 30 minutes)</li>
+        <li><b>Share big files</b>: 500 MB on VPS servers, and as big as the disk allows on servers on a PC (free: 25 MB)</li>
+        <li><b>More soundboard clips</b>: 12 sounds of up to 15 seconds (free: 3 of 5 seconds)</li>
+        <li><b>More custom emoji</b>: add them to servers that already have 25, up to 100</li>
+        <li>Helps pay for the VPS that keeps everyone's servers running</li>
+      </ul>
+      <div class="row wrap" id="p-buy">
+        <button class="primary" id="p-month">Get Plus: $3 a month</button>
+        <button id="p-year">$30 a year (2 months free)</button>
+      </div>
+      <div class="row wrap" id="p-manage-row" hidden>
+        <button id="p-manage">Manage subscription</button>
+        <span class="muted small">Cancel, switch between monthly and yearly, or update your card.</span>
+      </div>
+      <p class="muted small" id="p-note"></p>
+      <h4 id="p-tips-head">Tip jar</h4>
+      <p class="muted small" id="p-tips-note">A one-time thank-you that helps pay for the servers. Plus or not, every bit helps.</p>
+      <div class="row wrap" id="p-tips">
+        <button data-tip="500">$5</button>
+        <button data-tip="1000">$10</button>
+        <button data-tip="2500">$25</button>
+        <input id="p-tip-other" type="number" min="1" max="500" step="1" placeholder="$ other" title="Any amount from $1 to $500" style="width:90px" />
+        <button id="p-tip-go">Tip</button>
+      </div>
+      <h4>Name color</h4>
+      <div class="accent-row">
+        <label class="check" style="margin:0"><input type="checkbox" id="p-color-on" /> Color my name</label>
+        <input type="color" id="p-color" value="#ffb347" />
+        <span class="plus-preview" id="p-preview"></span>
+      </div>
+      <p class="muted small">Payments are handled by Stripe. Watchflame never sees your card.</p>
+    </div>
+    <div class="tab" data-tab="backup" hidden>
+      <p class="muted small">A backup holds your account, settings and saved servers, plus your hosted server with its chat history, DMs and images. It's locked with a password you choose. Without that password nobody can open it, including you.</p>
+      <h4>Backup file</h4>
+      <div class="row"><button id="b-save">Save a backup file…</button><span class="muted small" id="b-save-status"></span></div>
+      <h4>Automatic backups</h4>
+      <p class="muted small">Every 6 hours Watchflame saves a backup into a folder you pick and keeps the newest 10 from this PC. Pick a synced folder, such as Google Drive or OneDrive, so the backups survive a Windows reinstall.</p>
+      <p class="small" id="b-auto-status"></p>
+      <div class="row"><button id="b-auto-on">Choose folder…</button><button id="b-auto-now" hidden>Back up now</button><button id="b-auto-off" hidden>Turn off</button></div>
+      <h4>Restore, or use your account on another PC</h4>
+      <p class="muted small">Open a backup to bring everything back after reinstalling Windows, or to sign in to your account on a second PC so you can use both at the same time.</p>
+      <div class="row"><button id="b-restore">Open a backup…</button></div>
+    </div>
+    <div class="tab" data-tab="about" hidden>
+      <h4 style="margin-top:0">Watchflame <span id="s-version"></span></h4>
+      <p class="muted small">Low-latency voice and chat for your group. Updates install in about a minute and keep all your settings and servers.</p>
+      <p class="muted small managed-note" id="s-managed" hidden></p>
+      <div class="row"><button class="primary" id="s-check-update">Check for updates</button><span class="muted small" id="s-update-status"></span></div>
+      <div class="support-box">
+        <div>
+          <b>Enjoying Watchflame?</b>
+          <div class="muted small">It's made by one person. A tip helps pay for the VPS and keeps updates coming. Totally optional, and thank you.</div>
+        </div>
+        <button class="primary" id="s-support">♥ Tip jar</button>
+      </div>
+      <div id="s-usage-box" hidden>
+        <h4>VPS usage <span class="muted small" id="s-usage-month"></span></h4>
+        <p class="muted small">Voice traffic of each server on the VPS this month (approximate). Only the VPS admins see this.</p>
+        <div id="s-usage"></div>
+      </div>
+    </div>
+  </template>
+  <div id="ring" hidden></div>
+  <script src="convo.js"></script>
+  <script src="app.js"></script>
+  <!-- Stream color fixes for encoders that mislabel their range (see encoderRange). -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <filter id="wf-range-expand" color-interpolation-filters="sRGB">
+      <feComponentTransfer>
+        <feFuncR type="linear" slope="1.1644" intercept="-0.0731" />
+        <feFuncG type="linear" slope="1.1644" intercept="-0.0731" />
+        <feFuncB type="linear" slope="1.1644" intercept="-0.0731" />
+      </feComponentTransfer>
+    </filter>
+    <filter id="wf-range-squeeze" color-interpolation-filters="sRGB">
+      <feComponentTransfer>
+        <feFuncR type="linear" slope="0.8588" intercept="0.0627" />
+        <feFuncG type="linear" slope="0.8588" intercept="0.0627" />
+        <feFuncB type="linear" slope="0.8588" intercept="0.0627" />
+      </feComponentTransfer>
+    </filter>
+  </svg>
+</body>
+</html>
