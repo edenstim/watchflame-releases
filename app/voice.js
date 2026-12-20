@@ -12,6 +12,31 @@ const HANG_FRAMES = 30; // keep sending 300 ms after you stop
 const OPENING = 3; // frames from just before you started, so first sounds aren't clipped
 
 const dbOf = (rms) => (rms > 0 ? 20 * Math.log10(rms) : -100);
+const TEST_MAX_MS = 15000; // a test clip is up to 15 seconds
+const TEST_SESSION = 65535; // the test clip plays back as this "person"
+
+/// The browser's id for a device the app knows by name (labels need the microphone allowed first).
+async function deviceId(kind, label) {
+  if (!label) return null;
+  try {
+    const d = (await navigator.mediaDevices.enumerateDevices()).find((x) => x.kind === kind && x.label === label);
+    return d?.deviceId || null;
+  } catch {
+    return null;
+  }
+}
+
+/// Microphones and speakers by name, as the app lists them.
+export async function listDevices() {
+  try {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    const names = (kind) => [...new Set(all.filter((d) => d.kind === kind && d.label && d.deviceId !== 'default' && d.deviceId !== 'communications').map((d) => d.label))];
+    // Choosing speakers needs a browser that can send a page's sound to one (Chrome and Edge can).
+    return { inputs: names('audioinput'), outputs: 'setSinkId' in AudioContext.prototype ? names('audiooutput') : [] };
+  } catch {
+    return { inputs: [], outputs: [] };
+  }
+}
 
 export async function voiceSupported() {
   if (!window.AudioEncoder || !window.AudioDecoder || !window.AudioWorkletNode || !navigator.mediaDevices?.getUserMedia) return false;
@@ -22,6 +47,9 @@ export async function voiceSupported() {
     return false;
   }
 }
+
+// Browser mouse buttons as the app numbers them: 3 middle, 4 back, 5 forward.
+export const MOUSE_BUTTON = { 1: 3, 3: 4, 4: 5 };
 
 function encoderConfig(kbps) {
   return { codec: 'opus', sampleRate: RATE, numberOfChannels: 1, bitrate: kbps * 1000, opus: { frameDuration: 10000, useinbandfec: true, packetlossperc: 5 } };
@@ -45,8 +73,11 @@ export class Voice {
     this.decoders = new Map(); // session -> AudioDecoder
     this.volumes = new Map(); // session -> volume
     this.pttDown = false;
+    this.pttUntil = 0;
     this.ts = 0;
     this.closed = false;
+    this.rec = { state: 0, secs: 0 }; // test clip: 0 idle, 1 recording, 2 playing back
+    this.monitor = false;
   }
 
   async start() {
@@ -56,7 +87,11 @@ export class Voice {
     await this.ctx.audioWorklet.addModule(url);
     // Hearing works without a microphone; talking needs one.
     this.play = new AudioWorkletNode(this.ctx, 'wf-play', { numberOfInputs: 0, outputChannelCount: [2] });
-    this.play.connect(this.ctx.destination);
+    this.outGain = this.ctx.createGain();
+    this.play.connect(this.outGain);
+    this.outGain.connect(this.ctx.destination);
+    const out = await deviceId('audiooutput', st.output_device);
+    if (out && this.ctx.setSinkId) await this.ctx.setSinkId(out).catch((e) => console.warn('[voice] speakers', e));
     this.play.port.onmessage = (e) => { if (e.data.speaking) this.speaking = e.data.speaking; };
     this.play.port.postMessage({ deafened: this.deafened });
     try {
@@ -67,6 +102,7 @@ export class Voice {
           autoGainControl: st.auto_gain !== false,
           channelCount: 1,
           sampleRate: RATE,
+          ...(await deviceId('audioinput', st.input_device).then((id) => (id ? { deviceId: { exact: id } } : {}))),
         },
       });
     } catch (e) {
@@ -81,20 +117,24 @@ export class Voice {
       });
       this.encoder.configure(encoderConfig(st.bitrate_kbps || 64));
       const src = this.ctx.createMediaStreamSource(this.stream);
+      this.inGain = this.ctx.createGain();
       this.cap = new AudioWorkletNode(this.ctx, 'wf-capture', { numberOfOutputs: 0 });
       this.cap.port.onmessage = (e) => this.onFrame(e.data.pcm, e.data.rms);
-      src.connect(this.cap);
+      src.connect(this.inGain);
+      this.inGain.connect(this.cap);
     }
+    this.applySettings();
     this.onKey = (e) => this.key(e, e.type === 'keydown');
     this.onMouse = (e) => this.mouse(e, e.type === 'mousedown');
     for (const t of ['keydown', 'keyup']) window.addEventListener(t, this.onKey, true);
     for (const t of ['mousedown', 'mouseup']) window.addEventListener(t, this.onMouse, true);
-    this.onBlur = () => { this.pttDown = false; };
+    this.onBlur = () => { this.setPtt(false); };
     window.addEventListener('blur', this.onBlur);
     if (this.ctx.state === 'suspended') await this.ctx.resume().catch(() => {});
   }
 
   stop() {
+    this.recCancel();
     this.closed = true;
     for (const t of ['keydown', 'keyup']) window.removeEventListener(t, this.onKey, true);
     for (const t of ['mousedown', 'mouseup']) window.removeEventListener(t, this.onMouse, true);
@@ -107,25 +147,87 @@ export class Voice {
     this.tx = false;
   }
 
+  /// Gain, volume, buffering and bitrate from the settings (call after they change).
+  applySettings() {
+    const st = this.getSettings();
+    if (this.inGain) this.inGain.gain.value = 10 ** ((st.input_gain_db || 0) / 20);
+    if (this.outGain) this.outGain.gain.value = st.output_volume ?? 1;
+    // The jitter buffer: the app's setting plus 30 ms for the extra hop through the VPS.
+    this.play?.port.postMessage({ start: ((st.jitter_frames ?? 2) + 3) * FRAME });
+    const kbps = st.bitrate_kbps || 64;
+    if (this.encoder?.state === 'configured' && kbps !== this.kbps) {
+      this.encoder.configure(encoderConfig(kbps));
+    }
+    this.kbps = kbps;
+  }
+
+  /// Hear your own microphone (before compression).
+  setMonitor(on) {
+    if (!this.inGain || on === this.monitor) return;
+    this.monitor = on;
+    if (on) this.inGain.connect(this.outGain);
+    else try { this.inGain.disconnect(this.outGain); } catch {}
+  }
+
+  // ----- test clip: exactly what others hear, played back -----
+  recStart() {
+    if (!this.encoder) throw this.micError || 'No microphone.';
+    this.rec = { state: 1, secs: 0, t0: performance.now(), packets: [] };
+  }
+  recStop() {
+    const r = this.rec;
+    if (r.state !== 1) return;
+    const packets = r.packets;
+    if (!packets.length) { this.rec = { state: 0, secs: 0 }; return; }
+    const t0 = packets[0][0];
+    const len = packets[packets.length - 1][0] - t0 + 200;
+    this.rec = { state: 2, secs: len / 1000, until: performance.now() + len, timers: [] };
+    this.forget(TEST_SESSION);
+    for (const [t, p] of packets) {
+      this.rec.timers.push(setTimeout(() => this.onPacket(p), t - t0));
+    }
+  }
+  recCancel() {
+    for (const t of this.rec.timers || []) clearTimeout(t);
+    this.forget(TEST_SESSION);
+    this.rec = { state: 0, secs: 0 };
+  }
+  recTick() {
+    const r = this.rec;
+    const now = performance.now();
+    if (r.state === 1) {
+      r.secs = (now - r.t0) / 1000;
+      if (now - r.t0 >= TEST_MAX_MS) this.recStop();
+    } else if (r.state === 2) {
+      r.secs = Math.max(0, (r.until - now) / 1000);
+      if (now >= r.until) this.recCancel();
+    }
+  }
+
   // ----- push to talk (only while this tab has the keyboard) -----
   key(e, down) {
     const b = this.getSettings().ptt_key;
     if (this.getSettings().mode !== 'push_to_talk' || b?.kind !== 'key') return;
     if (e.repeat) return;
     const v = String(b.value).toLowerCase();
-    if ([e.code, e.key].some((x) => String(x).toLowerCase() === v)) this.pttDown = down;
+    if ([e.code, e.key].some((x) => String(x).toLowerCase() === v)) this.setPtt(down);
+  }
+  setPtt(down) {
+    // Let go: keep sending for the release delay, so last words aren't cut.
+    if (this.pttDown && !down) this.pttUntil = performance.now() + (this.getSettings().ptt_release_ms ?? 150);
+    this.pttDown = down;
   }
   mouse(e, down) {
     const b = this.getSettings().ptt_key;
     if (this.getSettings().mode !== 'push_to_talk' || b?.kind !== 'mouse') return;
     // The app counts mouse buttons from 1 (3 middle, 4 and 5 the side buttons).
-    if (e.button + 1 === Number(b.value) || (Number(b.value) === 3 && e.button === 1)) this.pttDown = down;
+    if (MOUSE_BUTTON[e.button] === Number(b.value)) this.setPtt(down);
   }
 
   // ----- out -----
   wantsToTalk(db) {
     const st = this.getSettings();
-    if (st.mode === 'push_to_talk') return this.pttDown;
+    if (st.mode === 'push_to_talk') return this.pttDown || performance.now() < this.pttUntil;
     // The room's quiet level, learned slowly upward and quickly downward.
     this.floor = db < this.floor ? this.floor * 0.7 + db * 0.3 : this.floor * 0.999 + db * 0.001;
     this.gate = st.vad_auto !== false ? Math.min(-25, Math.max(-60, this.floor + 15)) : st.vad_threshold_db ?? -45;
@@ -139,6 +241,7 @@ export class Voice {
     const db = dbOf(rms);
     this.level = db;
     const talk = !this.muted && this.wantsToTalk(db);
+    this.recTick();
     if (talk && !this.tx) {
       // A fresh talk spurt: jump the sequence so listeners start a new buffer.
       this.seq = (this.seq + 16) >>> 0;
@@ -164,6 +267,15 @@ export class Voice {
     new DataView(p.buffer).setUint32(1, this.seq);
     chunk.copyTo(p.subarray(5));
     this.seq = (this.seq + 1) >>> 0;
+    if (this.rec.state === 1) {
+      // As the server passes it on: [1][session][seq][opus].
+      const q = new Uint8Array(p.length + 2);
+      q[0] = DGRAM_VOICE;
+      q[1] = TEST_SESSION >> 8;
+      q[2] = TEST_SESSION & 255;
+      q.set(p.subarray(1), 3);
+      this.rec.packets.push([performance.now(), q.buffer]);
+    }
     this.sendPacket(p);
   }
 
@@ -218,9 +330,11 @@ export class Voice {
   }
 
   status() {
+    this.recTick();
     return {
       level_db: this.level, gate_db: this.gate ?? -45, transmitting: this.tx, whispering: false,
-      whisper_from: [], speaking: this.deafened ? [] : this.speaking, rec_state: 0, rec_secs: 0,
+      whisper_from: [], speaking: this.deafened ? [] : this.speaking.filter((x) => x !== TEST_SESSION),
+      rec_state: this.rec.state, rec_secs: this.rec.secs,
     };
   }
 }
