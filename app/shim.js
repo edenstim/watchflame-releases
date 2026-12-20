@@ -2,10 +2,10 @@
 // so the same interface (ui/) runs unchanged. Servers are reached through the VPS's
 // WebSocket pipe (/web), which carries the protocol's JSON messages both ways.
 import init, * as wf from './pkg/watchflame_webcore.js';
-import { Voice, voiceSupported } from './voice.js';
+import { Voice, voiceSupported, listDevices, MOUSE_BUTTON } from './voice.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-const VERSION = '0.1.102';
+const VERSION = '0.1.103';
 const PROTOCOL_VERSION = 1;
 // What this client understands. Voice, screens and files come later.
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 16384 | 65536 | 131072 | 524288 | 134217728 | 268435456 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
@@ -146,8 +146,36 @@ function volumeFor(session) {
   return id && settings.user_volumes?.[id] != null ? settings.user_volumes[id] : 1;
 }
 
+let testEngine = null; // the microphone for Settings' meter and tests, while not in voice
+const engine = () => voice || testEngine;
+
+function startStatus() {
+  clearInterval(voiceTimer);
+  voiceTimer = setInterval(() => { const e = engine(); if (e) emit('wf-audio', e.status()); }, 50);
+}
+
+async function testStart() {
+  if (voice) return voice;
+  if (testEngine) return testEngine;
+  if (!(await voiceSupported())) throw "This browser can't do Watchflame voice. Use Chrome, Edge or Firefox, or the Watchflame app.";
+  const t = new Voice({ send: () => {}, getSettings: () => settings });
+  testEngine = t;
+  await t.start();
+  if (t.micError) { testStop(); throw t.micError; }
+  startStatus();
+  return t;
+}
+
+function testStop() {
+  if (!testEngine) return;
+  testEngine.stop();
+  testEngine = null;
+  if (!voice) voiceStop();
+}
+
 async function voiceStart() {
   if (voice) return voice;
+  testStop();
   if (!(await voiceSupported())) throw "This browser can't do Watchflame voice. Use Chrome, Edge or Firefox, or the Watchflame app.";
   const v = new Voice({
     send: (p) => { if (conn?.inVoice) try { conn.ws.send(p); } catch {} },
@@ -163,8 +191,7 @@ async function voiceStart() {
   }
   v.setState(selfState.muted, selfState.deafened);
   for (const s of sessionIds.keys()) v.setVolume(s, volumeFor(s));
-  clearInterval(voiceTimer);
-  voiceTimer = setInterval(() => { if (voice) emit('wf-audio', voice.status()); }, 50);
+  startStatus();
   if (v.micError) emit('wf-msg', { t: 'notice', text: v.micError });
   return v;
 }
@@ -473,6 +500,56 @@ async function recover({ host, username, code, password }) {
   return true;
 }
 
+// ---------- keys (only while this tab has the keyboard) ----------
+let capturing = null;
+
+/// The next key or mouse side button, for a keybind (Esc cancels).
+function captureBind() {
+  return new Promise((resolve) => {
+    const done = (v) => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('mousedown', onMouse, true);
+      capturing = null;
+      resolve(v);
+    };
+    const onKey = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.code === 'Escape') return done(null);
+      const m = /^Key([A-Z])$/.exec(e.code) || /^Digit(\d)$/.exec(e.code);
+      done({ kind: 'key', value: m ? m[1] : e.code });
+    };
+    const onMouse = (e) => {
+      if (!MOUSE_BUTTON[e.button]) return; // left and right clicks stay clicks
+      e.preventDefault();
+      e.stopPropagation();
+      done({ kind: 'mouse', value: MOUSE_BUTTON[e.button] });
+    };
+    capturing = done;
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('mousedown', onMouse, true);
+  });
+}
+
+const typing = (t) => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+function bindMatches(b, e) {
+  if (!b) return false;
+  if (b.kind === 'mouse') return e.type === 'mousedown' && MOUSE_BUTTON[e.button] === Number(b.value);
+  if (e.type !== 'keydown' || e.repeat) return false;
+  const v = String(b.value).toLowerCase();
+  return [e.code, e.key].some((x) => String(x).toLowerCase() === v);
+}
+function onHotkey(e) {
+  if (capturing || typing(e.target)) return;
+  if (bindMatches(settings.mute_key, e)) emit('wf-toggle', 'mute');
+  else if (bindMatches(settings.deafen_key, e)) emit('wf-toggle', 'deafen');
+}
+
+function applyScale(v) {
+  // The app's sizes are made for 110%: that's this page's 100%.
+  document.documentElement.style.zoom = String(v / 1.1);
+}
+
 // ---------- commands ----------
 const commands = {
   get_policy: () => ({ no_hosting: true, no_cloud_servers: true }),
@@ -488,7 +565,51 @@ const commands = {
     saveServers();
     return servers;
   },
-  save_settings: ({ settings: s }) => saveSettings(s),
+  save_settings: async ({ settings: s }) => {
+    const old = settings;
+    saveSettings(s);
+    // A different microphone, speakers or cleanup: open the audio again.
+    const reopen = ['input_device', 'output_device', 'echo_cancellation', 'auto_gain', 'noise'].some((k) => old[k] !== settings[k]);
+    if (reopen && voice) {
+      const st = selfState;
+      voice.stop();
+      voice = null;
+      await voiceStart().catch((e) => emit('wf-msg', { t: 'notice', text: String(e) }));
+      voice?.setState(st.muted, st.deafened);
+    } else if (reopen && testEngine) {
+      testStop();
+      await testStart().catch(() => {});
+    }
+    engine()?.applySettings();
+  },
+  list_devices: () => listDevices(),
+  web_settings: async ({ open }) => {
+    // Settings' sound meter: only if the microphone is already allowed (no surprise prompt).
+    if (!open) { if (!voice) testStop(); return; }
+    try {
+      const p = await navigator.permissions?.query({ name: 'microphone' });
+      if (p?.state === 'granted') await testStart();
+    } catch { /* no meter */ }
+  },
+  mic_test: async ({ on }) => {
+    if (!on) { engine()?.setMonitor(false); return; }
+    (await testStart()).setMonitor(true);
+  },
+  record_test: async ({ action }) => {
+    const e = action === 'start' ? await testStart() : engine();
+    if (!e) return;
+    if (action === 'start') e.recStart();
+    else if (action === 'stop') e.recStop();
+    else e.recCancel();
+  },
+  capture_bind: captureBind,
+  set_ui_scale: ({ scale }) => {
+    const v = Math.max(0.8, Math.min(1.5, Number(scale) || 1.1));
+    applyScale(v);
+    settings.ui_scale = v;
+    store.set('wf-settings', settings);
+    return v;
+  },
   connect,
   disconnect: () => { gen++; closeConn(); },
   send: async ({ msg }) => {
@@ -559,7 +680,6 @@ const commands = {
     if (Notification.permission === 'granted') new Notification(title, { body });
     else if (Notification.permission === 'default') Notification.requestPermission();
   },
-  list_devices: () => ({ inputs: [], outputs: [] }),
   get_autostart: () => false,
   auto_backup_status: () => null,
   check_update: () => null,
@@ -573,7 +693,7 @@ const commands = {
 };
 // Things that only make sense on a PC: quietly nothing.
 const QUIET = ['set_stream_volume', 'set_voice_pans', 'set_voice_flags', 'set_user_eq', 'set_whisper', 'set_listen_only',
-  'set_titlebar', 'set_ui_scale', 'set_autostart', 'my_game', 'overlay_set', 'gpu_boost', 'draw_overlay', 'lan_announce', 'capture_bind', 'steam_open'];
+  'set_titlebar', 'set_autostart', 'my_game', 'overlay_set', 'gpu_boost', 'draw_overlay', 'lan_announce', 'capture_bind', 'steam_open'];
 
 async function invoke(cmd, args = {}) {
   if (commands[cmd]) {
@@ -596,5 +716,8 @@ export async function start() {
   }
   if (!key) { key = wf.newKey(); store.set('wf-key', key); }
   window.WF_WEB = true;
+  if (settings.ui_scale) applyScale(settings.ui_scale);
+  window.addEventListener('keydown', onHotkey);
+  window.addEventListener('mousedown', onHotkey);
   window.__TAURI__ = { core: { invoke, Channel }, event: { listen } };
 }
