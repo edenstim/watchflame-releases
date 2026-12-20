@@ -31,7 +31,7 @@ class Capture extends AudioWorkletProcessor {
 
 // Buffering: start once START samples are queued; past MAX, skip ahead so the
 // delay never builds up.
-const START = 2400; // 50 ms
+const START = 2400; // 50 ms (the page can change it)
 const MAX = 9600; // 200 ms
 
 class Play extends AudioWorkletProcessor {
@@ -39,6 +39,7 @@ class Play extends AudioWorkletProcessor {
     super();
     this.peers = new Map(); // session -> { q: Float32Array[], at, queued, playing, vol, level }
     this.deafened = false;
+    this.start = START;
     this.tick = 0;
     this.port.onmessage = (e) => {
       const m = e.data;
@@ -54,6 +55,7 @@ class Play extends AudioWorkletProcessor {
       } else if (m.vol != null) this.peer(m.s).vol = m.vol;
       else if (m.forget != null) this.peers.delete(m.forget);
       else if (m.deafened != null) this.deafened = m.deafened;
+      else if (m.start != null) this.start = Math.max(960, Math.min(MAX / 2, m.start));
     };
   }
   peer(s) {
@@ -69,7 +71,7 @@ class Play extends AudioWorkletProcessor {
     out.fill(0);
     for (const p of this.peers.values()) {
       if (!p.playing) {
-        if (p.queued < START) { p.level *= 0.8; continue; }
+        if (p.queued < this.start) { p.level *= 0.8; continue; }
         p.playing = true;
       }
       let sum = 0;
