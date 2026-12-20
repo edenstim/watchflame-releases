@@ -5,11 +5,11 @@ import init, * as wf from './pkg/watchflame_webcore.js';
 import { Voice, voiceSupported, listDevices, MOUSE_BUTTON } from './voice.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-const VERSION = '0.1.103';
+const VERSION = '0.1.104';
 const PROTOCOL_VERSION = 1;
 // What this client understands. Voice, screens and files come later.
-const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 16384 | 65536 | 131072 | 524288 | 134217728 | 268435456 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
-const FEATURES2 = 2 | 4 | 8 | 16 | 64 | 128;
+const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 4096 | 16384 | 65536 | 131072 | 524288 | 134217728 | 268435456 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
+const FEATURES2 = 2 | 4 | 8 | 16 | 64 | 128 | 256;
 const NOT_YET = 'That isn\'t in the browser version yet. Use the Watchflame app for it.';
 
 const store = {
@@ -105,6 +105,46 @@ function decodeInvite(s) {
     return { id, code: j.code || null, name: j.name || '' };
   }
   throw "That doesn't look like a Watchflame invite.";
+}
+
+/// An invite to a server by its id (no code: open servers, and your own).
+function inviteFor(idHex) {
+  const bytes = new Uint8Array(idHex.match(/../g).map((x) => parseInt(x, 16)));
+  return 'wf2.' + btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+// ---------- your servers on the VPS ----------
+async function vpsReq(host, req) {
+  if (!settings.account) throw 'Sign in to your Watchflame account first.';
+  return mgr(host, req);
+}
+async function vpsCreate({ host, name }) {
+  const r = await vpsReq(host, { op: 'create', name });
+  if (r.t !== 'created' || !/^[0-9a-f]{64}$/.test(r.server?.id || '')) throw 'Unexpected answer from the hosting server.';
+  return { id: r.server.id, name: r.server.name, link: inviteFor(r.server.id) };
+}
+async function vpsDelete({ host, id }) {
+  await vpsReq(host, { op: 'delete', id });
+  servers = servers.filter((s) => s.id !== id);
+  saveServers();
+}
+/// Wakes a server that went to sleep from not being used. True if it was asleep.
+async function vpsWake({ host, target }) {
+  let id;
+  try { id = decodeInvite(target).id; } catch { id = String(target).trim(); }
+  if (!/^[0-9a-f]{64}$/.test(id)) return false;
+  const r = await mgr(host, { op: 'wake', id });
+  return r.t === 'woke' && !!r.woke;
+}
+async function vpsHealth({ host, id }) {
+  const r = await vpsReq(host, { op: 'health', id });
+  if (r.t !== 'health') throw 'The hosting server needs an update for this.';
+  return { uptime: r.uptime ?? null, since: r.since ?? null, backups: r.backups || [] };
+}
+async function vpsUsage({ host }) {
+  const r = await vpsReq(host, { op: 'usage' });
+  if (r.t !== 'usage') throw 'Unexpected answer from the hosting server.';
+  return { month: r.month, servers: r.servers || [] };
 }
 
 // ---------- the server connection ----------
@@ -249,7 +289,7 @@ async function connect({ target, password }) {
   });
   if (first.t === 'rejected') { ws.close(); throw first.reason; }
   if (first.t !== 'welcome') { ws.close(); throw 'Unexpected reply from server'; }
-  const c = { ws, server, session: first.session, features: first.features || 0, pings: [], sent: new Map(), n: 0, inVoice: false };
+  const c = { ws, server, session: first.session, features: first.features || 0, features2: first.features2 || 0, pings: [], sent: new Map(), n: 0, inVoice: false };
   conn = c;
   voiceWatch(c, first);
   ws.onmessage = (e) => {
@@ -258,10 +298,26 @@ async function connect({ target, password }) {
     try { m = JSON.parse(e.data); } catch { return; }
     if (m.t === 'pong') {
       const at = c.sent.get(m.n);
-      if (at != null) { c.sent.delete(m.n); c.pings.push(performance.now() - at); if (c.pings.length > 9) c.pings.shift(); }
+      if (at != null) {
+        c.sent.delete(m.n);
+        c.pings.push(performance.now() - at);
+        if (c.pings.length > 9) c.pings.shift();
+        // Tell the server the whole trip: it only sees the VPS's leg of a browser's link.
+        if (c.features2 & 256 && c.n % 2 === 0) {
+          const p = [...c.pings].sort((a, b) => a - b);
+          ws.send(JSON.stringify({ t: 'net_report', ping: Math.round(p[p.length >> 1]) }));
+        }
+      }
       return;
     }
     voiceWatch(c, m);
+    if (m.t === 'net_stats') {
+      // The server only sees the VPS's leg of a browser's link: your own row gets
+      // the whole trip, browser to server and back, as measured here.
+      const p = [...c.pings].sort((a, b) => a - b);
+      const mine = (m.list || []).find((n) => n.session === c.session);
+      if (mine && p.length) mine.ping = Math.round(p[p.length >> 1]);
+    }
     if (m.t === 'server_info') {
       const s = servers.find((x) => x.id === c.server);
       if (s) { s.name = m.name; s.icon = m.icon ?? null; saveServers(); }
@@ -366,9 +422,13 @@ async function openStripe(host, req) {
 
 /// Takes the name / picture / color set on another PC, if newer than this browser's.
 function applyProfile(p) {
-  const newName = p.name?.trim() && p.name_at > (settings.name_at || 0) && p.name !== settings.display_name;
-  const newPic = p.avatar_at > (settings.avatar_at || 0) && p.avatar !== settings.avatar;
-  const newColor = p.color_at > (settings.color_at || 0) && p.color !== settings.name_color;
+  // Newer wins. Nothing chosen in this browser yet (no time on it): the account's wins,
+  // even one set before syncing kept times (the name here is just the username).
+  const newer = (at, mine) => at > (mine || 0) || !mine;
+  const newName = p.name?.trim() && newer(p.name_at, settings.name_at) && p.name !== settings.display_name;
+  // A picture or color removed on another PC syncs too (it has a time); with no time, only one that's set.
+  const newPic = (p.avatar || p.avatar_at) && newer(p.avatar_at, settings.avatar_at) && p.avatar !== settings.avatar;
+  const newColor = (p.color || p.color_at) && newer(p.color_at, settings.color_at) && p.color !== settings.name_color;
   if (!newName && !newPic && !newColor) return;
   if (newName) { settings.display_name = p.name; settings.name_at = p.name_at; }
   if (newPic) { settings.avatar = p.avatar ?? null; settings.avatar_at = p.avatar_at; }
@@ -379,6 +439,7 @@ function applyProfile(p) {
     try {
       if (newName) send({ t: 'set_name', name: settings.display_name });
       if (newPic) send({ t: 'set_avatar', avatar: settings.avatar });
+      if (newColor) sendPlus();
     } catch { /* next connect sends them */ }
   }
 }
@@ -593,7 +654,7 @@ function applyScale(v) {
 
 // ---------- commands ----------
 const commands = {
-  get_policy: () => ({ no_hosting: true, no_cloud_servers: true }),
+  get_policy: () => ({ no_hosting: true }), // a browser can't host; VPS servers work
   init_state: () => ({ my_id: myId(), settings, servers, hosts: [] }),
   app_version: () => VERSION,
   host_list: () => [],
@@ -714,7 +775,12 @@ const commands = {
   home_upload_begin: () => { throw 'Sending files in chats isn\'t in the browser version yet. Pictures work: paste or drop one.'; },
   home_upload_cancel: () => null,
   home_download: () => { throw 'Downloading chat files isn\'t in the browser version yet. Use the Watchflame app for it.'; },
-  vps_wake: () => false,
+  vps_wake: vpsWake,
+  vps_create: vpsCreate,
+  vps_delete: vpsDelete,
+  vps_health: vpsHealth,
+  vps_restore: ({ host, id, day }) => vpsReq(host, { op: 'restore', id, day }).then(() => null),
+  vps_usage: vpsUsage,
   open_link: ({ url }) => { window.open(url, '_blank', 'noopener'); },
   notify: ({ title, body }) => {
     if (document.hasFocus() || !('Notification' in window)) return;
