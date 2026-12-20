@@ -1,0 +1,1618 @@
+// Account-wide DMs and group chats (on the VPS, end-to-end encrypted), and calls in them.
+// Loaded before app.js: only definitions here; everything runs after app.js has set up.
+
+const H = {
+  on: false,
+  connecting: false,
+  me: null,
+  convs: new Map(), // id -> conversation
+  people: new Map(), // account id -> { id, name, username, avatar }
+  online: new Set(),
+  blocked: new Set(),
+  msgs: new Map(), // conv id -> messages (oldest first), once opened
+  more: new Map(), // conv id -> older messages to load
+  loading: new Set(),
+  unread: new Map(), // conv id -> count (0 = new, count unknown)
+  open: null, // the conversation shown
+  calls: new Map(), // conv id -> { conv, started, by, people }
+  typing: new Map(), // conv id -> Map(from -> until ms)
+  ring: null, // a call ringing for you
+  reply: null,
+  attach: null, // picture to send (data URL)
+  editing: null,
+  filter: '',
+  retry: 0,
+  retryTimer: null,
+  pendingDm: null, // { id, fallback } while asking for a DM
+  onFound: null,
+  spot: null, // the call tile shown large
+  lastTyping: 0,
+  friends: { friends: [], incoming: [], outgoing: [] },
+  activity: new Map(), // account id -> game they're playing
+  steam: new Map(), // account id -> { user, app } while playing, if they share it (Join game)
+  requests: new Set(), // conversations that are message requests for you (not accepted yet)
+  showRequests: false,
+  autoAccepted: new Set(),
+};
+const isRequest = (conv) => H.requests.has(conv);
+
+const READ_KEY = 'wf-conv-read';
+function readMarks() { try { return JSON.parse(localStorage.getItem(READ_KEY) || 'null'); } catch { return null; } }
+function markRead(conv) {
+  const r = readMarks() || {};
+  r[conv] = Date.now();
+  try { localStorage.setItem(READ_KEY, JSON.stringify(r)); } catch {}
+  H.unread.delete(conv);
+  paintMsgsRail();
+}
+
+// ---------- connection ----------
+async function homeInit() {
+  await listen('wf-home', (e) => onHome(e.payload));
+  await listen('wf-home-closed', () => { H.on = false; renderConvAll(); homeRetry(); });
+  await listen('wf-call-msg', (e) => onCallMsg(e.payload));
+  await listen('wf-call-closed', (e) => { if (S.call && !H.callConnecting) callDropped(e.payload); });
+  wireConvo();
+  if (S.settings?.account) homeConnect();
+}
+async function homeConnect() {
+  if (H.connecting || H.on || !S.settings?.account) return;
+  if (window.WF_WEB) return; // account chats aren't in the browser version yet
+  H.connecting = true;
+  try {
+    const host = await getCloudHost();
+    await invoke('home_connect', { host: host.id });
+    H.retry = 0;
+  } catch {
+    homeRetry();
+  } finally {
+    H.connecting = false;
+  }
+}
+function homeRetry() {
+  clearTimeout(H.retryTimer);
+  if (!S.settings?.account) return;
+  const wait = [3, 5, 10, 20, 30, 60][Math.min(H.retry++, 5)];
+  H.retryTimer = setTimeout(homeConnect, wait * 1000);
+}
+const homeReq = (req) => invoke('home_req', { req }).catch((e) => toast(errText(e), true));
+
+// ---------- names and pictures ----------
+const person = (id) => H.people.get(id) || (id === S.myId ? { id, name: S.settings?.display_name || 'You' } : { id, name: memberNameOr(id) });
+function memberNameOr(id) {
+  const r = (S.roster || []).find((m) => m.id === id);
+  return r?.name || 'Someone';
+}
+function personAv(id, cls = '') {
+  const p = person(id);
+  const pic = id === S.myId ? S.settings?.avatar : p.avatar;
+  if (pic) {
+    const el = h('div', { class: `av pic ${cls}` });
+    el.style.backgroundImage = `url("${pic}")`;
+    return el;
+  }
+  const el = h('div', { class: `av ${cls}` }, initials(p.name));
+  el.style.background = `hsl(${hue(id)} 45% 32%)`;
+  return el;
+}
+const others = (c) => c.members.filter((m) => m !== S.myId);
+
+// ---------- who's online: the server you're on knows best (idle, do not disturb, invisible),
+// then your account's connection ----------
+function personStatus(id) {
+  if (id === S.myId) return presClass({ id });
+  const u = S.conn ? [...S.conn.users.values()].find((x) => x.id === id) : null;
+  if (u) return presClass(u);
+  return H.online.has(id) ? 'on' : '';
+}
+const isOnline = (id) => !!personStatus(id);
+const PRES_TITLE = { on: 'Online', idle: 'Idle', dnd: 'Do Not Disturb', '': 'Offline' };
+/// The small status dot for a profile picture (kept up to date by paintPresDots).
+function presDot(id) {
+  const st = personStatus(id);
+  return h('span', { class: `cv-on ${st || 'off'}`, 'data-pres': id, title: PRES_TITLE[st], hidden: !st });
+}
+function paintPresDots() {
+  for (const d of $$('[data-pres]')) {
+    const st = personStatus(d.dataset.pres);
+    d.hidden = !st;
+    d.className = `cv-on ${st || 'off'}`;
+    d.title = PRES_TITLE[st];
+  }
+  const sub = $('#cv-head .cv-status');
+  if (sub) sub.textContent = PRES_TITLE[personStatus(sub.dataset.id)];
+}
+function convTitle(c) {
+  if (!c) return '';
+  if (c.group) {
+    if (c.name) return c.name;
+    const names = others(c).map((m) => person(m).name);
+    return names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ') || 'Just you';
+  }
+  return person(others(c)[0] || S.myId).name;
+}
+function convAv(c, cls = '') {
+  if (!c.group) return personAv(others(c)[0] || S.myId, cls);
+  if (c.picture) {
+    const el = h('div', { class: `av pic ${cls}` });
+    el.style.backgroundImage = `url("${c.picture}")`;
+    return el;
+  }
+  const el = h('div', { class: `av group ${cls}` }, initials(convTitle(c)));
+  el.style.background = `hsl(${hue(c.id)} 35% 30%)`;
+  return el;
+}
+const inCall = (conv) => !!S.call && (conv == null || S.call.conv === conv);
+
+// ---------- events from the VPS ----------
+function onHome(ev) {
+  switch (ev.t) {
+    case 'welcome': {
+      H.on = true;
+      H.me = ev.me;
+      H.convs = new Map(ev.convs.map((c) => [c.id, c]));
+      for (const p of [ev.me, ...ev.people]) H.people.set(p.id, p);
+      H.online = new Set(ev.online);
+      H.blocked = new Set(ev.blocked);
+      H.calls = new Map((ev.calls || []).map((c) => [c.conv, c]));
+      H.friends = ev.friends || { friends: [], incoming: [], outgoing: [] };
+      H.activity = new Map(Object.entries(ev.activity || {}));
+      H.steam = new Map(Object.entries(ev.steam || {}));
+      H.requests = new Set(ev.requests || []);
+      let marks = readMarks();
+      if (!marks) { marks = {}; for (const c of ev.convs) marks[c.id] = Date.now(); localStorage.setItem(READ_KEY, JSON.stringify(marks)); }
+      for (const c of ev.convs) if (c.last > (marks[c.id] || 0) && !H.unread.has(c.id)) H.unread.set(c.id, 0);
+      // Back after a drop: what's loaded may be stale.
+      H.msgs.clear();
+      H.more.clear();
+      H.loading.clear();
+      if (H.open && H.convs.has(H.open)) loadHistory(H.open);
+      else if (H.open) H.open = null;
+      break;
+    }
+    case 'conv': {
+      const isNew = !H.convs.has(ev.conv.id);
+      H.convs.set(ev.conv.id, ev.conv);
+      if (ev.open) {
+        if (H.pendingDm) H.pendingDm = null;
+        openConv(ev.conv.id);
+        return;
+      }
+      if (isNew && ev.conv.group && ev.conv.owner !== S.myId) H.unread.set(ev.conv.id, H.unread.get(ev.conv.id) || 0);
+      break;
+    }
+    case 'conv_gone':
+      H.convs.delete(ev.id);
+      H.msgs.delete(ev.id);
+      H.unread.delete(ev.id);
+      if (H.open === ev.id) H.open = null;
+      break;
+    case 'people':
+      for (const p of ev.people) H.people.set(p.id, p);
+      break;
+    case 'found':
+      H.onFound?.(ev);
+      return;
+    case 'history': {
+      H.loading.delete(ev.conv);
+      const have = H.msgs.get(ev.conv) || [];
+      const ids = new Set(have.map((m) => m.id));
+      H.msgs.set(ev.conv, [...ev.msgs.filter((m) => !ids.has(m.id)), ...have]);
+      H.more.set(ev.conv, ev.more);
+      if (H.open === ev.conv) renderConvMsgs(ev.msgs.length && have.length ? 'keep' : 'bottom');
+      return;
+    }
+    case 'msg': {
+      const m = ev.msg;
+      const list = H.msgs.get(m.conv);
+      if (list && !list.some((x) => x.id === m.id)) list.push(m);
+      const c = H.convs.get(m.conv);
+      if (c) c.last = m.ts;
+      H.typing.get(m.conv)?.delete(m.from);
+      const looking = H.open === m.conv && S.view === 'msgs' && document.hasFocus();
+      if (m.from && m.from !== S.myId) {
+        if (!looking) {
+          H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
+          // Message requests come in quietly.
+          if (c && !isRequest(m.conv)) alertUser(c.group ? `${person(m.from).name} in ${convTitle(c)}` : person(m.from).name, m.bad ? 'New message' : m.text || (m.image?.startsWith('data:audio/') ? 'Sent a voice message' : m.image ? 'Sent a picture' : m.file ? `Sent ${m.file.name}` : 'New message'));
+        } else markRead(m.conv);
+      } else if (m.from === S.myId) markRead(m.conv);
+      // A call you weren't in: a missed call when nobody picked up.
+      const call = m.sys?.k === 'call' && m.sys;
+      if (call && call.by !== S.myId && !(call.joined || []).includes(S.myId) && !looking && !isRequest(m.conv)) {
+        H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
+        if (!(call.joined || []).some((x) => x !== call.by)) alertUser('Missed call', `${person(call.by).name}${c?.group ? ` in ${convTitle(c)}` : ''}`);
+      }
+      if (H.open === m.conv && S.view === 'msgs') renderConvMsgs('new');
+      renderConvList();
+      paintMsgsRail();
+      return;
+    }
+    case 'edited': {
+      const m = H.msgs.get(ev.conv)?.find((x) => x.id === ev.id);
+      if (m) { if (ev.bad) m.bad = true; else { m.text = ev.text; m.image = ev.image ?? m.image; } m.edited = ev.edited; }
+      if (H.open === ev.conv) renderConvMsgs('keep');
+      return;
+    }
+    case 'deleted': {
+      const list = H.msgs.get(ev.conv);
+      if (list) H.msgs.set(ev.conv, list.filter((x) => x.id !== ev.id));
+      if (H.open === ev.conv) renderConvMsgs('keep');
+      return;
+    }
+    case 'reactions': {
+      const m = H.msgs.get(ev.conv)?.find((x) => x.id === ev.id);
+      if (m) m.reactions = ev.reactions;
+      if (H.open === ev.conv) renderConvMsgs('keep');
+      return;
+    }
+    case 'typing': {
+      if (!H.typing.has(ev.conv)) H.typing.set(ev.conv, new Map());
+      H.typing.get(ev.conv).set(ev.from, Date.now() + 6000);
+      paintConvTyping();
+      setTimeout(paintConvTyping, 6200);
+      return;
+    }
+    case 'presence':
+      if (ev.online) H.online.add(ev.id); else { H.online.delete(ev.id); H.activity.delete(ev.id); H.steam.delete(ev.id); }
+      break;
+    case 'friends': {
+      const before = new Set(H.friends.incoming);
+      const wasFriend = new Set(H.friends.friends);
+      H.friends = ev.friends;
+      const asked = ev.friends.incoming.filter((id) => !before.has(id));
+      if (asked.length) { chime(); toast(`${asked.map((id) => person(id).name).join(', ')} sent you a friend request.`, false, 7000); }
+      const accepted = ev.friends.friends.filter((id) => !wasFriend.has(id) && !before.has(id));
+      if (accepted.length) toast(`You and ${accepted.map((id) => person(id).name).join(', ')} are now friends.`);
+      break;
+    }
+    case 'requests':
+      H.requests = new Set(ev.ids);
+      break;
+    case 'activity':
+      if (ev.game) H.activity.set(ev.id, ev.game); else H.activity.delete(ev.id);
+      if (ev.game && ev.steam) H.steam.set(ev.id, ev.steam); else H.steam.delete(ev.id);
+      break;
+    case 'blocked':
+      H.blocked = new Set(ev.ids);
+      break;
+    case 'call':
+      if (ev.ring) showRing(ev);
+      else joinCall(ev);
+      return;
+    case 'call_state':
+      if (ev.call) H.calls.set(ev.conv, ev.call);
+      else {
+        H.calls.delete(ev.conv);
+        if (H.ring?.conv === ev.conv) hideRing();
+        if (S.call?.conv === ev.conv) { hangUp(); return; }
+      }
+      if (S.call?.conv === ev.conv && ev.call && ev.call.people.some((p) => p !== S.myId)) clearTimeout(H.noAnswer);
+      break;
+    case 'call_declined':
+      if (ev.by === S.myId) { if (H.ring?.conv === ev.conv) hideRing(); return; }
+      if (S.call?.conv === ev.conv) {
+        const c = H.convs.get(ev.conv);
+        toast(`${person(ev.by).name} declined the call.`);
+        if (c && !c.group) hangUp();
+      }
+      return;
+    case 'error':
+      if (H.pendingDm && /account/i.test(ev.message)) {
+        const p = H.pendingDm;
+        H.pendingDm = null;
+        p.fallback?.();
+        return;
+      }
+      H.pendingDm = null;
+      toast(ev.message, true);
+      return;
+    default:
+      return;
+  }
+  renderConvAll();
+}
+
+function renderConvAll() {
+  paintMsgsRail();
+  renderSidebar();
+  paintPresDots();
+  if (S.view === 'msgs') renderMain();
+}
+
+function paintMsgsRail() {
+  paintFriendsRail();
+  const btn = $('#rail-msgs');
+  if (!btn) return;
+  btn.classList.toggle('active', S.view === 'msgs');
+  btn.classList.toggle('in-call', !!S.call);
+  let n = 0;
+  let any = false;
+  for (const [, k] of H.unread) { n += k; any = true; }
+  const b = $('#rail-msgs-badge');
+  b.hidden = !any;
+  b.textContent = n ? (n > 99 ? '99+' : String(n)) : '';
+  b.classList.toggle('dot', !n);
+}
+
+// ---------- opening things ----------
+function openMessages(conv) {
+  S.view = 'msgs';
+  // Where you'd read up to, for the "New messages" line.
+  if (conv && conv !== H.newSince?.conv) {
+    const since = (readMarks() || {})[conv];
+    H.newSince = since && H.unread.has(conv) ? { conv, ts: since } : null;
+  }
+  if (conv) H.open = conv;
+  if (H.open) { markRead(H.open); if (!H.msgs.has(H.open)) loadHistory(H.open); }
+  if (!H.on) homeConnect();
+  renderAll();
+  setTimeout(() => $('#cv-input')?.focus(), 0);
+}
+function openConv(id) {
+  H.open = id;
+  H.reply = null;
+  H.editing = null;
+  clearConvAttach();
+  openMessages(id);
+}
+function loadHistory(conv, before = null) {
+  if (H.loading.has(conv)) return;
+  H.loading.add(conv);
+  if (!H.msgs.has(conv)) H.msgs.set(conv, []);
+  homeReq({ t: 'history', conv, before });
+}
+/// "Send message" on someone: your account DM with them, or the server's private chat if they have no account.
+function messageUser(id) {
+  if (!id || id === S.myId) return;
+  if (!H.on) { if (S.conn) openDm(id); return; }
+  const existing = [...H.convs.values()].find((c) => !c.group && c.members.includes(id));
+  if (existing) return openConv(existing.id);
+  H.pendingDm = { id, fallback: S.conn ? () => { S.view = null; openDm(id); } : () => toast("They don't have a Watchflame account yet, so you can only message them on a server you share.", true, 6000) };
+  homeReq({ t: 'open_dm', with: id });
+}
+function leaveMessages() {
+  S.view = null;
+  return true;
+}
+
+// ---------- the list on the left ----------
+/// "Chats" in the sidebar: your DMs and group chats, a search, and a button for a new one.
+function chatsSection(outer) {
+  let unread = 0;
+  let any = false;
+  for (const [id, k] of H.unread) if (!isRequest(id)) { unread += k || 0; any = true; }
+  for (const [, k] of S.unread) if (k) { unread += k; any = true; } // private messages on this server
+  const badge = !sectionOpen('chats') && any ? h('span', { class: 'badge' }, unread || '•') : null;
+  const plus = h('button', { title: 'New message or group chat', onclick: (e) => { e.stopPropagation(); newConversation(); } }, '+');
+  // The search shows when you ask for it (or while it has something typed in it).
+  const showSearch = H.searchOpen || !!H.filter;
+  const find = h('button', { class: `find-btn${showSearch ? ' on' : ''}`, title: showSearch ? 'Hide search' : 'Search chats and people',
+    onclick: (e) => {
+      e.stopPropagation();
+      H.searchOpen = !showSearch;
+      if (!H.searchOpen) H.filter = '';
+      else localStorage.setItem('wf-open-chats', '1');
+      renderSidebar();
+      if (H.searchOpen) $('.cv-search')?.focus();
+    } }, '⌕');
+  const { head, open, sec: box } = sectionHead('chats', 'Chats', [badge, find, plus]);
+  head.classList.add('chats-head');
+  head.querySelector('.sec-title').after(allServersTag('chats'));
+  outer.append(box);
+  if (!open) {
+    // Folded: the people you chat with most recently, as a row of faces.
+    if (H.on && H.convs.size) {
+      const recent = [...H.convs.values()].sort((a, b) => b.last - a.last);
+      const ids = [...new Set(recent.flatMap((c) => (c.group ? others(c).slice(0, 1) : others(c))))];
+      const n = H.unread.size;
+      box.append(facesPreview(ids, `${H.convs.size} chat${H.convs.size === 1 ? '' : 's'}${n ? ` · ${n} unread` : ''}`));
+      box.lastChild.onclick = () => head.onclick();
+    }
+    return;
+  }
+  if (!S.settings?.account || window.WF_WEB) {
+    box.append(h('div', { class: 'muted small', style: 'padding:4px 10px' }, window.WF_WEB ? 'Chats with friends are coming to the browser version. Use the Watchflame app for them for now.' : 'Sign in to a Watchflame account to message people and start group chats.'));
+    for (const r of serverDmRows('')) box.append(r);
+    return;
+  }
+  const search = h('input', { class: 'cv-search', placeholder: 'Search chats and people', value: H.filter });
+  search.oninput = () => { H.filter = search.value; renderConvList(); };
+  search.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { search.value = ''; H.filter = ''; H.searchOpen = false; renderSidebar(); }
+    if (e.key === 'Enter') $('#cv-list .cv-row')?.click();
+  });
+  if (showSearch) box.append(h('div', { class: 'cv-top' }, search));
+  box.append(h('div', { id: 'cv-list' }));
+  renderConvList();
+}
+
+/// The tag on Chats and Friends: they're your account's, the same on every server.
+function allServersTag(what) {
+  const tag = h('span', { class: 'all-servers', title: `Your ${what} follow your account: they're the same on every server (and with no server at all). Voice and Text belong to the server you're on.` });
+  tag.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm6.9 6h-3a15.7 15.7 0 0 0-1.4-3.6A8 8 0 0 1 18.9 8zM12 4c.8 1.2 1.5 2.5 1.9 4h-3.8c.4-1.5 1.1-2.8 1.9-4zM4.3 14a8.2 8.2 0 0 1 0-4h3.4a16.5 16.5 0 0 0 0 4H4.3zm.8 2h3a15.7 15.7 0 0 0 1.4 3.6A8 8 0 0 1 5.1 16zm3-8h-3a8 8 0 0 1 4.4-3.6C8.9 5.5 8.4 6.7 8.1 8zM12 20c-.8-1.2-1.5-2.5-1.9-4h3.8c-.4 1.5-1.1 2.8-1.9 4zm2.3-6H9.7a14.7 14.7 0 0 1 0-4h4.6a14.7 14.7 0 0 1 0 4zm.3 5.6c.6-1.1 1.1-2.3 1.4-3.6h3a8 8 0 0 1-4.4 3.6zm1.8-5.6a16.5 16.5 0 0 0 0-4h3.4a8.2 8.2 0 0 1 0 4h-3.4z"/></svg>All servers';
+  return tag;
+}
+
+// ---------- friends ----------
+const isFriend = (id) => H.friends.friends.includes(id);
+// ---------- Friends: a button on the rail, above the servers, and its panel ----------
+/// The rail button: a badge for friend requests, a green count of who's online.
+function paintFriendsRail() {
+  const btn = $('#rail-friends');
+  if (!btn) return;
+  const inc = H.friends.incoming.filter((id) => !H.blocked.has(id));
+  const online = H.friends.friends.filter((id) => isOnline(id) && !H.blocked.has(id)).length;
+  btn.classList.toggle('active', !$('#friends-pop').hidden);
+  const b = $('#rail-friends-badge');
+  b.hidden = !inc.length;
+  b.textContent = inc.length > 9 ? '9+' : String(inc.length);
+  const on = $('#rail-friends-on');
+  on.hidden = !online || !!inc.length;
+  on.textContent = online > 9 ? '9+' : String(online);
+  btn.title = `Friends${online ? ` · ${online} online` : ''}${inc.length ? ` · ${inc.length} request${inc.length === 1 ? '' : 's'}` : ''}`;
+  if (!$('#friends-pop').hidden) renderFriendsPop();
+}
+function toggleFriendsPop(force) {
+  const pop = $('#friends-pop');
+  const open = force ?? pop.hidden;
+  pop.hidden = !open;
+  if (open) {
+    const r = $('#rail-friends').getBoundingClientRect();
+    pop.style.top = `${Math.max(8, Math.min(r.top, innerHeight - 460))}px`;
+    pop.style.left = `${r.right + 10}px`;
+    renderFriendsPop();
+  }
+  paintFriendsRail();
+}
+function renderFriendsPop() {
+  const pop = $('#friends-pop');
+  const inc = H.friends.incoming.filter((id) => !H.blocked.has(id));
+  const online = H.friends.friends.filter((id) => isOnline(id) && !H.blocked.has(id));
+  pop.innerHTML = '';
+  pop.append(h('div', { class: 'fp-head' },
+    h('b', {}, 'Friends'),
+    H.on && online.length ? h('span', { class: 'sec-chip online-n', title: `${online.length} online` }, String(online.length)) : null,
+    h('span', { class: 'muted small fp-note', title: "Your friends follow your account: they're the same on every server (and with no server at all)." }, 'All servers'),
+    h('span', { class: 'grow' }),
+    S.settings?.account && H.on ? h('button', { class: 'fp-add', onclick: () => addFriend() }, '+ Add friend') : null,
+    h('button', { class: 'icon-btn', title: 'Close', onclick: () => toggleFriendsPop(false) }, '✕')));
+  const box = h('div', { class: 'fp-list' });
+  pop.append(box);
+  if (!S.settings?.account) {
+    box.append(h('div', { class: 'muted small fp-empty' }, 'Sign in to a Watchflame account to add friends.'));
+    return;
+  }
+  if (!H.on) { box.append(h('div', { class: 'muted small fp-empty' }, H.connecting ? 'Connecting…' : 'Not connected. Trying again shortly…')); return; }
+  const label = (t) => h('div', { class: 'fp-label' }, t);
+  const row = (id, sub, extra = [], cls = '') => {
+    const r = h('div', { class: `cv-row friend${cls}` },
+      h('div', { class: 'cv-av' }, personAv(id), presDot(id)),
+      h('div', { class: 'cv-txt' }, h('div', { class: 'cv-name' }, person(id).name), h('div', { class: 'cv-sub' }, sub)), ...extra);
+    r.oncontextmenu = (e) => friendMenu(e, id);
+    return r;
+  };
+  const message = (id) => { toggleFriendsPop(false); messageUser(id); };
+  if (inc.length) {
+    box.append(label(`Requests — ${inc.length}`));
+    for (const id of inc) {
+      const yes = h('button', { class: 'fr-btn ok', title: 'Accept', onclick: (e) => { e.stopPropagation(); homeReq({ t: 'friend_add', id }); } }, '✓');
+      const no = h('button', { class: 'fr-btn', title: 'Decline', onclick: (e) => { e.stopPropagation(); homeReq({ t: 'friend_remove', id }); } }, '✕');
+      const r = row(id, 'Wants to be friends', [yes, no], ' request');
+      r.onclick = () => message(id);
+      box.append(r);
+    }
+  }
+  const all = H.friends.friends.filter((id) => !H.blocked.has(id)).sort((a, b) => person(a).name.localeCompare(person(b).name));
+  const on = all.filter((id) => isOnline(id));
+  const off = all.filter((id) => !isOnline(id));
+  const friendRow = (id) => {
+    const game = H.activity.get(id);
+    const sub = game ? h('span', { class: 'playing' }, 'Playing ', h('b', {}, game)) : PRES_TITLE[personStatus(id)];
+    const r = row(id, sub, [joinGameBtn(id)].filter(Boolean), isOnline(id) ? '' : ' off');
+    r.title = 'Click to message';
+    r.onclick = () => message(id);
+    return r;
+  };
+  if (on.length) { box.append(label(`Online — ${on.length}`)); for (const id of on) box.append(friendRow(id)); }
+  if (off.length) { box.append(label(`Offline — ${off.length}`)); for (const id of off) box.append(friendRow(id)); }
+  if (H.friends.outgoing.length) {
+    box.append(label('Sent'));
+    for (const id of H.friends.outgoing) {
+      const undo = h('button', { class: 'fr-btn', title: 'Cancel request', onclick: (e) => { e.stopPropagation(); homeReq({ t: 'friend_remove', id }); } }, '✕');
+      box.append(row(id, 'Request sent', [undo], ' off'));
+    }
+  }
+  if (!all.length && !inc.length && !H.friends.outgoing.length) {
+    box.append(h('div', { class: 'muted small fp-empty' }, 'No friends yet. Click "+ Add friend" to add someone by username.'));
+  }
+}
+
+/// Someone's game as Join game needs it (from your friends and contacts, any server).
+function accountGame(id) {
+  const game = H.activity.get(id);
+  return game ? { id, name: person(id).name, game, steam: H.steam.get(id) || null, session: -1 } : null;
+}
+/// "Join" for someone playing a Steam game who shares their Steam account (None otherwise).
+function joinGameBtn(id) {
+  const g = accountGame(id);
+  if (!g?.steam) return null;
+  return h('button', { class: 'join-btn', title: `Join ${g.name} in ${g.game}`, onclick: (e) => { e.stopPropagation(); joinGameMenu(e, g); } }, 'Join');
+}
+
+/// "Add friend" for someone's menu (None if it doesn't apply).
+function friendItem(id) {
+  if (!H.on || id === S.myId || isFriend(id) || H.blocked.has(id)) return null;
+  if (H.friends.outgoing.includes(id)) return null;
+  if (H.friends.incoming.includes(id)) return ctxBtn('Accept friend request', () => homeReq({ t: 'friend_add', id }));
+  return ctxBtn('Add friend', () => homeReq({ t: 'friend_add', id }));
+}
+
+function friendMenu(e, id) {
+  e.preventDefault();
+  const p = person(id);
+  const items = [h('div', { class: 'menu-label' }, p.name), ...joinGameItems(accountGame(id)), ctxBtn('Send message', () => messageUser(id))];
+  if (isFriend(id)) items.push(ctxBtn('Remove friend', () => confirmAction(`Remove ${p.name}?`, 'You stop being friends. You can still message each other.', () => homeReq({ t: 'friend_remove', id })), 'danger'));
+  else if (H.friends.incoming.includes(id)) items.push(ctxBtn('Accept friend request', () => homeReq({ t: 'friend_add', id })), ctxBtn('Decline', () => homeReq({ t: 'friend_remove', id })));
+  else if (H.friends.outgoing.includes(id)) items.push(ctxBtn('Cancel friend request', () => homeReq({ t: 'friend_remove', id })));
+  else items.push(ctxBtn('Add friend', () => homeReq({ t: 'friend_add', id })));
+  showCtx(e, items);
+}
+
+/// "Add a friend": look up a username, then send them a request.
+function addFriend(prefill = '') {
+  if (!H.on) return toast('Messages are connecting. Try again in a moment.', true);
+  openModal((m, closeModal) => {
+    const input = h('input', { placeholder: '@username', spellcheck: 'false', value: prefill });
+    const msg = h('div', { class: 'muted small' }, 'They get a request. Once they accept, you see when each other is online and what you\'re playing.');
+    const go = () => {
+      const u = input.value.trim().toLowerCase().replace(/^@/, '');
+      if (!u) return;
+      H.onFound = (ev) => {
+        H.onFound = null;
+        if (!ev.person) { msg.textContent = `No account called @${u}.`; msg.className = 'small warn'; return; }
+        if (ev.person.id === S.myId) { msg.textContent = "That's you."; return; }
+        H.people.set(ev.person.id, ev.person);
+        if (isFriend(ev.person.id)) { msg.textContent = `You're already friends with ${ev.person.name}.`; return; }
+        homeReq({ t: 'friend_add', id: ev.person.id });
+        toast(H.friends.incoming.includes(ev.person.id) ? `You and ${ev.person.name} are now friends.` : `Friend request sent to ${ev.person.name}.`);
+        closeModal();
+      };
+      homeReq({ t: 'find', username: u });
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+    m.append(h('h2', {}, 'Add a friend'), input, msg,
+      h('div', { class: 'modal-actions' }, h('button', { 'data-close': '' }, 'Cancel'), h('button', { class: 'primary', onclick: go }, 'Send request')));
+    setTimeout(() => input.focus(), 30);
+  });
+}
+
+function knownPeople() {
+  const map = new Map();
+  for (const id of H.friends.friends) map.set(id, person(id));
+  for (const p of H.people.values()) map.set(p.id, p);
+  for (const r of S.roster || []) if (!map.has(r.id)) map.set(r.id, { id: r.id, name: r.name });
+  map.delete(S.myId);
+  for (const id of H.blocked) map.delete(id);
+  return [...map.values()];
+}
+
+// ---------- pinned chats: they stay at the top of the list, in the order you pinned them ----------
+function pinnedChats() {
+  try { const v = JSON.parse(localStorage.getItem('wf-pinned-chats') || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+const isPinnedChat = (id) => pinnedChats().includes(id);
+function savePinned(list) { localStorage.setItem('wf-pinned-chats', JSON.stringify(list)); renderConvList(); }
+function pinChat(id, on) {
+  const list = pinnedChats().filter((x) => x !== id);
+  if (on) list.push(id);
+  savePinned(list);
+}
+function movePinned(id, by) {
+  const list = pinnedChats();
+  const i = list.indexOf(id);
+  const j = i + by;
+  if (i < 0 || j < 0 || j >= list.length) return;
+  [list[i], list[j]] = [list[j], list[i]];
+  savePinned(list);
+}
+
+function renderConvList() {
+  const list = $('#cv-list');
+  if (!list) return;
+  list.innerHTML = '';
+  if (!H.on) {
+    list.append(h('div', { class: 'muted small', style: 'padding:4px 10px' }, H.connecting ? 'Connecting…' : 'Not connected. Trying again shortly…'));
+    for (const r of serverDmRows('')) list.append(r);
+    return;
+  }
+  const f = H.filter.trim().toLowerCase().replace(/^@/, '');
+  autoAcceptRequests();
+  const all = [...H.convs.values()].filter((c) => !f || convTitle(c).toLowerCase().includes(f) || (!c.group && (person(others(c)[0]).username || '').includes(f))).sort((a, b) => b.last - a.last);
+  // Message requests wait in their own fold at the top.
+  const reqs = all.filter((c) => isRequest(c.id));
+  if (reqs.length && !f) {
+    const row = h('div', { class: `cv-row req-row${H.showRequests ? ' open' : ''}` },
+      h('div', { class: 'cv-av' }, h('div', { class: 'av req-ico' }, '✉')),
+      h('div', { class: 'cv-txt' }, h('div', { class: 'cv-name' }, 'Message requests'), h('div', { class: 'cv-sub' }, H.showRequests ? 'From people who aren\'t your friends' : reqs.map(convTitle).join(', '))),
+      h('span', { class: 'badge' }, reqs.length));
+    row.onclick = () => { H.showRequests = !H.showRequests; renderConvList(); };
+    list.append(row);
+  }
+  // Pinned chats first (in pin order), then requests if open, then the rest by latest message.
+  const pins = pinnedChats();
+  const pinAt = (c) => (isRequest(c.id) ? -1 : pins.indexOf(c.id));
+  const convs = all.filter((c) => f || !isRequest(c.id) || H.showRequests).sort((a, b) => {
+    const pa = pinAt(a), pb = pinAt(b);
+    if ((pa >= 0) !== (pb >= 0)) return pa >= 0 ? -1 : 1;
+    if (pa >= 0) return pa - pb;
+    return isRequest(b.id) - isRequest(a.id) || b.last - a.last;
+  });
+  // Forget pins for chats that are gone (left, closed).
+  if (H.convs.size && pins.some((id) => !H.convs.has(id))) localStorage.setItem('wf-pinned-chats', JSON.stringify(pins.filter((id) => H.convs.has(id))));
+  if (!convs.length && !f) list.append(h('div', { class: 'muted small', style: 'padding:4px 10px' }, 'No chats yet. Search for someone, or click + to start a group chat.'));
+  let wasPinned = false;
+  for (const c of convs) {
+    const pinned = pinAt(c) >= 0;
+    if (wasPinned && !pinned) list.append(h('div', { class: 'cv-pin-sep' }));
+    wasPinned = pinned;
+    const call = H.calls.get(c.id);
+    const other = !c.group && others(c)[0];
+    const sub = isRequest(c.id) ? 'Message request' : call ? `📞 In a call · ${call.people.length}` : c.group ? `${c.members.length} people` : '';
+    // Unread messages from them on this server count here too (that thread has no row of its own).
+    const sn = other && !isRequest(c.id) && S.conn ? S.unread.get(other) || 0 : 0;
+    const n = H.unread.get(c.id) != null || sn ? (H.unread.get(c.id) || 0) + sn : undefined;
+    const row = h('div', { class: `cv-row${H.open === c.id && S.view === 'msgs' ? ' active' : ''}${n != null ? ' unread' : ''}${call ? ' calling' : ''}` },
+      h('div', { class: 'cv-av' }, convAv(c), other ? presDot(other) : null),
+      h('div', { class: 'cv-txt' }, h('div', { class: 'cv-name' }, convTitle(c)), sub ? h('div', { class: 'cv-sub' }, sub) : null),
+      n ? h('span', { class: 'badge' }, n > 99 ? '99+' : n) : pinned ? h('span', { class: 'cv-pin', title: 'Pinned. Right-click to unpin or move it.' }, '📌') : null,
+    );
+    if (pinned) row.classList.add('pinned');
+    row.onclick = () => openConv(c.id);
+    row.oncontextmenu = (e) => convMenu(e, c);
+    list.append(row);
+  }
+  for (const r of serverDmRows(f)) list.append(r);
+  if (!f) return;
+  // People you could start a chat with: from your chats and the server you're on.
+  const withDm = new Set(convs.filter((c) => !c.group).map((c) => others(c)[0]));
+  const people = knownPeople().filter((p) => !withDm.has(p.id) && (p.name.toLowerCase().includes(f) || (p.username || '').includes(f))).slice(0, 8);
+  if (people.length) list.append(h('div', { class: 'cv-label' }, 'People'));
+  for (const p of people) {
+    const row = h('div', { class: 'cv-row' }, h('div', { class: 'cv-av' }, personAv(p.id), presDot(p.id)),
+      h('div', { class: 'cv-txt' }, h('div', { class: 'cv-name' }, p.name), h('div', { class: 'cv-sub' }, isFriend(p.id) ? 'Friend' : p.username ? `@${p.username}` : 'Start a chat')));
+    row.onclick = () => { H.filter = ''; messageUser(p.id); };
+    list.append(row);
+  }
+  if (/^[a-z0-9_.-]{3,24}$/.test(f) && !people.some((p) => p.username === f)) {
+    const row = h('div', { class: 'cv-row lookup' }, h('div', { class: 'cv-txt' }, h('div', { class: 'cv-name' }, `Find @${f}`), h('div', { class: 'cv-sub' }, 'Look up a Watchflame username')));
+    row.onclick = () => {
+      H.onFound = (ev) => {
+        H.onFound = null;
+        if (!ev.person) return toast(`No account called @${f}.`, true);
+        if (ev.person.id === S.myId) return toast("That's you.");
+        H.people.set(ev.person.id, ev.person);
+        H.filter = '';
+        messageUser(ev.person.id);
+      };
+      homeReq({ t: 'find', username: f });
+    };
+    list.append(row);
+  }
+  if (!convs.length && !people.length && !list.querySelector('.lookup')) list.append(h('div', { class: 'muted small', style: 'padding:4px 10px' }, 'No match.'));
+}
+
+/// People you have a one-to-one account chat with (not a request).
+function acctChatPeople() {
+  const out = new Set();
+  if (!H.on) return out;
+  for (const c of H.convs.values()) if (!c.group && !isRequest(c.id)) out.add(others(c)[0]);
+  return out;
+}
+
+/// Private messages kept on the server you're on (from before account chats, or with
+/// people without an account): in the Chats list too, marked with the server's name.
+function serverDmRows(f) {
+  if (!S.conn) return [];
+  // Someone you also have an account chat with gets one row (that chat's), not two.
+  const merged = acctChatPeople();
+  const ids = [...new Set([...S.dms.keys(), ...S.unread.keys()])].filter((id) => ((S.dms.get(id) || []).length || S.unread.get(id)) && !merged.has(id));
+  if (S.dmWith && !ids.includes(S.dmWith)) ids.unshift(S.dmWith);
+  const last = (id) => (S.dms.get(id) || []).at(-1)?.ts || 0;
+  return ids
+    .filter((id) => !f || memberName(id).toLowerCase().includes(f))
+    .sort((a, b) => last(b) - last(a))
+    .map((id) => {
+      const name = memberName(id);
+      const n = S.unread.get(id);
+      const row = h('div', { class: `cv-row server-dm${S.dmWith === id && S.view !== 'msgs' ? ' active' : ''}${n ? ' unread' : ''}`, title: `Private messages on ${S.conn.serverName}` },
+        h('div', { class: 'cv-av' }, avatar(name, id)),
+        h('div', { class: 'cv-txt' }, h('div', { class: 'cv-name' }, name), h('div', { class: 'cv-sub' }, h('span', { class: 'srv-tag' }, S.conn.serverName))),
+        n ? h('span', { class: 'badge' }, n) : null);
+      row.onclick = () => { S.view = null; openDm(id); renderAll(); };
+      return row;
+    });
+}
+
+/// A chat message, for saving, reminders and forwarding.
+function convMsgRef(c, m) {
+  return {
+    key: `c:${c.id}:${m.id}`, kind: 'conv', conv: c.id, place: c.group ? convTitle(c) : 'Direct message',
+    id: m.id, author: person(m.from).name, author_id: m.from, text: m.text || '', ts: m.ts,
+    media: m.image ? (m.image.startsWith('data:audio/') ? 'voice' : 'picture') : m.file ? `file:${m.file.name}` : null,
+    image: m.image || null,
+  };
+}
+
+/// A voice message to the open conversation (sealed like a picture).
+function sendConvVoice(data) {
+  const c = H.convs.get(H.open);
+  if (!c) return;
+  invoke('home_send', { conv: c.id, text: '', image: data, replyTo: H.reply?.id || null }).catch((e) => toast(errText(e), true));
+  H.reply = null;
+  paintConvReply();
+}
+
+/// Requests from people on the server you're on aren't strangers: accepted for you.
+function autoAcceptRequests() {
+  if (!H.requests.size || !S.roster?.length) return;
+  const here = new Set(S.roster.map((r) => r.id));
+  for (const id of H.requests) {
+    const c = H.convs.get(id);
+    if (!c || H.autoAccepted.has(id)) continue;
+    const from = c.group ? c.owner : others(c)[0];
+    if (here.has(from)) { H.autoAccepted.add(id); homeReq({ t: 'accept', conv: id }); }
+  }
+}
+
+/// Above the message box in a request: accept, delete or block.
+function paintRequestBar(c) {
+  $('#cv-request')?.remove();
+  if (!isRequest(c.id)) return;
+  const from = c.group ? c.owner : others(c)[0];
+  const who = person(from).name;
+  const bar = h('div', { id: 'cv-request' },
+    h('div', { class: 'grow' }, h('b', {}, c.group ? `${who} added you to ${convTitle(c)}.` : `${who} wants to message you.`),
+      h('div', { class: 'muted small' }, "You aren't friends and aren't on the same server. Until you accept, they can't ring you and you won't be notified about their messages.")),
+    h('button', { class: 'primary', onclick: () => { homeReq({ t: 'accept', conv: c.id }); H.requests.delete(c.id); renderConvAll(); } }, 'Accept'),
+    h('button', { onclick: () => confirmAction(c.group ? `Leave ${convTitle(c)}?` : 'Delete this request?', c.group ? "You won't get its messages." : 'It goes away. It comes back if they message you again.', () => { homeReq({ t: 'leave', conv: c.id }); H.open = null; renderConvAll(); }) }, c.group ? 'Leave' : 'Delete'),
+    h('button', { class: 'danger', onclick: () => confirmAction(`Block ${who}?`, "They won't be able to message you, call you or add you to group chats. They aren't told.", () => { homeReq({ t: 'block', id: from, on: true }); if (!c.group) homeReq({ t: 'leave', conv: c.id }); H.open = null; renderConvAll(); }) }, 'Block'));
+  $('#cv-form').before(bar);
+}
+
+// ---------- the conversation ----------
+function renderConvMain() {
+  for (const id of ['home', 'chat', 'stage', 'lobby']) $(`#${id}`).hidden = true;
+  $('#members').hidden = true;
+  $('#thread').hidden = true;
+  $('#app').classList.remove('with-members', 'with-thread');
+  $('#main').classList.remove('split');
+  $('#convo').hidden = false;
+  const c = H.convs.get(H.open);
+  const body = $('#cv-body');
+  $('#cv-none').hidden = !!c;
+  body.hidden = !c;
+  if (!c) {
+    $('#cv-none-text').textContent = !S.settings?.account ? 'Sign in to a Watchflame account to message people.' : 'Pick a conversation on the left, or start a new one.';
+    return;
+  }
+  // Header
+  const head = $('#cv-head');
+  head.innerHTML = '';
+  const other = !c.group && others(c)[0];
+  const playing = !c.group && H.activity.get(other);
+  const sub = c.group ? `${c.members.length} people` : playing ? h('span', { class: 'playing' }, 'Playing ', h('b', {}, playing)) : h('span', { class: 'cv-status', 'data-id': other }, PRES_TITLE[personStatus(other)]);
+  head.append(h('div', { class: 'cv-av cv-head-av' }, convAv(c), other ? presDot(other) : null), h('div', { class: 'cv-head-txt' }, h('b', {}, convTitle(c)), h('span', { class: 'muted small' }, sub)));
+  const join = !c.group && joinGameBtn(other);
+  if (join) { join.classList.add('cv-join'); join.textContent = 'Join game'; head.append(join); }
+  // Older private messages with them kept on the server you're on: one click away.
+  if (!c.group && S.conn && ((S.dms.get(other) || []).length || S.unread.get(other))) {
+    const un = S.unread.get(other);
+    head.append(h('button', { class: 'cv-srvdm', title: `Private messages with ${convTitle(c)} kept on ${S.conn.serverName} (from before account chats)`, onclick: () => { S.view = null; openDm(other); renderAll(); } },
+      `On ${S.conn.serverName}`, un ? h('span', { class: 'badge' }, un) : null));
+  }
+  head.append(h('span', { class: 'e2e', title: 'Messages and pictures here are end-to-end encrypted: only the people in this conversation can read them, not even the VPS.' }, '🔒'));
+  head.append(h('span', { class: 'grow' }));
+  const call = H.calls.get(c.id);
+  if (!inCall(c.id)) {
+    const blocked = !c.group && H.blocked.has(other);
+    head.append(h('button', { class: `call-btn${call ? ' join' : ''}`, title: call ? 'Join the call' : 'Start a call', disabled: blocked, onclick: () => startCall(c.id) }, '📞 ', call ? 'Join call' : 'Call'));
+  }
+  head.append(h('button', { class: 'icon-btn', title: 'More', onclick: (e) => convMenu(e, c) }, '⋯'));
+  renderCallPanel(c);
+  renderConvMsgs('auto');
+  const blocked = !c.group && H.blocked.has(other);
+  $('#cv-input').disabled = blocked;
+  $('#cv-input').placeholder = blocked ? "You've blocked them. Unblock to send messages." : `Message ${c.group ? convTitle(c) : `@${convTitle(c)}`}`;
+  paintConvTyping();
+  paintConvReply();
+  paintRequestBar(c);
+}
+
+function renderConvMsgs(scroll = 'auto') {
+  const c = H.convs.get(H.open);
+  const box = $('#cv-msgs');
+  if (!c || !box) return;
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  const fromBottom = box.scrollHeight - box.scrollTop;
+  const list = H.msgs.get(c.id);
+  if (!list) loadHistory(c.id);
+  box.innerHTML = '';
+  if (H.more.get(c.id)) {
+    box.append(h('button', { class: 'cv-more', onclick: () => loadHistory(c.id, (H.msgs.get(c.id) || [])[0]?.ts) }, H.loading.has(c.id) ? 'Loading…' : 'Load older messages'));
+  } else if (list && !H.loading.has(c.id)) {
+    box.append(h('div', { class: 'muted cv-start' }, c.group
+      ? `This is the start of ${convTitle(c)}. Messages, pictures and files are end-to-end encrypted: only the people in this group can read them.`
+      : `This is the start of your conversation with ${convTitle(c)}. Messages, pictures and files are end-to-end encrypted: only the two of you can read them.`));
+  }
+  let prev = null;
+  let lastDay = '';
+  for (const m of list || []) {
+    const day = new Date(m.ts).toDateString();
+    if (day !== lastDay) { box.append(h('div', { class: 'cv-day' }, h('span', {}, day === new Date().toDateString() ? 'Today' : new Date(m.ts).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })))); lastDay = day; prev = null; }
+    if (m.sys) { box.append(sysRow(m)); prev = null; continue; }
+    const cont = prev && prev.from === m.from && m.ts - prev.ts < 5 * 60_000 && !m.reply_to;
+    const mine = m.from === S.myId;
+    const p = person(m.from);
+    const body = h('div', {}, h('div', { class: 'meta' }, h('b', {}, p.name), fmtTime(m.ts)));
+    if (m.bad) body.append(h('div', { class: 'body warn' }, "🔒 This message couldn't be decrypted on this PC."));
+    else if (H.editing === m.id) body.append(convEditBox(m));
+    else if (m.text) {
+      const b = h('div', { class: 'body' }, fmtText(m.text));
+      if (m.edited) b.append(h('span', { class: 'edited', title: `Edited ${new Date(m.edited).toLocaleString()}` }, ' (edited)'));
+      body.append(b);
+    }
+    if (m.image?.startsWith('data:audio/')) body.append(voiceEl(m.image));
+    else if (m.image) {
+      const img = h('img', { class: 'img', src: m.image, alt: '' });
+      img.onclick = () => window.viewImage(m.image);
+      img.addEventListener('load', () => { if (box.scrollHeight - box.scrollTop - box.clientHeight < 400) box.scrollTop = box.scrollHeight; }, { once: true });
+      body.append(img);
+    }
+    if (m.file) body.append(fileEl({ ...m.file, conv: m.conv }));
+    if (m.text && !m.bad) { const lp = linkPreviewEl(m.text); if (lp) body.append(lp); }
+    if (m.reactions && Object.keys(m.reactions).length) body.append(convReactionsEl(m));
+    if (m.reply_to) body.prepend(convReplyRef(m.reply_to, list));
+    const row = h('div', { class: `msg${cont ? ' cont' : ''}`, 'data-id': m.id }, h('div', { class: 'cv-av msg-av' }, personAv(m.from), presDot(m.from)), body);
+    const acts = h('div', { class: 'msg-actions' },
+      h('button', { title: 'Add reaction', onclick: (e) => { e.stopPropagation(); showCtx(e, emojiPickerItems((x) => convReact(m, x))); } }, '☺'),
+      h('button', { title: 'Reply', onclick: () => { H.reply = m; paintConvReply(); $('#cv-input').focus(); } }, '↩'),
+    );
+    if (!m.bad) {
+      const ref = convMsgRef(c, m);
+      acts.append(h('button', { class: isSaved(ref.key) ? 'on' : '', title: 'Save, remind me, forward…', onclick: (e) => { e.stopPropagation(); msgMoreMenu(e, ref); } }, '⋯'));
+    }
+    if (mine && !m.bad && !m.image && !m.file) acts.append(h('button', { title: 'Edit', onclick: () => { H.editing = m.id; renderConvMsgs('keep'); } }, '✎'));
+    if (mine || (c.group && c.owner === S.myId)) acts.append(h('button', { class: 'danger', title: 'Delete', onclick: () => confirmAction('Delete message?', 'It is removed for everyone in the conversation.', () => homeReq({ t: 'delete', conv: c.id, id: m.id })) }, '🗑'));
+    row.append(acts);
+    box.append(row);
+    prev = m;
+  }
+  if (scroll === 'bottom' || (scroll === 'auto' && (atBottom || box.dataset.conv !== c.id)) || (scroll === 'new' && atBottom)) box.scrollTop = box.scrollHeight;
+  else if (scroll === 'keep' || scroll === 'new' || scroll === 'auto') box.scrollTop = box.scrollHeight - fromBottom;
+  const since = H.newSince?.conv === c.id ? H.newSince.ts : null;
+  const fresh = since ? (list || []).filter((m) => m.ts > since && m.from && m.from !== S.myId) : [];
+  newMessagesLine(box, fresh[0]?.id, fresh.length, since, H.newSince);
+  box.dataset.conv = c.id;
+}
+
+function sysRow(m) {
+  const s = m.sys || {};
+  const n = (id) => (id === S.myId ? 'You' : person(id).name);
+  let text = '';
+  if (s.k === 'created') text = `${n(s.by)} made this group.`;
+  else if (s.k === 'added') text = `${n(s.by)} added ${(s.ids || []).map(n).join(', ')}.`;
+  else if (s.k === 'removed') text = `${n(s.by)} removed ${n(s.id)}.`;
+  else if (s.k === 'left') text = `${n(s.id)} left.`;
+  else if (s.k === 'renamed') text = s.name ? `${n(s.by)} named the group ${s.name}.` : `${n(s.by)} removed the group's name.`;
+  else if (s.k === 'call') {
+    const others = (s.joined || []).filter((x) => x !== s.by);
+    const mins = Math.max(1, Math.round((s.dur || 0) / 60000));
+    if (others.length) text = `📞 ${n(s.by)} started a call · ${mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`}`;
+    else if (s.by === S.myId) text = '📞 You called. No one answered.';
+    else return h('div', { class: 'cv-sys missed' }, `📞 Missed call from ${n(s.by)}`, h('span', { class: 'muted' }, ` · ${fmtTime(m.ts)}`),
+      h('button', { class: 'small', onclick: () => startCall(m.conv) }, 'Call back'));
+  } else text = 'Something changed.';
+  return h('div', { class: 'cv-sys' }, text, h('span', { class: 'muted' }, ` · ${fmtTime(m.ts)}`));
+}
+
+function convReplyRef(id, list) {
+  const o = (list || []).find((x) => x.id === id);
+  if (!o) return h('div', { class: 'reply-ref muted' }, '↪ Original message was deleted');
+  const snippet = (o.bad ? '🔒' : (o.text || '').replace(/\|\|[\s\S]+?\|\|/g, '▒▒▒').replace(/(\*\*|~~|`)/g, '') || (o.image ? '🖼 Picture' : '')).replace(/\s+/g, ' ').slice(0, 90);
+  const el = h('div', { class: 'reply-ref', title: 'Jump to the message' }, '↪ ', h('b', {}, person(o.from).name), ' ', h('span', { class: 'muted' }, snippet));
+  el.onclick = () => {
+    const row = $(`#cv-msgs .msg[data-id="${CSS.escape(id)}"]`);
+    if (row) { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 1500); }
+  };
+  return el;
+}
+
+function convReact(m, emoji) {
+  const on = !(m.reactions?.[emoji] || []).includes(S.myId);
+  homeReq({ t: 'react', conv: m.conv, id: m.id, emoji, on });
+}
+function convReactionsEl(m) {
+  const row = h('div', { class: 'reactions' });
+  for (const [emoji, who] of Object.entries(m.reactions)) {
+    row.append(h('button', { class: `react${who.includes(S.myId) ? ' mine' : ''}`, title: who.map((id) => person(id).name).join(', '), onclick: () => convReact(m, emoji) }, reactionFace(emoji), ` ${who.length}`));
+  }
+  row.append(h('button', { class: 'react add', title: 'Add reaction', onclick: (e) => { e.stopPropagation(); showCtx(e, emojiPickerItems((x) => convReact(m, x))); } }, '+'));
+  return row;
+}
+
+function convEditBox(m) {
+  const ta = h('textarea', { class: 'edit-input', rows: 1, maxlength: 4000 });
+  ta.value = m.text || '';
+  const done = (save) => {
+    const text = ta.value.trim();
+    H.editing = null;
+    if (save && text && text !== m.text) invoke('home_edit', { conv: m.conv, id: m.id, text }).catch((e) => toast(errText(e), true));
+    renderConvMsgs('keep');
+  };
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); done(true); }
+    if (e.key === 'Escape') done(false);
+  });
+  setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
+  return h('div', { class: 'edit-box' }, ta, h('div', { class: 'muted small' }, 'Enter to save · Esc to cancel'));
+}
+
+function paintConvTyping() {
+  const el = $('#cv-typing');
+  if (!el) return;
+  const t = H.typing.get(H.open);
+  const now = Date.now();
+  const who = t ? [...t].filter(([id, until]) => until > now && id !== S.myId).map(([id]) => person(id).name) : [];
+  el.textContent = !who.length ? '' : who.length === 1 ? `${who[0]} is typing…` : who.length === 2 ? `${who[0]} and ${who[1]} are typing…` : 'Several people are typing…';
+}
+function paintConvReply() {
+  const bar = $('#cv-reply');
+  bar.hidden = !H.reply;
+  if (H.reply) $('#cv-reply-text').replaceChildren('Replying to ', h('b', {}, person(H.reply.from).name));
+}
+
+// ---------- sending ----------
+function convSend() {
+  const c = H.convs.get(H.open);
+  const input = $('#cv-input');
+  const text = input.value.trim();
+  if (H.upload) return;
+  if (c && H.file) {
+    sendConvFile(c, H.file, text, H.reply?.id || null);
+  } else {
+    if (!c || (!text && !H.attach)) return;
+    invoke('home_send', { conv: c.id, text, image: H.attach || null, replyTo: H.reply?.id || null }).catch((e) => toast(errText(e), true));
+  }
+  if (H.upload) return markRead(c.id);
+  input.value = '';
+  input.style.height = '';
+  H.reply = null;
+  paintConvReply();
+  clearConvAttach();
+  markRead(c.id);
+}
+async function setConvAttach(blob) {
+  try {
+    let data = null;
+    for (const dim of [1600, 1200, 900, 640]) {
+      data = await compressImage(blob, dim);
+      if (data.length < 1_400_000) break;
+      data = null;
+    }
+    if (!data) return toast('That picture is too large to send.', true);
+    H.attach = data;
+    H.file = null;
+    const box = $('#cv-attach');
+    box.innerHTML = '';
+    box.append(h('img', { src: data, alt: '' }), h('button', { class: 'icon-btn', title: 'Remove', onclick: clearConvAttach }, '✕'));
+    box.hidden = false;
+    $('#cv-input').focus();
+  } catch (e) {
+    toast(errText(e), true);
+  }
+}
+const CONV_MAX_FILE = 100 << 20;
+/// Picks what to do with a file: small pictures go inline, anything else as a file.
+function attachToConv(file) {
+  if (file.type.startsWith('image/') && !/gif$/i.test(file.type) && file.size < 15 << 20) return setConvAttach(file);
+  if (file.size > CONV_MAX_FILE) return toast(`Files can be up to 100 MB (that one is ${fmtSize(file.size)}).`, true);
+  H.attach = null;
+  H.file = file;
+  paintConvFile();
+  $('#cv-input').focus();
+}
+function paintConvFile(pct = null) {
+  const box = $('#cv-attach');
+  const f = H.file;
+  box.innerHTML = '';
+  box.append(h('div', { class: 'cv-file' },
+    h('span', { class: 'file-ico' }, fileIcon(f.name)),
+    h('div', { class: 'grow' }, h('div', { class: 'fc-name', title: f.name }, f.name),
+      h('div', { class: 'muted small' }, pct == null ? `${fmtSize(f.size)} · press Enter to send` : `Sending… ${fmtSize(f.size)}`),
+      h('div', { class: 'xbar', hidden: pct == null }, h('i', { style: `width:${pct || 0}%` }))),
+    h('button', { class: 'icon-btn', title: pct == null ? 'Remove' : 'Cancel', onclick: cancelConvFile }, '✕')));
+  box.hidden = false;
+}
+function cancelConvFile() {
+  if (H.upload) { invoke('home_upload_cancel', { token: H.upload.token }).catch(() => {}); H.upload.cancelled = true; H.upload = null; }
+  clearConvAttach();
+}
+/// Uploads (sealed for the members) and sends.
+async function sendConvFile(c, file, text, replyTo) {
+  const up = { tag: `cvup:${Date.now()}`, token: null, cancelled: false };
+  H.upload = up;
+  paintConvFile(0);
+  const input = $('#cv-input');
+  try {
+    up.token = await invoke('home_upload_begin', { conv: c.id, size: file.size, tag: up.tag });
+    for (let at = 0; at < file.size; at += UPLOAD_PIECE) {
+      if (up.cancelled) return;
+      const piece = new Uint8Array(await file.slice(at, at + UPLOAD_PIECE).arrayBuffer());
+      await invoke('home_upload_chunk', piece, { headers: { 'x-token': up.token } });
+    }
+    if (up.cancelled) return;
+    await invoke('home_upload_finish', { token: up.token, conv: c.id, name: file.name, text, replyTo });
+    if (H.upload === up) {
+      H.upload = null;
+      clearConvAttach();
+      input.value = '';
+      input.style.height = '';
+      H.reply = null;
+      paintConvReply();
+    }
+  } catch (e) {
+    if (H.upload === up) { H.upload = null; paintConvFile(); }
+    if (!up.cancelled) toast(errText(e), true);
+  }
+}
+
+function clearConvAttach() {
+  H.attach = null;
+  H.file = null;
+  const box = $('#cv-attach');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+}
+
+function wireConvo() {
+  const input = $('#cv-input');
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); convSend(); }
+    if (e.key === 'Escape' && H.reply) { H.reply = null; paintConvReply(); }
+  });
+  input.addEventListener('input', () => {
+    input.style.height = '';
+    input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
+    if (H.open && Date.now() - H.lastTyping > 3000 && input.value.trim()) {
+      H.lastTyping = Date.now();
+      homeReq({ t: 'typing', conv: H.open });
+    }
+  });
+  input.addEventListener('paste', (e) => {
+    const f = [...(e.clipboardData?.files || [])][0];
+    if (f && !H.upload) { e.preventDefault(); attachToConv(f); }
+  });
+  $('#cv-img').onclick = () => {
+    if (H.upload) return;
+    const pick = h('input', { type: 'file' });
+    pick.onchange = () => pick.files[0] && attachToConv(pick.files[0]);
+    pick.click();
+  };
+  $('#cv-reply-x').onclick = () => { H.reply = null; paintConvReply(); };
+  $('#cv-new').onclick = newConversation;
+  $('#cv-msgs').addEventListener('dragover', (e) => e.preventDefault());
+  $('#cv-msgs').addEventListener('drop', (e) => {
+    const f = [...(e.dataTransfer?.files || [])][0];
+    if (f) { e.preventDefault(); if (!H.upload) attachToConv(f); }
+  });
+  window.addEventListener('focus', () => { if (S.view === 'msgs' && H.open && H.unread.has(H.open)) { markRead(H.open); renderConvList(); } });
+}
+
+// ---------- menus: people, groups ----------
+function convMenu(e, c) {
+  e.preventDefault?.();
+  e.stopPropagation?.();
+  const items = [h('div', { class: 'menu-label' }, convTitle(c))];
+  if (!isRequest(c.id)) {
+    const pinned = isPinnedChat(c.id);
+    items.push(ctxBtn(pinned ? 'Unpin' : '📌 Pin to top', () => pinChat(c.id, !pinned)));
+    if (pinned && pinnedChats().length > 1) {
+      const at = pinnedChats().indexOf(c.id);
+      if (at > 0) items.push(ctxBtn('Move up', () => movePinned(c.id, -1)));
+      if (at < pinnedChats().length - 1) items.push(ctxBtn('Move down', () => movePinned(c.id, 1)));
+    }
+    items.push(h('div', { class: 'menu-sep' }));
+  }
+  if (c.group) {
+    items.push(ctxBtn('Add people…', () => addPeople(c)));
+    items.push(ctxBtn('People in this group…', () => groupPeople(c)));
+    items.push(ctxBtn('Rename…', async () => {
+      const name = await prompt2({ title: 'Rename group', label: 'Name (empty to list the people instead)', value: c.name, ok: 'Save' });
+      if (name != null) homeReq({ t: 'rename', conv: c.id, name: name.trim() });
+    }));
+    items.push(ctxBtn('Change picture…', () => {
+      const pick = h('input', { type: 'file', accept: 'image/*' });
+      pick.onchange = async () => {
+        if (!pick.files[0]) return;
+        try { homeReq({ t: 'set_picture', conv: c.id, picture: await compressImage(pick.files[0], 256, true) }); } catch (er) { toast(errText(er), true); }
+      };
+      pick.click();
+    }));
+    if (c.picture) items.push(ctxBtn('Remove picture', () => homeReq({ t: 'set_picture', conv: c.id, picture: null })));
+    items.push(h('div', { class: 'menu-sep' }));
+    items.push(ctxBtn('Leave group', () => confirmAction(`Leave ${convTitle(c)}?`, "You won't get its messages any more. Someone in it can add you back.", () => homeReq({ t: 'leave', conv: c.id })), 'danger'));
+  } else {
+    const other = others(c)[0];
+    const blocked = H.blocked.has(other);
+    const fr = friendItem(other);
+    if (fr) items.push(fr);
+    items.push(ctxBtn('Close conversation', () => homeReq({ t: 'leave', conv: c.id })));
+    items.push(ctxBtn(blocked ? 'Unblock' : 'Block…', () => {
+      if (blocked) homeReq({ t: 'block', id: other, on: false });
+      else confirmAction(`Block ${person(other).name}?`, "They won't be able to message you, call you or add you to group chats. They aren't told.", () => homeReq({ t: 'block', id: other, on: true }));
+    }, blocked ? '' : 'danger'));
+  }
+  showCtx(e, items);
+}
+
+/// Pick people (by name from people you know, or by username).
+function pickPeople({ title, ok, exclude = [], withName = false, onDone }) {
+  openModal((m, close) => {
+    const chosen = new Map();
+    const nameIn = withName ? h('input', { placeholder: 'Group name (optional)', maxlength: 64 }) : null;
+    const find = h('input', { placeholder: 'Type a name or @username', spellcheck: 'false' });
+    const chips = h('div', { class: 'pp-chips' });
+    const sugg = h('div', { class: 'pp-list' });
+    const note = h('p', { class: 'muted small' }, '');
+    const okBtn = h('button', { class: 'primary' }, ok);
+    const known = () => {
+      const map = new Map();
+      for (const p of H.people.values()) map.set(p.id, p);
+      for (const r of S.roster || []) if (!map.has(r.id)) map.set(r.id, { id: r.id, name: r.name });
+      for (const id of [S.myId, ...exclude, ...H.blocked]) map.delete(id);
+      return [...map.values()];
+    };
+    const paint = () => {
+      chips.innerHTML = '';
+      for (const p of chosen.values()) chips.append(h('span', { class: 'pp-chip' }, p.name, h('button', { title: 'Remove', onclick: () => { chosen.delete(p.id); paint(); } }, '✕')));
+      const q = find.value.trim().toLowerCase().replace(/^@/, '');
+      sugg.innerHTML = '';
+      const list = known().filter((p) => !q || p.name.toLowerCase().includes(q) || (p.username || '').includes(q)).slice(0, 30);
+      for (const p of list) {
+        const on = chosen.has(p.id);
+        sugg.append(h('div', { class: `pp-row${on ? ' on' : ''}`, onclick: () => { if (on) chosen.delete(p.id); else chosen.set(p.id, p); paint(); } },
+          personAv(p.id), h('span', { class: 'grow' }, p.name, p.username ? h('span', { class: 'muted small' }, ` @${p.username}`) : null), h('span', {}, on ? '☑' : '☐')));
+      }
+      if (q && !list.length) sugg.append(h('div', { class: 'muted small', style: 'padding:6px' }, 'Press Enter to look up that username.'));
+      okBtn.disabled = !chosen.size;
+      if (nameIn) nameIn.parentElement.hidden = chosen.size < 2;
+    };
+    const lookup = () => {
+      const u = find.value.trim().replace(/^@/, '');
+      if (!u) return;
+      note.textContent = 'Looking…';
+      H.onFound = (ev) => {
+        H.onFound = null;
+        if (!ev.person) { note.textContent = `No account called @${u}.`; return; }
+        if (ev.person.id === S.myId) { note.textContent = "That's you."; return; }
+        H.people.set(ev.person.id, ev.person);
+        chosen.set(ev.person.id, ev.person);
+        note.textContent = '';
+        find.value = '';
+        paint();
+      };
+      homeReq({ t: 'find', username: u });
+    };
+    find.oninput = paint;
+    find.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); lookup(); } });
+    okBtn.onclick = () => { if (!chosen.size) return; close(); onDone([...chosen.keys()], nameIn?.value.trim() || ''); };
+    m.append(
+      h('div', { class: 'modal-head' }, h('h2', {}, title), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
+      withName ? h('label', { hidden: true }, 'Group name', nameIn) : null,
+      chips, find, note, sugg,
+      h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), okBtn),
+    );
+    paint();
+    setTimeout(() => find.focus(), 0);
+    m.onclose = () => { H.onFound = null; };
+  }, true);
+}
+
+function newConversation() {
+  if (!H.on) return toast('Messages are connecting. Try again in a moment.', true);
+  pickPeople({
+    title: 'New message',
+    ok: 'Start',
+    withName: true,
+    onDone: (ids, name) => {
+      if (ids.length === 1) {
+        const existing = [...H.convs.values()].find((c) => !c.group && c.members.includes(ids[0]));
+        if (existing) openConv(existing.id); else homeReq({ t: 'open_dm', with: ids[0] });
+      } else homeReq({ t: 'create_group', name, members: ids });
+    },
+  });
+}
+function addPeople(c) {
+  pickPeople({ title: `Add people to ${convTitle(c)}`, ok: 'Add', exclude: c.members, onDone: (ids) => homeReq({ t: 'add_members', conv: c.id, ids }) });
+}
+function groupPeople(c) {
+  openModal((m) => {
+    const list = h('div', { class: 'pp-list' });
+    for (const id of c.members) {
+      const p = person(id);
+      const row = h('div', { class: 'pp-row' }, personAv(id), h('span', { class: 'grow' }, id === S.myId ? `${p.name} (you)` : p.name, id === c.owner ? h('span', { class: 'muted small' }, ' · made the group') : null, isOnline(id) ? h('span', { class: 'on small' }, ' ● online') : null));
+      if (id !== S.myId) row.append(h('button', { class: 'small', onclick: () => { messageUser(id); } }, 'Message'));
+      if (c.owner === S.myId && id !== S.myId) row.append(h('button', { class: 'small danger', onclick: () => confirmAction(`Remove ${p.name}?`, 'They stop getting messages from this group.', () => homeReq({ t: 'remove', conv: c.id, id })) }, 'Remove'));
+      list.append(row);
+    }
+    m.append(h('div', { class: 'modal-head' }, h('h2', {}, `People in ${convTitle(c)}`), h('button', { class: 'icon-btn', 'data-close': true }, '✕')), list,
+      h('div', { class: 'modal-actions' }, h('button', { onclick: () => addPeople(c) }, 'Add people'), h('button', { class: 'primary', 'data-close': true }, 'Done')));
+  }, true);
+}
+
+// ---------- calls ----------
+function startCall(conv) {
+  if (!H.on) return toast('Messages are connecting. Try again in a moment.', true);
+  if (S.call && S.call.conv !== conv) return confirmAction('Leave your call?', 'You can only be in one call at a time.', async () => { await hangUp(); homeReq({ t: 'call_start', conv }); });
+  homeReq({ t: 'call_start', conv });
+}
+
+async function joinCall(ev) {
+  if (S.call?.conv === ev.conv) return;
+  hideRing();
+  if (S.call) await hangUp();
+  stopCallVideo();
+  if (share || camShare) stopShare();
+  if (watch) stopWatch();
+  // The server stays connected for text; its voice channel is left (the call has the mic).
+  if (S.conn && me()?.voice != null) send({ t: 'leave_voice' });
+  S.view = 'msgs';
+  H.open = ev.conv;
+  H.spot = null;
+  H.callConnecting = true;
+  renderAll();
+  S.callPre = [];
+  try {
+    const w = await invoke('call_connect', { target: ev.invite, password: ev.password });
+    S.call = { conv: ev.conv, by: ev.by, session: w.session, features: w.features || 0, users: new Map(w.users.map((u) => [u.session, u])) };
+    const early = S.callPre || [];
+    S.callPre = null;
+    for (const m of early) onCallMsg(m);
+    callSend({ t: 'join_voice', channel: 1 });
+    const c = H.convs.get(ev.conv);
+    clearTimeout(H.noAnswer);
+    if (ev.by === S.myId && c && !c.group) {
+      H.noAnswer = setTimeout(() => {
+        const call = H.calls.get(ev.conv);
+        if (S.call?.conv === ev.conv && !(call?.people || []).some((p) => p !== S.myId)) { toast(`${convTitle(c)} didn't answer.`); hangUp(); }
+      }, 45000);
+    }
+  } catch (e) {
+    S.callPre = null;
+    toast(errText(e), true);
+  }
+  H.callConnecting = false;
+  if (H.open) loadHistory(H.open);
+  renderAll();
+}
+
+const callSend = (msg) => invoke('call_send', { msg }).catch(() => {});
+const callMe = () => S.call?.users.get(S.call.session);
+
+/// What the call's voice room says.
+function onCallMsg(m) {
+  if (S.callPre) { S.callPre.push(m); return; }
+  const c = S.call;
+  if (!c) return;
+  switch (m.t) {
+    case 'user_joined':
+    case 'user_updated':
+      c.users.set(m.user.session, m.user);
+      if (m.user.session === c.session && (share || camShare) && m.user.voice == null) stopShare();
+      break;
+    case 'user_left':
+      c.users.delete(m.session);
+      break;
+    case 'screen_key':
+      if (share) share.wantKey = true;
+      return;
+    case 'screen_watchers':
+      if (share) share.watchers = m.count;
+      return;
+    case 'cam_key':
+      if (camShare) camShare.wantKey = true;
+      return;
+    case 'cam_watchers':
+      if (camShare) camShare.watchers = m.count;
+      return;
+    case 'error':
+      toast(m.message, true);
+      return;
+    case 'kicked':
+      callDropped(m.reason);
+      return;
+    default:
+      return;
+  }
+  const cv = H.convs.get(c.conv);
+  if (cv && H.open === cv.id && S.view === 'msgs') renderCallPanel(cv);
+  paintVoiceBar();
+}
+
+/// Leaves the call. The server you're on was connected all along.
+async function hangUp() {
+  if (!S.call) return;
+  clearTimeout(H.noAnswer);
+  stopCallVideo();
+  if (share || camShare) stopShare();
+  S.call = null;
+  await invoke('call_disconnect').catch(() => {});
+  renderAll();
+}
+/// The call's connection dropped.
+function callDropped(reason) {
+  const conv = S.call?.conv;
+  if (!conv) return;
+  stopCallVideo();
+  if (share || camShare) stopShare();
+  S.call = null;
+  invoke('call_disconnect').catch(() => {});
+  toast(H.calls.has(conv) ? 'You were disconnected from the call. Click Join call to get back in.' : reason || 'The call ended.', true);
+  renderAll();
+}
+
+// Ringing
+function showRing(ev) {
+  if (S.call?.conv === ev.conv) return;
+  const c = H.convs.get(ev.conv);
+  if (!c) return;
+  if (S.settings?.status === 'dnd') return; // Do Not Disturb: no ringing (the call shows in the list)
+  if (isRequest(ev.conv)) return; // someone you haven't accepted can't ring you
+  hideRing();
+  H.ring = ev;
+  const box = $('#ring');
+  box.innerHTML = '';
+  box.append(convAv(c, 'ring-av'), h('div', { class: 'ring-txt' }, h('b', {}, c.group ? convTitle(c) : person(ev.by).name), h('div', { class: 'muted small' }, c.group ? `${person(ev.by).name} started a call` : 'is calling you…')),
+    h('button', { class: 'ring-no', title: 'Decline', onclick: () => { homeReq({ t: 'call_decline', conv: ev.conv }); hideRing(); } }, '✕'),
+    h('button', { class: 'ring-yes', title: 'Answer', onclick: () => answerRing() }, '📞'));
+  box.hidden = false;
+  const ringOnce = () => { if (H.ring === ev) ringTone(); };
+  ringOnce();
+  H.ringTimer = setInterval(ringOnce, 2500);
+  H.ringEnd = setTimeout(() => { if (H.ring === ev) hideRing(); }, 45000);
+  if (!document.hasFocus()) invoke('notify', { title: c.group ? convTitle(c) : person(ev.by).name, body: c.group ? `${person(ev.by).name} started a call` : 'Calling you…' }).catch(() => {});
+}
+function answerRing() {
+  const ev = H.ring;
+  if (!ev) return;
+  const go = () => joinCall(ev);
+  if (S.call && S.call.conv !== ev.conv) { hideRing(); confirmAction('Leave your call?', 'Answering ends the call you are in.', async () => { await hangUp(); go(); }); return; }
+  go();
+}
+function hideRing() {
+  H.ring = null;
+  clearInterval(H.ringTimer);
+  clearTimeout(H.ringEnd);
+  const box = $('#ring');
+  if (box) { box.hidden = true; box.innerHTML = ''; }
+}
+
+// Video you chose not to watch in calls: everyone's, or some people's. Kept on this PC.
+// What's off isn't sent to you at all, which saves data.
+const VIDOFF = {
+  all: localStorage.getItem('wf-call-video') === '0',
+  ids: new Set(JSON.parse(localStorage.getItem('wf-hide-video') || '[]')),
+};
+function videoHidden(u) {
+  return VIDOFF.all || VIDOFF.ids.has(u.id);
+}
+function setVideoHidden(id, hide) {
+  if (hide) VIDOFF.ids.add(id);
+  else VIDOFF.ids.delete(id);
+  localStorage.setItem('wf-hide-video', JSON.stringify([...VIDOFF.ids]));
+  renderCallNow();
+}
+function setAllVideoOff(off) {
+  VIDOFF.all = off;
+  localStorage.setItem('wf-call-video', off ? '0' : '1');
+  toast(off ? 'Incoming video is off. People still hear you and you still hear them.' : 'Showing video again.');
+  renderCallNow();
+}
+/// Redraws the open call, if there is one.
+function renderCallNow() {
+  const c = H.convs?.get(S.call?.conv);
+  if (c) renderCallPanel(c);
+}
+
+// The call panel: everyone's tile (camera or screen when they share one), and the buttons.
+function renderCallPanel(c) {
+  const panel = $('#cv-call');
+  const call = H.calls.get(c.id);
+  panel.innerHTML = '';
+  if (!inCall(c.id)) {
+    panel.hidden = !call;
+    panel.classList.remove('live');
+    if (call) {
+      panel.append(h('div', { class: 'call-banner' }, h('span', {}, '📞 A call is going on'), h('span', { class: 'call-people' }, ...call.people.slice(0, 6).map((id) => personAv(id))), h('span', { class: 'grow' }), h('button', { class: 'primary', onclick: () => startCall(c.id) }, 'Join call')));
+    }
+    return;
+  }
+  panel.hidden = false;
+  panel.classList.add('live');
+  const users = S.call ? [...S.call.users.values()].filter((u) => u.voice != null) : [];
+  const grid = h('div', { class: `call-grid n${Math.min(users.length, 9)}${H.spot != null ? ' spot' : ''}` });
+  if (!users.length) grid.append(h('div', { class: 'muted', style: 'padding:24px' }, 'Connecting…'));
+  // One tile per video (a screen, a camera, or both), or the avatar when there's none.
+  const tiles = [];
+  for (const u of users) {
+    const vids = [];
+    if (u.screen) vids.push({ id: u.session, camera: !!u.camera });
+    if (u.cam) vids.push({ id: u.session | CAM_BIT, camera: true });
+    if (!vids.length) vids.push(null);
+    for (const v of vids) tiles.push({ u, v });
+  }
+  grid.className = `call-grid n${Math.min(tiles.length, 9)}${H.spot != null ? ' spot' : ''}`;
+  H.selfVids ||= new Map();
+  for (const { u, v } of tiles) {
+    const isMe = u.session === S.call.session;
+    const speaking = isMe ? S.transmitting : S.speaking.has(u.session);
+    const tile = h('div', { class: `call-tile vu${v && H.spot === v.id ? ' big' : ''}`, 'data-session': u.session, title: v ? 'Click to make it bigger' : u.name });
+    if (v) {
+      const mine = isMe && (v.id & CAM_BIT ? camShare : share);
+      if (mine?.preview) {
+        let el = H.selfVids.get(v.id);
+        if (!el) { el = h('video', { autoplay: true, muted: true, playsinline: true }); H.selfVids.set(v.id, el); }
+        if (el.srcObject?.getVideoTracks()[0] !== mine.preview) el.srcObject = new MediaStream([mine.preview]);
+        el.classList.toggle('mirror', !!mine.camera);
+        tile.append(el);
+      } else if (!isMe && videoHidden(u)) {
+        tile.classList.add('vid-off');
+        tile.title = 'Video off. Click to show it.';
+        tile.append(h('div', { class: 'tile-center' }, avatar(u.name, u.id, `big-av${speaking ? ' speaking' : ''}`)), h('div', { class: 'tile-msg' }, v.camera ? 'Camera hidden' : 'Screen hidden'));
+      } else if (!isMe) {
+        const w = vidState(v.id);
+        tile.append(w.canvas);
+        if (!w.frames) tile.append(h('div', { class: 'tile-msg' }, 'Connecting…'));
+      }
+      tile.append(h('div', { class: 'tile-name' }, avatar(u.name, u.id, speaking ? 'speaking' : ''), u.name, v.camera ? '' : ' · screen'));
+    } else {
+      tile.append(h('div', { class: 'tile-center' }, avatar(u.name, u.id, `big-av${speaking ? ' speaking' : ''}`)), h('div', { class: 'tile-name' }, u.name));
+    }
+    if (u.muted || u.deafened) { const st = h('span', { class: 'tile-st' }); st.innerHTML = u.deafened ? ICON.deaf : ICON.muted; tile.append(st); }
+    else if (!isMe && mutedForMe(u.id)) tile.append(h('span', { class: 'tile-st', title: 'Muted for you' }, '🔇'));
+    tile.onclick = () => {
+      if (!v) return;
+      // A hidden video: a click shows it (this person's, or everyone's if all were off).
+      if (!isMe && videoHidden(u)) {
+        if (VIDOFF.ids.has(u.id)) setVideoHidden(u.id, false);
+        else setAllVideoOff(false);
+        return;
+      }
+      H.spot = H.spot === v.id ? null : v.id;
+      renderCallPanel(c);
+    };
+    tile.oncontextmenu = (e) => callUserMenu(e, u, isMe);
+    grid.append(tile);
+  }
+  const cam = video2() ? !!camShare : !!share?.camera;
+  const scr = !!share && !share.camera;
+  const btn = (cls, title, label, fn) => h('button', { class: `call-ctl ${cls}`, title, onclick: fn }, label);
+  const ctl = h('div', { class: 'call-ctls' },
+    btn(S.muted ? 'off' : '', S.muted ? 'Unmute' : 'Mute', S.muted ? '🔇' : '🎙', () => toggleMute()),
+    btn(S.deafened ? 'off' : '', S.deafened ? 'Undeafen' : 'Deafen', S.deafened ? '🔕' : '🎧', () => toggleDeafen()),
+    btn(cam ? 'on' : '', cam ? 'Turn camera off' : 'Turn camera on', '📷', () => toggleCamera()),
+    btn(scr ? 'on' : '', scr ? 'Stop sharing your screen' : 'Share your screen', '🖥', (e) => { if (share?.camera) stopShare(share); screenButton(e); }),
+    btn(VIDOFF.all ? 'off' : '', VIDOFF.all ? "Show everyone's video" : "Turn off everyone's video for you (saves data)", '📺', () => setAllVideoOff(!VIDOFF.all)),
+    btn('hang', 'Leave the call', '📞', () => hangUp()),
+  );
+  panel.append(grid, ctl);
+  syncCallVideo();
+}
+
+function toggleCamera() {
+  if (video2()) {
+    // Its own slot: the camera goes alongside a screen share.
+    if (camShare) return stopShare(camShare);
+    return startShare('camera', { camera: true });
+  }
+  if (share?.camera) return stopShare(share);
+  if (share) stopShare(share);
+  startShare('camera', { camera: true });
+}
+
+// Watching every camera and screen in the call at once.
+const V = { ch: null, decs: new Map(), set: '' };
+function vidState(session) {
+  let w = V.decs.get(session);
+  if (!w) {
+    w = { sharer: session, dec: null, cfg: '', waitKey: true, asked: 0, frames: 0, canvas: h('canvas', { width: 16, height: 9 }) };
+    V.decs.set(session, w);
+  }
+  return w;
+}
+function syncCallVideo() {
+  if (!S.call) return stopCallVideo();
+  const want = [...S.call.users.values()].filter((u) => u.voice != null && u.session !== S.call.session && !videoHidden(u)).flatMap((u) => [u.screen ? u.session : null, u.cam ? u.session | CAM_BIT : null]).filter((x) => x != null).sort((a, b) => a - b).slice(0, 9);
+  const key = want.join(',');
+  if (key === V.set) return;
+  V.set = key;
+  for (const [s, w] of V.decs) if (!want.includes(s)) { try { w.dec?.close(); } catch {} V.decs.delete(s); }
+  if (!V.ch) {
+    const { Channel } = window.__TAURI__.core;
+    V.ch = new Channel();
+    V.ch.onmessage = onVidFrame;
+  }
+  invoke('video_watch', { sessions: want, channel: V.ch }).catch((e) => toast(errText(e), true));
+}
+function stopCallVideo() {
+  if (!V.ch && !V.decs.size) return;
+  for (const w of V.decs.values()) { try { w.dec?.close(); } catch {} }
+  V.decs.clear();
+  V.set = '';
+  if (V.ch) { V.ch = null; invoke('screen_unwatch').catch(() => {}); }
+  for (const el of H.selfVids?.values() || []) el.srcObject = null;
+}
+function onVidFrame(buf) {
+  const u8 = buf instanceof ArrayBuffer ? new Uint8Array(buf) : ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(buf);
+  if (u8.length < 13) return;
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const w = V.decs.get(dv.getUint16(0, true));
+  if (!w) return;
+  const key = (u8[2] & 1) === 1;
+  const ts = Number(dv.getBigUint64(3, true));
+  const ml = dv.getUint16(11, true);
+  const meta = new TextDecoder().decode(u8.subarray(13, 13 + ml));
+  const data = u8.slice(13 + ml);
+  if (key && meta && (meta !== w.cfg || !w.dec || w.dec.state !== 'configured')) {
+    const [codec, cw, chh] = meta.split('|');
+    try { w.dec?.close(); } catch {}
+    w.dec = new VideoDecoder({
+      output: (frame) => {
+        if (V.decs.get(w.sharer) !== w) { frame.close(); return; }
+        const cv = w.canvas;
+        if (cv.width !== frame.displayWidth || cv.height !== frame.displayHeight) { cv.width = frame.displayWidth; cv.height = frame.displayHeight; }
+        cv.getContext('2d').drawImage(frame, 0, 0);
+        frame.close();
+        if (!w.frames++) cv.parentElement?.querySelector('.tile-msg')?.remove();
+      },
+      error: () => { w.dec = null; w.cfg = ''; w.waitKey = true; callAskKey(w); },
+    });
+    try {
+      w.dec.configure({ codec, codedWidth: Number(cw), codedHeight: Number(chh), optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware' });
+      w.cfg = meta;
+    } catch { w.dec = null; return; }
+  }
+  if (!w.dec || w.dec.state !== 'configured') { callAskKey(w); return; }
+  if (w.waitKey && !key) return;
+  if (!key && w.dec.decodeQueueSize > 6) { w.waitKey = true; callAskKey(w); return; }
+  w.waitKey = false;
+  try { w.dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data })); } catch { w.waitKey = true; callAskKey(w); }
+}
+
+function callAskKey(w) {
+  if (Date.now() - w.asked < 1000) return;
+  w.asked = Date.now();
+  callSend({ t: 'screen_key', session: w.sharer });
+}
+
+/// Right-click on someone in a call: their volume, and a message.
+function callUserMenu(e, u, isMe) {
+  e.preventDefault();
+  const items = [h('div', { class: 'menu-label' }, u.name)];
+  if (!isMe) {
+    items.push(muteForMeItem(u));
+    if (u.screen || u.cam) items.push(ctxBtn(VIDOFF.ids.has(u.id) ? '📺 Show their video' : '📺 Hide their video', () => setVideoHidden(u.id, !VIDOFF.ids.has(u.id))));
+    const vol = Math.round((S.settings.user_volumes?.[u.id] ?? 1) * 100);
+    const label = h('span', {}, `Volume ${vol}%`);
+    const range = h('input', { type: 'range', min: 0, max: 300, step: 5, value: vol });
+    range.oninput = () => {
+      const v = Number(range.value) / 100;
+      label.textContent = `Volume ${range.value}%`;
+      S.settings.user_volumes = { ...(S.settings.user_volumes || {}), [u.id]: v };
+      invoke('set_user_volume', { id: u.id, session: u.session, volume: v });
+    };
+    items.push(h('div', { class: 'menu-vol' }, label, range));
+    items.push(ctxBtn('Send message', () => messageUser(u.id)));
+  }
+  showCtx(e, items);
+}
