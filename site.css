@@ -85,4 +85,5 @@ footer a { color: var(--muted); }
 
 /* Teams */
 .teams { background: linear-gradient(180deg, var(--bg1), transparent); }
-.teams-lead { max-width: 640px; margin: -8px auto 32px; }
+.teams-lead { max-width: 640px; margin: -8px auto 14px; }
+.teams-early { max-width: 640px; margin: 0 auto 32px; padding: 10px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg1); font-size: 15px; }
