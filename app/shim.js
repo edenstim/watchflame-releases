@@ -4,7 +4,7 @@
 import init, * as wf from './pkg/watchflame_webcore.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-const VERSION = '0.1.99';
+const VERSION = '0.1.100';
 const PROTOCOL_VERSION = 1;
 // What this client understands. Voice, screens and files come later.
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 16384 | 65536 | 131072 | 524288 | 134217728 | 268435456 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
@@ -220,6 +220,30 @@ async function signin({ host, username, password }) {
   return true;
 }
 
+/// Merges this browser's server list with the account's, as the app does on each PC.
+async function accountSync({ host }) {
+  if (!settings.account) return null;
+  const forgotten = store.get('wf-forgotten', []);
+  const mine = servers.map((s) => ({ id: s.id, name: s.name, at: s.last_used || 0, removed: false, dedicated: !!s.dedicated, mine: !!s.mine }));
+  for (const [id, at] of forgotten) if (!servers.some((s) => s.id === id)) mine.push({ id, name: '', at, removed: true, dedicated: false, mine: false });
+  const r = await mgr(host, { op: 'sync', servers: mine });
+  if (r.t !== 'synced') return null;
+  let changed = false;
+  for (const m of r.servers || []) {
+    const i = servers.findIndex((s) => s.id === m.id);
+    if (m.removed) {
+      if (i >= 0 && (servers[i].last_used || 0) < m.at) { servers.splice(i, 1); changed = true; }
+    } else if (i < 0 && wf.validId(m.id)) {
+      servers.push({ id: m.id, name: m.name, addr: { id: m.id, addrs: [] }, last_used: m.at, icon: null, dedicated: !!m.dedicated, mine: !!m.mine });
+      changed = true;
+    } else if (i >= 0 && m.mine && !servers[i].mine) { servers[i].mine = true; changed = true; }
+  }
+  // Tombstones the account now has don't need keeping here.
+  store.set('wf-forgotten', forgotten.filter(([id, at]) => !(r.servers || []).some((m) => m.id === id && m.removed && m.at >= at)));
+  if (changed) { servers.sort((a, b) => (b.last_used || 0) - (a.last_used || 0)); saveServers(); }
+  return null;
+}
+
 // ---------- commands ----------
 const commands = {
   get_policy: () => ({ no_hosting: true, no_cloud_servers: true }),
@@ -227,7 +251,14 @@ const commands = {
   app_version: () => VERSION,
   host_list: () => [],
   list_servers: () => servers,
-  remove_server: ({ id }) => { servers = servers.filter((s) => s.id !== id); saveServers(); return servers; },
+  remove_server: ({ id }) => {
+    const f = store.get('wf-forgotten', []).filter(([x]) => x !== id);
+    f.push([id, Date.now()]);
+    store.set('wf-forgotten', f);
+    servers = servers.filter((s) => s.id !== id);
+    saveServers();
+    return servers;
+  },
   save_settings: ({ settings: s }) => { settings = { ...settings, ...s }; store.set('wf-settings', settings); },
   connect,
   disconnect: () => { gen++; closeConn(); },
@@ -246,8 +277,8 @@ const commands = {
   account_signup: () => { throw 'Make your account in the Watchflame app for now, then sign in here.'; },
   account_recover: () => { throw NOT_YET; },
   account_change_password: () => { throw NOT_YET; },
-  account_signout: () => { for (const k of ['wf-key', 'wf-settings', 'wf-servers', 'wf-last-server']) localStorage.removeItem(k); location.reload(); },
-  account_sync: () => null,
+  account_signout: () => { for (const k of ['wf-key', 'wf-settings', 'wf-servers', 'wf-last-server', 'wf-forgotten']) localStorage.removeItem(k); location.reload(); },
+  account_sync: accountSync,
   home_connect: () => { throw NOT_YET; },
   vps_wake: () => false,
   open_link: ({ url }) => { window.open(url, '_blank', 'noopener'); },
