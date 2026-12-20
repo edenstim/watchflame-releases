@@ -18,6 +18,7 @@
   const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = new URL('style.css' + v, UI); document.head.append(link);
   for (const n of [...doc.body.children]) if (n.tagName !== 'SCRIPT') document.body.append(n);
   const load = (f) => new Promise((r) => { const s = document.createElement('script'); s.src = new URL(f + v, UI); s.onload = r; document.body.append(s); });
+  await load('i18n.js');
   await load('convo.js');
   await load('app.js');
 </script>
