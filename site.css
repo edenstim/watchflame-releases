@@ -20,6 +20,7 @@ a { color: var(--accent2); }
 .btn:hover { transform: translateY(-1px); box-shadow: 0 10px 30px -8px var(--accent); }
 .btn.big { font-size: 18px; padding: 15px 28px; }
 .btn.small { padding: 7px 14px; font-size: 14px; }
+.soon { display: inline-block; margin-top: 4px; padding: 5px 12px; border-radius: 999px; font-size: 14px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
 .btn.ghost { background: transparent; border: 1px solid var(--accent); color: var(--accent) !important; box-shadow: none; }
 .btn.ghost:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: none; }
 
