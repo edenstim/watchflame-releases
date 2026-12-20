@@ -1251,5 +1251,4 @@ img.cemoji.big { width: 40px; height: 40px; }
 /* The browser version (web/): what it can't do yet stays out of sight. */
 body.web .app-only { display: none !important; }
 body:not(.web) .web-only { display: none !important; }
-body.web #attach-btn, body.web .call-btn, body.web #vb-screen, body.web #vb-rec, body.web #vb-sounds, body.web #vm-btn, body.web #cv-vm-btn,
 body.web #local-card { display: none !important; }
