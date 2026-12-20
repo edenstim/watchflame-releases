@@ -4959,7 +4959,13 @@ async function openSettings() {
   openModal((m) => {
     m.append(tpl);
     settingsOpen = true;
-    m.onclose = () => { settingsOpen = false; paintPlusTab = null; if (testing) invoke('mic_test', { on: false }); };
+    m.onclose = () => {
+      settingsOpen = false; paintPlusTab = null;
+      if (testing) invoke('mic_test', { on: false });
+      if (window.WF_WEB) invoke('web_settings', { open: false }).catch(() => {});
+    };
+    // The browser opens the microphone for the meter only while Settings is open.
+    if (window.WF_WEB) invoke('web_settings', { open: true }).catch(() => {});
     const showTab = (name) => {
       $$('.tabs button', m).forEach((x) => x.classList.toggle('active', x.dataset.tab === name));
       $$('.tab', m).forEach((t) => (t.hidden = t.dataset.tab !== name));
@@ -5075,6 +5081,13 @@ async function openSettings() {
         if (!hasPlus() && tr.checked) { tr.checked = false; return toast('Multi-track recording comes with Watchflame Plus (Settings > Plus).', true, 6000); }
         localStorage.setItem('wf-rec-tracks', tr.checked ? '1' : '0');
       };
+    }
+    if (window.WF_WEB) {
+      // The browser has one noise filter of its own: on or off.
+      const sel = $('#s-noise', m);
+      sel.innerHTML = '';
+      sel.append(h('option', { value: 'ai' }, "On (the browser's noise suppression)"), h('option', { value: 'off' }, 'Off'));
+      if (s.noise !== 'off') s.noise = 'ai';
     }
     $('#s-noise', m).value = s.noise;
     $('#s-noise', m).onchange = (e) => { s.noise = e.target.value; save(); };
