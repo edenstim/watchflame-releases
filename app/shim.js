@@ -4,7 +4,7 @@
 import init, * as wf from './pkg/watchflame_webcore.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-const VERSION = '0.1.100';
+const VERSION = '0.1.101';
 const PROTOCOL_VERSION = 1;
 // What this client understands. Voice, screens and files come later.
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 16384 | 65536 | 131072 | 524288 | 134217728 | 268435456 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
@@ -214,7 +214,7 @@ async function signin({ host, username, password }) {
   settings.account = user;
   if (!settings.display_name || settings.display_name === 'Player') settings.display_name = user;
   store.set('wf-settings', settings);
-  servers = (r.servers || []).filter((s) => !s.removed).map((s) => ({ id: s.id, name: s.name, addr: { id: s.id, addrs: [] }, last_used: s.at, icon: null, dedicated: !!s.dedicated, mine: !!s.mine }));
+  servers = (r.servers || []).filter((s) => !s.removed).map((s) => ({ id: s.id, name: s.name, addr: { id: s.id, addrs: [] }, last_used: s.at, icon: s.icon || null, dedicated: !!s.dedicated, mine: !!s.mine }));
   store.set('wf-servers', servers);
   location.reload();
   return true;
@@ -224,7 +224,8 @@ async function signin({ host, username, password }) {
 async function accountSync({ host }) {
   if (!settings.account) return null;
   const forgotten = store.get('wf-forgotten', []);
-  const mine = servers.map((s) => ({ id: s.id, name: s.name, at: s.last_used || 0, removed: false, dedicated: !!s.dedicated, mine: !!s.mine }));
+  const thumbs = store.get('wf-thumbs', {});
+  const mine = servers.map((s) => ({ id: s.id, name: s.name, at: s.last_used || 0, removed: false, dedicated: !!s.dedicated, mine: !!s.mine, icon: thumbs[s.id] || undefined }));
   for (const [id, at] of forgotten) if (!servers.some((s) => s.id === id)) mine.push({ id, name: '', at, removed: true, dedicated: false, mine: false });
   const r = await mgr(host, { op: 'sync', servers: mine });
   if (r.t !== 'synced') return null;
@@ -234,9 +235,12 @@ async function accountSync({ host }) {
     if (m.removed) {
       if (i >= 0 && (servers[i].last_used || 0) < m.at) { servers.splice(i, 1); changed = true; }
     } else if (i < 0 && wf.validId(m.id)) {
-      servers.push({ id: m.id, name: m.name, addr: { id: m.id, addrs: [] }, last_used: m.at, icon: null, dedicated: !!m.dedicated, mine: !!m.mine });
+      servers.push({ id: m.id, name: m.name, addr: { id: m.id, addrs: [] }, last_used: m.at, icon: m.icon || null, dedicated: !!m.dedicated, mine: !!m.mine });
       changed = true;
-    } else if (i >= 0 && m.mine && !servers[i].mine) { servers[i].mine = true; changed = true; }
+    } else if (i >= 0) {
+      if (m.mine && !servers[i].mine) { servers[i].mine = true; changed = true; }
+      if (!servers[i].icon && m.icon) { servers[i].icon = m.icon; changed = true; }
+    }
   }
   // Tombstones the account now has don't need keeping here.
   store.set('wf-forgotten', forgotten.filter(([id, at]) => !(r.servers || []).some((m) => m.id === id && m.removed && m.at >= at)));
@@ -277,8 +281,14 @@ const commands = {
   account_signup: () => { throw 'Make your account in the Watchflame app for now, then sign in here.'; },
   account_recover: () => { throw NOT_YET; },
   account_change_password: () => { throw NOT_YET; },
-  account_signout: () => { for (const k of ['wf-key', 'wf-settings', 'wf-servers', 'wf-last-server', 'wf-forgotten']) localStorage.removeItem(k); location.reload(); },
+  account_signout: () => { for (const k of ['wf-key', 'wf-settings', 'wf-servers', 'wf-last-server', 'wf-forgotten', 'wf-thumbs', 'wf-thumb-src']) localStorage.removeItem(k); location.reload(); },
   account_sync: accountSync,
+  set_server_thumb: ({ id, thumb }) => {
+    const t = store.get('wf-thumbs', {});
+    if (thumb) t[id] = thumb; else delete t[id];
+    store.set('wf-thumbs', t);
+    return true;
+  },
   home_connect: () => { throw NOT_YET; },
   vps_wake: () => false,
   open_link: ({ url }) => { window.open(url, '_blank', 'noopener'); },
