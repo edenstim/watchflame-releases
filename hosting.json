@@ -1,6 +1,6 @@
 {
   "version": 1,
   "hosts": [
-    { "id": "210966210b40ccc992efbb817485ba68f716ef89075d61d79381ecb1701f995e", "name": "Chicago, US" }
+    { "id": "210966210b40ccc992efbb817485ba68f716ef89075d61d79381ecb1701f995e", "name": "Chicago, US", "api": "https://149-28-115-107.sslip.io:8443" }
   ]
 }
