@@ -57,7 +57,6 @@ async function homeInit() {
 }
 async function homeConnect() {
   if (H.connecting || H.on || !S.settings?.account) return;
-  if (window.WF_WEB) return; // account chats aren't in the browser version yet
   H.connecting = true;
   try {
     const host = await getCloudHost();
@@ -411,8 +410,8 @@ function chatsSection(outer) {
     }
     return;
   }
-  if (!S.settings?.account || window.WF_WEB) {
-    box.append(h('div', { class: 'muted small', style: 'padding:4px 10px' }, window.WF_WEB ? 'Chats with friends are coming to the browser version. Use the Watchflame app for them for now.' : 'Sign in to a Watchflame account to message people and start group chats.'));
+  if (!S.settings?.account) {
+    box.append(h('div', { class: 'muted small', style: 'padding:4px 10px' }, 'Sign in to a Watchflame account to message people and start group chats.'));
     for (const r of serverDmRows('')) box.append(r);
     return;
   }
