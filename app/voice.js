@@ -14,6 +14,8 @@ const OPENING = 3; // frames from just before you started, so first sounds aren'
 const dbOf = (rms) => (rms > 0 ? 20 * Math.log10(rms) : -100);
 const TEST_MAX_MS = 15000; // a test clip is up to 15 seconds
 const TEST_SESSION = 65535; // the test clip plays back as this "person"
+const STREAM_SESSION = 65534; // a watched screen share's sound
+const OWN_SESSION = 65533; // your own voice, for your recording only
 
 /// The browser's id for a device the app knows by name (labels need the microphone allowed first).
 async function deviceId(kind, label) {
@@ -86,7 +88,8 @@ export class Voice {
     const url = new URL('./voice-worklet.js', import.meta.url);
     await this.ctx.audioWorklet.addModule(url);
     // Hearing works without a microphone; talking needs one.
-    this.play = new AudioWorkletNode(this.ctx, 'wf-play', { numberOfInputs: 0, outputChannelCount: [2] });
+    // Output 2: what a recording takes (people who opted out are left out).
+    this.play = new AudioWorkletNode(this.ctx, 'wf-play', { numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [2, 1] });
     this.outGain = this.ctx.createGain();
     this.play.connect(this.outGain);
     this.outGain.connect(this.ctx.destination);
@@ -254,6 +257,7 @@ export class Voice {
   }
 
   encode(pcm) {
+    if (this.recorder && this.recSelf) this.play?.port.postMessage({ s: OWN_SESSION, pcm: pcm.slice() });
     if (!this.encoder || this.encoder.state !== 'configured') return;
     const data = new AudioData({ format: 'f32-planar', sampleRate: RATE, numberOfFrames: FRAME, numberOfChannels: 1, timestamp: this.ts, data: pcm });
     this.ts += 10000;
@@ -292,6 +296,48 @@ export class Voice {
       console.warn('[voice] decode', e);
     }
   }
+
+  // ---------- recording what you hear (and say) ----------
+  /// Who's left out (they opted out), and whether you're in it.
+  recordFlags(exclude, meRecorded) {
+    this.recSelf = !!meRecorded;
+    this.play?.port.postMessage({ exclude: exclude || [] });
+  }
+  recordStart() {
+    if (this.recorder || !this.ctx) return;
+    if (typeof MediaRecorder === 'undefined') throw "This browser can't record.";
+    const dest = this.ctx.createMediaStreamDestination();
+    this.play.connect(dest, 1);
+    const mime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    const mr = new MediaRecorder(dest.stream, mime ? { mimeType: mime, audioBitsPerSecond: 96000 } : {});
+    const parts = [];
+    mr.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
+    mr.start(1000);
+    this.recorder = { mr, parts, dest, mime: mr.mimeType || mime || 'audio/webm' };
+  }
+  /// Stops; resolves with the recording (a Blob), or null.
+  recordStop() {
+    const r = this.recorder;
+    this.recorder = null;
+    if (!r) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      r.mr.onstop = () => {
+        try { this.play?.disconnect(r.dest); } catch {}
+        resolve(r.parts.length ? new Blob(r.parts, { type: r.mime }) : null);
+      };
+      try { r.mr.stop(); } catch { resolve(null); }
+    });
+  }
+
+  /// A watched screen share's sound: one Opus packet, 48 kHz mono.
+  streamPacket(pkt) {
+    if (this.closed) return;
+    const dec = this.decoder(STREAM_SESSION);
+    if (dec.state !== 'configured') return;
+    try { dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: 0, data: pkt })); } catch {}
+  }
+  streamStop() { this.forget(STREAM_SESSION); }
+  setStreamVolume(v) { this.setVolume(STREAM_SESSION, v); }
 
   decoder(session) {
     let dec = this.decoders.get(session);
@@ -333,8 +379,82 @@ export class Voice {
     this.recTick();
     return {
       level_db: this.level, gate_db: this.gate ?? -45, transmitting: this.tx, whispering: false,
-      whisper_from: [], speaking: this.deafened ? [] : this.speaking.filter((x) => x !== TEST_SESSION),
+      whisper_from: [], speaking: this.deafened ? [] : this.speaking.filter((x) => x !== TEST_SESSION && x !== STREAM_SESSION),
       rec_state: this.rec.state, rec_secs: this.rec.secs,
     };
   }
+}
+
+// ---------- soundboard clips: 20 ms Opus packets, each after a u16 LE length ----------
+
+/// Encodes 48 kHz mono samples as a clip.
+export async function encodeClip(pcm) {
+  const FRAME_N = 960;
+  const out = [];
+  let err = null;
+  const enc = new AudioEncoder({ output: (ch) => { const b = new Uint8Array(ch.byteLength); ch.copyTo(b); out.push(b); }, error: (e) => { err = e; } });
+  enc.configure({ codec: 'opus', sampleRate: RATE, numberOfChannels: 1, bitrate: 64000, opus: { frameDuration: 20000 } });
+  for (let at = 0; at < pcm.length; at += FRAME_N) {
+    const f = new Float32Array(FRAME_N);
+    f.set(pcm.subarray(at, at + FRAME_N));
+    const d = new AudioData({ format: 'f32-planar', sampleRate: RATE, numberOfFrames: FRAME_N, numberOfChannels: 1, timestamp: Math.round((at / RATE) * 1e6), data: f });
+    enc.encode(d);
+    d.close();
+  }
+  await enc.flush();
+  enc.close();
+  if (err) throw err;
+  let n = 0;
+  for (const p of out) n += 2 + p.length;
+  const clip = new Uint8Array(n);
+  let i = 0;
+  for (const p of out) { clip[i] = p.length & 255; clip[i + 1] = p.length >> 8; clip.set(p, i + 2); i += 2 + p.length; }
+  return clip;
+}
+
+/// Decodes a clip to 48 kHz mono samples.
+export async function decodeClip(clip) {
+  const parts = [];
+  let err = null;
+  const dec = new AudioDecoder({
+    output: (a) => { const p = new Float32Array(a.numberOfFrames); a.copyTo(p, { planeIndex: 0, format: 'f32-planar' }); a.close(); parts.push(p); },
+    error: (e) => { err = e; },
+  });
+  dec.configure({ codec: 'opus', sampleRate: RATE, numberOfChannels: 1 });
+  let i = 0, ts = 0;
+  while (i + 2 <= clip.length) {
+    const n = clip[i] | (clip[i + 1] << 8);
+    if (i + 2 + n > clip.length) break;
+    dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: ts, data: clip.subarray(i + 2, i + 2 + n) }));
+    ts += 20000;
+    i += 2 + n;
+  }
+  await dec.flush();
+  dec.close();
+  if (err) throw err;
+  const pcm = new Float32Array(parts.reduce((a, p) => a + p.length, 0));
+  let at = 0;
+  for (const p of parts) { pcm.set(p, at); at += p.length; }
+  return pcm;
+}
+
+let clipCtx = null;
+/// Plays samples through `voice`'s speakers (and its volume), or the default ones.
+export function playPcm(voice, pcm, volume) {
+  let ctx = voice?.ctx, dest = voice?.outGain;
+  if (!ctx || ctx.state === 'closed') {
+    if (!clipCtx || clipCtx.state === 'closed') clipCtx = new AudioContext({ sampleRate: RATE });
+    ctx = clipCtx;
+    dest = ctx.destination;
+  }
+  const buf = ctx.createBuffer(1, pcm.length, RATE);
+  buf.copyToChannel(pcm, 0);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const g = ctx.createGain();
+  g.gain.value = volume;
+  src.connect(g);
+  g.connect(dest);
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  src.start();
 }
