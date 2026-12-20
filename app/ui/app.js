@@ -475,7 +475,7 @@ function wireVoiceButton(btn, send) {
     if (e.button !== undefined && e.button !== 0) return;
     e.preventDefault();
     if (vmRec) return;
-    if (typeof MediaRecorder === 'undefined') return toast("This PC's Watchflame can't record voice messages.", true);
+    if (typeof MediaRecorder === 'undefined') return toast(`${window.WF_WEB ? 'This browser' : "This PC's Watchflame"} can't record voice messages.`, true);
     const rec = { btn, chunks: [], cancel: false, start: 0, peaks: [], held: true };
     vmRec = rec;
     btn.setPointerCapture?.(e.pointerId);
@@ -6360,7 +6360,7 @@ async function startShare(qk, { camera = false, replayOnly = false, file = null 
   // A replay buffer only: captured and encoded here, kept for Save, sent nowhere.
   const q = camera ? CAMERA_Q : replayOnly ? (hasPlus() ? { ...SCREEN_Q['1440p60'], kbps: 16000 } : { ...SCREEN_Q['1080p30'], kbps: 8000 }) : SCREEN_Q[qk];
   if (!replayOnly && !S.call && (!S.conn || me()?.voice == null)) return toast('Join a voice channel first.', true);
-  if (typeof VideoEncoder === 'undefined' || typeof MediaStreamTrackProcessor === 'undefined') return toast("This PC's Watchflame can't encode video. Updating Microsoft Edge WebView2 may help.", true);
+  if (typeof VideoEncoder === 'undefined' || typeof MediaStreamTrackProcessor === 'undefined') return toast(window.WF_WEB ? "This browser can't share video. Use Chrome or Edge, or the Watchflame app." : "This PC's Watchflame can't encode video. Updating Microsoft Edge WebView2 may help.", true);
   const codec = await pickCodec(q);
   if (!codec) return toast("Couldn't find a video encoder on this PC.", true);
   const rangeFix = await encoderRange(codec);
@@ -6569,7 +6569,7 @@ function stopShare(which) {
 
 async function watchScreen(session) {
   if (!S.conn) return;
-  if (typeof VideoDecoder === 'undefined') return toast("This PC's Watchflame can't play video streams.", true);
+  if (typeof VideoDecoder === 'undefined') return toast(window.WF_WEB ? "This browser can't play video streams. Use Chrome, Edge or Firefox." : "This PC's Watchflame can't play video streams.", true);
   // `session` may be a camera: CAM_BIT | their session.
   const who = S.conn.users.get(session & ~CAM_BIT);
   if (me()?.voice == null || who?.voice !== me()?.voice) return toast('Join their voice channel to watch.', true);
@@ -6660,10 +6660,11 @@ function onScreenFrame(w, buf) {
         w.st.shown++;
         if (!w.frames++) $('#stage-msg').hidden = true;
       },
-      error: () => { if (watch === w) { w.dec = null; w.cfg = ''; w.waitKey = true; askKey(w); } },
+      // No hardware decoder for this kind of video: the next key frame tries software.
+      error: () => { if (watch === w) { softDecode.add(codec); w.dec = null; w.cfg = ''; w.waitKey = true; askKey(w); } },
     });
     try {
-      w.dec.configure({ codec, codedWidth: Number(cw), codedHeight: Number(chh), optimizeForLatency: true, hardwareAcceleration: 'prefer-hardware' });
+      w.dec.configure({ codec, codedWidth: Number(cw), codedHeight: Number(chh), optimizeForLatency: true, hardwareAcceleration: softDecode.has(codec) ? 'no-preference' : 'prefer-hardware' });
       w.cfg = meta;
     } catch (e) {
       $('#stage-msg').hidden = false;
