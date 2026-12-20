@@ -141,3 +141,5 @@ footer a { color: var(--muted); }
   .compare td:first-child { width: auto; }
 }
 @media (prefers-reduced-motion: reduce) { .hero-glow { animation: none; } }
+.card.wide { grid-column: 1 / -1; display: flex; gap: 18px; align-items: center; }
+.card.wide h3 { margin-top: 0; }
