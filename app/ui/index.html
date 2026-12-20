@@ -466,6 +466,9 @@
         <button id="s-scale-reset">Reset</button>
       </div>
       <p class="muted small">Makes everything in the window bigger or smaller. Shortcut: Ctrl + plus / Ctrl + minus, Ctrl + 0 to reset.</p>
+      <h4>Language</h4>
+      <select id="s-lang"></select>
+      <p class="muted small">Messages and names stay as people wrote them.</p>
     </div>
     <div class="tab" data-tab="profile" hidden>
       <div class="row wr-row"><span><b>Your year</b><span class="muted small"> · hours in voice, top games, your crew</span></span><button id="s-wrapped" type="button">🔥 Wrapped</button></div>
@@ -598,6 +601,7 @@
     </div>
   </template>
   <div id="ring" hidden></div>
+  <script src="i18n.js"></script>
   <script src="convo.js"></script>
   <script src="app.js"></script>
   <!-- Stream color fixes for encoders that mislabel their range (see encoderRange). -->
