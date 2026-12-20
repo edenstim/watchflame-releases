@@ -2239,7 +2239,7 @@ function openNetDetails() {
       if (relayed.length) {
         const meRelayed = relayed.some((u) => u.session === S.conn.session);
         body.append(h('div', { class: 'net-hint' },
-          h('b', {}, meRelayed ? 'Your link is relayed. ' : `${relayed.map((u) => u.name).join(', ')} ${relayed.length === 1 ? 'is' : 'are'} relayed. `),
+          h('b', {}, meRelayed ? 'Your link is relayed. ' : (relayed.length === 1 ? `${relayed[0].name} is relayed. ` : `${relayed.map((u) => u.name).join(', ')} are relayed. `)),
           'A relay works, but adds delay. It usually means a router or firewall blocked a direct link. What helps: turning on UPnP in the router, letting Watchflame through Windows Firewall (private and public networks), or leaving a VPN. Direct links are tried again every few seconds on their own.'));
       }
     };
@@ -2436,7 +2436,7 @@ function recapHighlights(v) {
       }
     }
   }
-  if (best) out.push(['🎬', `Top clip: ${best.m.file.name.replace(/\.[^.]+$/, '')}`, `${best.m.author_name}${best.n ? ` · ${best.n} reaction${best.n === 1 ? '' : 's'}` : ''}`, best.m]);
+  if (best) out.push(['🎬', `Top clip: ${best.m.file.name.replace(/\.[^.]+$/, '')}`, `${best.m.author_name}${best.n ? (best.n === 1 ? ' · 1 reaction' : ` · ${best.n} reactions`) : ''}`, best.m]);
   return out;
 }
 function recapText(v) {
@@ -2444,7 +2444,7 @@ function recapText(v) {
   if (v.play?.size) lines.push(...[...v.play].sort((a, b) => b[1].ms - a[1].ms).map(([g, x]) => `🎮 ${g}: ${fmtLong(Math.max(60000, x.ms))} (${[...x.who].join(', ')})`));
   else if (v.games.size) lines.push(`Played ${[...v.games].join(', ')}`);
   for (const [ico, what, much] of recapHighlights(v)) lines.push(`${ico} ${what} (${much})`);
-  if (v.clips.length) lines.push(`${v.clips.length} clip${v.clips.length === 1 ? '' : 's'} saved`);
+  if (v.clips.length) lines.push(v.clips.length === 1 ? '1 clip saved' : `${v.clips.length} clips saved`);
   return lines.join('\n');
 }
 /// A picture from the middle of a video, as a JPEG data URL (null if it can't play here).
@@ -2599,7 +2599,7 @@ function squadCheck() {
   SQUAD.offered.add(key);
   const room = c.channels.find((x) => x.temp && x.name === `🎮 ${game}`);
   const names = others.slice(0, 3).map((u) => u.name).join(', ') + (others.length > 3 ? ` and ${others.length - 3} more` : '');
-  toastAction(`🎮 ${names} ${others.length === 1 ? 'is' : 'are'} playing ${game} too.`, room ? 'Join their room' : 'Squad up', () => squadUp(game), 15000);
+  toastAction((others.length === 1 ? `🎮 ${names} is playing ${game} too.` : `🎮 ${names} are playing ${game} too.`), room ? 'Join their room' : 'Squad up', () => squadUp(game), 15000);
 }
 function onSquadRoom(m) {
   const c = S.conn;
@@ -2663,7 +2663,7 @@ function newMessagesLine(box, id, n, since, mark) {
   if (getComputedStyle(holder).position === 'static') holder.style.position = 'relative';
   const at = new Date(since).toLocaleString([], { hour: 'numeric', minute: '2-digit', ...(Date.now() - since > 86400000 ? { weekday: 'short' } : {}) });
   const bar = h('div', { class: 'jump-bar', style: `top:${box.offsetTop + 8}px` },
-    h('span', { class: 'grow' }, `${n > 99 ? '99+' : n} new message${n === 1 ? '' : 's'} since ${at}`),
+    h('span', { class: 'grow' }, (n === 1 ? `1 new message since ${at}` : `${n > 99 ? '99+' : n} new messages since ${at}`)),
     h('button', { onclick: () => { if (mark) mark.noBar = true; line.scrollIntoView({ block: 'start', behavior: 'smooth' }); bar.remove(); } }, 'Jump ↑'),
     h('button', { class: 'x', title: 'Dismiss', onclick: () => { if (mark) mark.noBar = true; bar.remove(); } }, '✕'));
   holder.append(bar);
@@ -3272,7 +3272,7 @@ function checkEventReminders() {
         changed = true;
         const ch = e.channel != null ? S.conn.channels.find((c) => c.id === e.channel) : null;
         const there = ch ? [...S.conn.users.values()].filter((u) => u.voice === ch.id && u.session !== S.conn.session).map((u) => u.name) : [];
-        const body = `${e.title} ${label}${ch ? ` in 🔊 ${ch.name}` : ''}.${there.length ? ` ${nameList(there)} ${there.length === 1 ? 'is' : 'are'} already there.` : ''}`;
+        const body = `${e.title} ${label}${ch ? ` in 🔊 ${ch.name}` : ''}.${there.length ? (there.length === 1 ? ` ${nameList(there)} is already there.` : ` ${nameList(there)} are already there.`) : ''}`;
         invoke('notify', { title: S.conn.serverName, body }).catch(() => {});
         // It already says who's there: no second "they're here" note for this one.
         if (there.length) done[`${e.id}:${e.when}:here`] = now;
@@ -3294,7 +3294,7 @@ function checkEventReminders() {
     if (!ch || !there.length) continue;
     done[key] = now;
     changed = true;
-    const body = `${e.title}: ${nameList(there.map((u) => u.name))} ${there.length === 1 ? 'is' : 'are'} in 🔊 ${ch.name}.`;
+    const body = (there.length === 1 ? `${e.title}: ${nameList(there.map((u) => u.name))} is in 🔊 ${ch.name}.` : `${e.title}: ${nameList(there.map((u) => u.name))} are in 🔊 ${ch.name}.`);
     chime();
     if (!document.hasFocus()) invoke('notify', { title: S.conn.serverName, body }).catch(() => {});
     toastAction(body, 'Join voice', () => joinVoice(ch.id), 15000);
@@ -3444,7 +3444,7 @@ function syncVoiceExtras() {
   const seen = recorders.map((u) => u.session).sort().join(',') + `@${v}`;
   if (recorders.length && seen !== recSeen) {
     chime();
-    toast(`🔴 ${recorders.map((u) => u.name).join(', ')} ${recorders.length === 1 ? 'is' : 'are'} recording this channel.${noRecord() ? ' You are left out.' : ''}`, false, 8000);
+    toast((recorders.length === 1 ? `🔴 ${recorders[0].name} is recording this channel.` : `🔴 ${recorders.map((u) => u.name).join(', ')} are recording this channel.`) + (noRecord() ? ' You are left out.' : ''), false, 8000);
   }
   recSeen = recorders.length ? seen : '';
   const bar = $('#rec-bar');
@@ -3452,7 +3452,7 @@ function syncVoiceExtras() {
   bar.hidden = !anyRec;
   if (anyRec) {
     const who = here.filter((u) => u.recording).map((u) => (u.session === c.session ? 'You' : u.name));
-    $('#rec-text').textContent = `${who.join(', ')} ${who.length === 1 && who[0] !== 'You' ? 'is' : 'are'} recording`;
+    $('#rec-text').textContent = (who.length === 1 && who[0] === 'You' ? 'You are recording' : who.length === 1 ? `${who[0]} is recording` : `${who.join(', ')} are recording`);
     const out = $('#rec-optout');
     out.textContent = noRecord() ? 'Include me' : 'Leave me out';
     out.title = noRecord() ? 'Your voice is left out of recordings. Click to be included.' : 'Leave your voice out of recordings';
@@ -3475,7 +3475,7 @@ function recordingSaved(r) {
     h('div', { class: 'modal-head' }, h('h2', {}, 'Recording saved'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
     h('p', {}, `${mins}:${secs} long.`),
     h('p', { class: 'muted small', style: 'word-break:break-all' }, r.path),
-    r.tracks ? h('p', { class: 'muted small', style: 'word-break:break-all' }, `Also ${r.track_count} separate track${r.track_count === 1 ? '' : 's'}, one per person, all lined up: ${r.tracks}`) : '',
+    r.tracks ? h('p', { class: 'muted small', style: 'word-break:break-all' }, (r.track_count === 1 ? `Also 1 separate track, one per person, all lined up: ${r.tracks}` : `Also ${r.track_count} separate tracks, one per person, all lined up: ${r.tracks}`)) : '',
     notesOffer(r),
     h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Close'),
       r.tracks ? h('button', { onclick: () => invoke('show_in_folder', { path: r.tracks }).catch(() => {}) }, 'Show tracks') : '',
@@ -3805,7 +3805,7 @@ function wrWhen(hours) {
 /// The year's highlights, in order: [icon, big line, small line].
 function wrCards(d) {
   const out = [];
-  if (d.voice) out.push(['🎙️', `${wrHrs(d.voice)} in voice`, `${d.nights} night${d.nights === 1 ? '' : 's'} out with your crew`]);
+  if (d.voice) out.push(['🎙️', `${wrHrs(d.voice)} in voice`, (d.nights === 1 ? '1 night out with your crew' : `${d.nights} nights out with your crew`)]);
   const games = wrTop(d.games, 5);
   if (games.length) out.push(['🎮', `Top game: ${games[0][0]}`, `${wrHrs(games[0][1])} played`, games]);
   const people = Object.entries(d.people).map(([, p]) => [p.n, p.s]).sort((a, b) => b[1] - a[1]).slice(0, 5);
@@ -3818,7 +3818,7 @@ function wrCards(d) {
   const servers = wrTop(d.servers, 3);
   if (servers.length > 1) out.push(['🏠', `Home base: ${servers[0][0]}`, `${wrHrs(servers[0][1])} there`, servers]);
   if (d.talk >= 60 && d.voice) out.push(['🗣️', `${wrHrs(d.talk)} talking`, `${Math.round((d.talk / d.voice) * 100)}% of your time in voice`]);
-  if (d.messages || d.clips) out.push(['💬', `${d.messages.toLocaleString()} message${d.messages === 1 ? '' : 's'}`, d.clips ? `and ${d.clips} clip${d.clips === 1 ? '' : 's'} saved` : 'sent on your servers']);
+  if (d.messages || d.clips) out.push(['💬', d.messages === 1 ? '1 message' : `${d.messages.toLocaleString()} messages`, d.clips ? (d.clips === 1 ? 'and 1 clip saved' : `and ${d.clips} clips saved`) : 'sent on your servers']);
   return out;
 }
 function wrText(d) {
@@ -4192,7 +4192,7 @@ function paintSavedRail() {
   b.hidden = !due;
   b.textContent = due > 9 ? '9+' : String(due);
   const waiting = list.filter((x) => x.remind && !x.fired).length;
-  btn.title = `Saved messages${list.length ? ` · ${list.length}` : ''}${waiting ? ` · ${waiting} reminder${waiting === 1 ? '' : 's'} set` : ''}${due ? ` · ${due} due` : ''}`;
+  btn.title = `Saved messages${list.length ? ` · ${list.length}` : ''}${waiting ? (waiting === 1 ? ' · 1 reminder set' : ` · ${waiting} reminders set`) : ''}${due ? ` · ${due} due` : ''}`;
 }
 /// Reminders that are due: a note, a sound and (when Watchflame isn't in front) a Windows notification.
 function checkReminders() {
@@ -4505,7 +4505,7 @@ function openAdminConsole() {
         const head = h('div', { class: 'adm-row', onclick: () => { open.has(x.id) ? open.delete(x.id) : open.add(x.id); paint(); } },
           avatar(x.name, x.id),
           h('div', { class: 'adm-who' }, h('div', {}, h('b', {}, x.name), ' ', ...tags.filter(Boolean)),
-            h('div', { class: 'muted small' }, `${seen}${x.joined ? ` · joined ${day(x.joined)}` : ''} · ${x.devices.length} device${x.devices.length === 1 ? '' : 's'}`)),
+            h('div', { class: 'muted small' }, `${seen}${x.joined ? ` · joined ${day(x.joined)}` : ''} · ${x.devices.length === 1 ? '1 device' : `${x.devices.length} devices`}`)),
           h('span', { class: 'adm-caret' }, open.has(x.id) ? '▾' : '▸'));
         if (!open.has(x.id)) return head;
         const owner = x.role === 'owner';
@@ -4551,7 +4551,7 @@ const FEAT2_DOCS = 64;
 const FEAT2_BOTS = 128;
 const FEAT2_GUESTS = 4;
 const RETAIN_CHOICES = [0, 7, 30, 90, 180, 365, 730, 2555];
-const fmtRetain = (d) => (!d ? 'Forever' : d % 365 === 0 ? `${d / 365} year${d === 365 ? '' : 's'}` : `${d} days`);
+const fmtRetain = (d) => (!d ? 'Forever' : d % 365 === 0 ? (d === 365 ? '1 year' : `${d / 365} years`) : `${d} days`);
 function openRetention() {
   const c = S.conn;
   openModal((m, close) => {
@@ -4585,7 +4585,7 @@ function openRetention() {
       const safe = (c.serverName || 'server').replace(/[^\w -]/g, '').trim() || 'server';
       try {
         const p = await invoke('save_text', { name: `${safe} messages ${day(new Date())}.json`, text: r.data });
-        st.textContent = p ? `Saved ${r.count} message${r.count === 1 ? '' : 's'} to ${p}.${r.truncated ? ' That was too much for one file, so it stops early: export a shorter time range for the rest.' : ''}` : '';
+        st.textContent = p ? (r.count === 1 ? `Saved 1 message to ${p}.` : `Saved ${r.count} messages to ${p}.`) + (r.truncated ? ' That was too much for one file, so it stops early: export a shorter time range for the rest.' : '') : '';
       } catch (e) { st.textContent = errText(e); }
       go.disabled = false;
     };
@@ -4964,6 +4964,7 @@ async function openSettings() {
   openModal((m) => {
     m.append(tpl);
     settingsOpen = true;
+    langPicker();
     m.onclose = () => {
       settingsOpen = false; paintPlusTab = null;
       if (testing) invoke('mic_test', { on: false });
@@ -7395,7 +7396,7 @@ function openSearch() {
         tag,
         paint: (msgs, more, snips = []) => {
           const inFile = new Map(snips.map((x) => [x.msg, x.text]));
-          status.textContent = msgs.length ? `${msgs.length}${more ? '+' : ''} message${msgs.length === 1 ? '' : 's'}, newest first${more ? '. Add words to narrow it down.' : ''}` : 'No messages found.';
+          status.textContent = msgs.length ? (msgs.length === 1 ? '1 message, newest first' : `${msgs.length}${more ? '+' : ''} messages, newest first`) + (more ? '. Add words to narrow it down.' : '') : 'No messages found.';
           results.replaceChildren(...msgs.map((x) => msgCard(x, { channel: true, words, snip: inFile.get(x.id) || '', actions: [h('button', { class: 'small', onclick: () => { close(); jumpTo(x.channel, x.id); } }, 'Jump')] })));
         },
       };
