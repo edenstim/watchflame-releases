@@ -1254,3 +1254,97 @@ img.cemoji.big { width: 40px; height: 40px; }
 body.web .app-only { display: none !important; }
 body:not(.web) .web-only { display: none !important; }
 body.web #local-card { display: none !important; }
+
+/* A long line wraps instead of pushing the chat under the member list */
+#main > .view { min-width: 0; }
+
+/* ---------- On a phone (ui/phone.js): one screen at a time ---------- */
+body:not(.phone) :is(#ph-back, #ph-shade, #ph-voice, .ph-send) { display: none !important; }
+body.phone { touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; overscroll-behavior: none; }
+body.phone #app { position: fixed; inset: 0 0 auto; height: var(--ph-h, 100dvh); display: block; overflow: hidden; }
+body.phone :is(#rail, #sidebar, #main) { position: absolute; top: 0; bottom: 0; transition: transform .2s ease; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+body.phone #rail { left: 0; width: 68px; padding-top: calc(10px + env(safe-area-inset-top)); }
+body.phone #sidebar { left: 68px; right: 0; }
+body.phone #main { left: 0; right: 0; z-index: 10; flex-direction: column; }
+body.phone[data-pane=nav] #main { transform: translateX(102%); }
+body.phone[data-pane=main] :is(#rail, #sidebar) { transform: translateX(-30%); visibility: hidden; transition: transform .2s ease, visibility 0s .2s; }
+body.phone :is(#mem-resize) { display: none; }
+/* Room for the back button in every header */
+body.phone #ph-back { position: absolute; left: 4px; top: calc(4px + env(safe-area-inset-top)); width: 44px; height: 44px; z-index: 22; color: var(--text); }
+body.phone .chat-header { padding: 0 8px 0 50px; flex: none; min-width: 0; }
+body.phone .chat-header .icon-btn { min-width: 40px; min-height: 40px; }
+body.phone #chat-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.phone #side-header { height: 56px; }
+/* In voice: a strip above the chat */
+body.phone #ph-voice { order: -1; display: flex; align-items: center; gap: 6px; padding: 5px 8px 5px 50px; min-height: 52px; background: var(--bg1); border-bottom: 1px solid var(--bg0); }
+body.phone #ph-voice[hidden] { display: none; }
+body.phone #ph-voice button { padding: 7px 12px; font-size: 13px; }
+body.phone #ph-voice .engaged { color: var(--danger); }
+body.phone #ph-voice .ph-v-chan { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; background: none; border: 0; padding-left: 4px; color: var(--ok); font-weight: 600; overflow: hidden; white-space: nowrap; }
+body.phone #ph-voice:not([hidden]) ~ .view .chat-header { padding-left: 14px; }
+/* Bigger things to touch */
+body.phone .ch { padding: 11px 10px; font-size: 15px; }
+body.phone .vu { padding: 7px 6px; }
+body.phone .mem { padding: 9px 8px; }
+body.phone .icon-btn { min-width: 36px; min-height: 36px; }
+body.phone .menu button { padding: 13px 14px; font-size: 15px; }
+body.phone input, body.phone textarea, body.phone select { font-size: 16px; } /* smaller, and iPhones zoom in */
+body.phone #messages, body.phone #cv-msgs { padding: 10px 12px; user-select: none; -webkit-user-select: none; }
+body.phone .msg-actions { display: none !important; }
+body.phone .msg .img { max-width: 100%; }
+body.phone :is(#composer, #cv-form) { padding: 0 8px 10px; gap: 6px; align-items: flex-end; }
+body.phone :is(#composer, #cv-form) .icon-btn { min-height: 44px; padding: 0 10px; }
+body.phone :is(#composer-input, #cv-input) { min-width: 0; padding: 11px 12px; }
+body.phone :is(#composer, #cv-form):has(textarea:not(:placeholder-shown)) .mic-btn { display: none; }
+body.phone :is(#composer, #cv-form, #thread-form):has(textarea:placeholder-shown) .ph-send { display: none; }
+body.phone .ph-send { color: var(--on-accent) !important; background: var(--accent) !important; }
+body.phone #thread-form { display: flex; gap: 6px; }
+body.phone :is(#attach, #cv-attach, #cv-reply, #reply-bar) { margin-left: 8px; margin-right: 8px; }
+body.phone .jump-bar { left: 8px; right: 8px; }
+/* Members and threads slide over */
+body.phone #members:not([hidden]) { position: absolute; right: 0; top: 0; bottom: 0; width: min(84%, 340px); z-index: 31; padding: calc(12px + env(safe-area-inset-top)) 8px env(safe-area-inset-bottom); box-shadow: -10px 0 40px rgba(0,0,0,.5); }
+body.phone #ph-shade { display: none; }
+body.phone #app.with-members #ph-shade { display: block; position: absolute; inset: 0; z-index: 30; background: rgba(0,0,0,.5); }
+body.phone[data-pane=nav] :is(#members, #thread, #ph-shade) { display: none !important; }
+body.phone #thread:not([hidden]) { position: absolute; inset: 0; z-index: 25; border: 0; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+/* Menus come up from the bottom */
+body.phone #ctx { left: 0 !important; right: 0; top: auto !important; bottom: 0; max-height: 75vh; overflow-y: auto; border-radius: 18px 18px 0 0; padding: 10px 8px calc(12px + env(safe-area-inset-bottom)); box-shadow: 0 0 0 100vmax rgba(0,0,0,.45); z-index: 130; }
+body.phone .emoji-grid { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); }
+body.phone .emoji-grid button { padding: 8px 0; font-size: 22px; text-align: center; }
+body.phone #server-menu { max-height: calc(var(--ph-h, 100dvh) - 70px); overflow-y: auto; left: 4px; right: 4px; }
+body.phone .menu .sub { position: static; min-width: 0; margin: 2px 0 6px 12px; box-shadow: none; }
+body.phone .menu .sub::before { display: none; }
+body.phone #friends-pop { left: 8px !important; right: 8px; width: auto; top: calc(8px + env(safe-area-inset-top)) !important; max-height: 80vh; }
+body.phone #toast { max-width: calc(100vw - 24px); width: max-content; bottom: calc(84px + env(safe-area-inset-bottom)); }
+/* Dialogs take the whole screen, small ones sit at the bottom */
+body.phone #modal-root { place-items: end stretch; }
+body.phone .modal { width: 100% !important; max-width: none; height: var(--ph-h, 100dvh); max-height: var(--ph-h, 100dvh); border: 0; border-radius: 0; padding: calc(12px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom)); }
+body.phone .modal.small { height: auto; border-radius: 18px 18px 0 0; padding-top: 16px; }
+body.phone .modal > .modal-head { position: sticky; top: calc(-12px - env(safe-area-inset-top)); z-index: 3; background: var(--bg2); margin: 0 -16px; padding: 8px 10px 8px 16px; }
+body.phone .modal .tabs { overflow-x: auto; scrollbar-width: none; margin: 4px -16px 6px; padding: 0 10px; }
+body.phone .modal .tabs button { flex: none; padding: 12px; }
+body.phone :is(.tabs button[data-tab=keys]) { display: none; }
+body.phone .grid2, body.phone .roles-grid, body.phone .wr-grid, body.phone .cards { grid-template-columns: minmax(0, 1fr); }
+body.phone .modal-actions { flex-wrap: wrap; }
+body.phone .modal-actions button { flex: 1 1 auto; min-height: 44px; }
+body.phone .home-inner { padding: 60px 14px 30px; }
+body.phone .card { padding: 14px; }
+body.phone .card-head { flex-wrap: wrap; }
+body.phone :is(.clips-grid, .sb-grid) { max-height: none; }
+/* Streams and calls */
+body.phone #main.split { flex-direction: column; }
+body.phone #main.split :is(#stage, #together) { flex: 0 0 38%; }
+body.phone #main.split #chat { flex: 1 1 0; border: 0; }
+body.phone #main.split #chat .chat-header { display: none; }
+body.phone :is(#stage-stats, #tg-by, .stage-vol) { display: none; }
+body.phone :is(#stage-title, #tg-title) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.phone .call-grid.n2 { grid-template-columns: 1fr; }
+body.phone #share-preview { width: 160px; }
+@media (prefers-reduced-motion: reduce) { body.phone :is(#rail, #sidebar, #main) { transition: none !important; } }
+body.phone #auth { padding: env(safe-area-inset-top) 12px env(safe-area-inset-bottom); overflow-x: hidden; }
+body.phone #auth > * { width: 100%; max-width: 440px; min-width: 0; margin-left: auto; margin-right: auto; }
+body.phone #cv-head .cv-head-txt { flex: 1 1 90px; min-width: 70px; overflow: hidden; }
+body.phone #cv-head .cv-head-txt > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.phone #cv-head :is(.e2e, .grow) { display: none; }
+body.phone #cv-head .cv-srvdm { flex: 0 1 auto; min-width: 0; max-width: 110px; overflow: hidden; white-space: nowrap; }
+body.phone #cv-head .call-btn { flex: none; white-space: nowrap; padding: 8px 10px; }
