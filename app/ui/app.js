@@ -6230,7 +6230,7 @@ async function setAttach(blob) {
     $('#attach-ico').hidden = true;
     $('#attach-bar').hidden = true;
     $('#attach-img').src = data;
-    $('#attach-info').textContent = `Image ready · ${Math.round((data.length * 0.75) / 1024)} KB · press Enter to send`;
+    $('#attach-info').textContent = document.body.classList.contains('phone') ? `🖼️ ${Math.round((data.length * 0.75) / 1024)} KB` : `Image ready · ${Math.round((data.length * 0.75) / 1024)} KB · press Enter to send`;
     $('#attach').hidden = false;
     $('#composer-input').focus();
   } catch (e) {
@@ -6466,7 +6466,7 @@ async function startUpload(file) {
     if (S.upload !== up) return;
     up.id = id;
     if (up.pending) { send({ ...up.pending, file: id }); clearAttach(); return; }
-    $('#attach-info').textContent = `${file.name} · ${fmtSize(file.size)} · ready, press Enter to send`;
+    $('#attach-info').textContent = document.body.classList.contains('phone') ? `${file.name} · ${fmtSize(file.size)}` : `${file.name} · ${fmtSize(file.size)} · ready, press Enter to send`;
     $('#attach-bar').hidden = true;
   } catch (e) {
     if (S.upload === up) clearAttach();
