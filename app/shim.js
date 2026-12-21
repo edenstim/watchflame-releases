@@ -8,7 +8,7 @@ import { Mux } from './streams.js';
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
 export const VERSION = '0.1.110';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
-export const WEB_BUILD = 2;
+export const WEB_BUILD = 3;
 const PROTOCOL_VERSION = 1;
 // What this client understands (not: Steam games, priority speakers).
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 524288 | 1048576 | 2097152
@@ -593,7 +593,7 @@ const PRF_SALT = new TextEncoder().encode('watchflame passkey lock v1');
 const rpId = () => (/(^|\.)watchflame\.net$/.test(location.hostname) ? 'watchflame.net' : location.hostname);
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
-const NO_PRF = "That passkey can't unlock your account: it lacks the extra secret Watchflame needs. Try your phone, a password manager or a newer security key.";
+const NO_PRF = "Bitwarden and some other password managers can't hold a Watchflame passkey yet. Use your phone, Windows Hello, Google Password Manager or iCloud Keychain instead (to use your phone, pick \"use a phone or tablet\" and scan the code).";
 
 async function prfLock(out) {
   const tag = new TextEncoder().encode('watchflame passkey lock');
