@@ -5427,6 +5427,36 @@ async function openSettings() {
       try { await invoke('account_change_password', { host: (await getCloudHost()).id, password: p1 }); toast('Password changed. Use it on all your PCs.'); }
       catch (e) { toast(errText(e), true); }
     };
+    // Passkeys (C4): in the browser for now; the app will sign in through the browser.
+    const pkBox = $('#s-passkeys', m);
+    if (pkBox && window.WF_WEB && S.settings.account && window.PublicKeyCredential) {
+      const pkHost = async () => (await getCloudHost()).id;
+      const when = (ms) => new Date(ms).toLocaleDateString();
+      const list = h('div', { class: 'pk-list' });
+      const paint = (items) => list.replaceChildren(...(items.length ? items.map((p) => h('div', { class: 'row' },
+        h('span', { class: 'grow' }, h('b', { 'data-no-tr': '' }, p.name), h('span', { class: 'muted small' }, p.last_used ? ` · added ${when(p.added)} · last used ${when(p.last_used)}` : ` · added ${when(p.added)}`)),
+        h('button', { onclick: async () => {
+          if (!confirm(`Remove ${p.name}? It can't sign in to your account after this. Also delete it where it's kept (your phone, password manager or security key).`)) return;
+          try { paint(await invoke('passkey_remove', { host: await pkHost(), id: p.id })); } catch (e) { toast(errText(e), true); }
+        } }, 'Remove'))) : [h('p', { class: 'muted small' }, 'None yet.')]));
+      const nameIn = h('input', { placeholder: 'Name it, e.g. My phone', maxlength: 40 });
+      const addBtn = h('button', {}, 'Add a passkey');
+      addBtn.onclick = async () => {
+        addBtn.disabled = true;
+        try {
+          paint(await invoke('passkey_add', { host: await pkHost(), name: nameIn.value.trim() }));
+          nameIn.value = '';
+          toast('Passkey added. Use it to sign in to Watchflame in a browser.');
+        } catch (e) { if (errText(e) !== 'Canceled.') toast(errText(e), true); }
+        addBtn.disabled = false;
+      };
+      pkBox.replaceChildren(
+        h('h4', {}, 'Passkeys'),
+        h('p', { class: 'muted small' }, 'Sign in without your password, with your phone, Windows Hello, a password manager or a security key. For now passkeys sign in to Watchflame in a browser; the app will use them soon.'),
+        list, h('div', { class: 'row' }, nameIn, addBtn),
+      );
+      pkHost().then((id) => invoke('passkey_list', { host: id })).then(paint).catch(() => paint([]));
+    }
     $('#s-signout', m).onclick = () => confirmAction('Sign out of this PC?', 'This PC forgets your account and the servers you joined. Servers hosted on this PC stay here. Watchflame restarts.', () => invoke('account_signout').catch((e) => toast(errText(e), true)));
     // Plus
     const colorOn = $('#p-color-on', m);
@@ -5816,6 +5846,16 @@ function showAuth(mode) {
       h('h2', {}, 'Sign in'),
       h('p', { class: 'muted small' }, 'Use the same account on every PC: your ID, roles and servers come with you.'),
       h('label', {}, 'Username', user), h('label', {}, 'Password', pass), err, btn,
+      window.WF_WEB && window.PublicKeyCredential ? (() => {
+        const pk = h('button', { class: 'wide', type: 'button' }, 'Sign in with a passkey');
+        pk.onclick = () => run(pk, 'Waiting for your passkey…', async () => {
+          try {
+            const restarting = await invoke('passkey_signin', { host: await host() });
+            if (!restarting) await authDone();
+          } catch (e) { if (errText(e) !== 'Canceled.') throw e; }
+        });
+        return pk;
+      })() : '',
       h('div', { class: 'switch' }, 'New here? ', link('Create an account', () => showAuth('signup')), ' · ', link('Forgot password?', () => showAuth('recover'))),
     );
     setTimeout(() => user.focus(), 0);
