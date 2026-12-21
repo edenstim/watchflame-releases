@@ -290,7 +290,7 @@
           <div id="cv-typing" class="typing-line"></div>
           <div id="cv-reply" hidden><span id="cv-reply-text"></span><button class="icon-btn" id="cv-reply-x" title="Cancel reply">✕</button></div>
           <div id="cv-attach" hidden></div>
-          <form id="cv-form" onsubmit="return false">
+          <form id="cv-form">
             <button type="button" class="icon-btn" id="cv-img" title="Send a picture or file">
               <svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
             </button>
@@ -604,9 +604,7 @@
     </div>
   </template>
   <div id="ring" hidden></div>
-  <script src="i18n.js"></script>
-  <script src="convo.js"></script>
-  <script src="app.js"></script>
+  <script src="boot.js"></script>
   <!-- Stream color fixes for encoders that mislabel their range (see encoderRange). -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <filter id="wf-range-expand" color-interpolation-filters="sRGB">
