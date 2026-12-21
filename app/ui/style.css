@@ -1261,12 +1261,12 @@ body.web #local-card { display: none !important; }
 /* ---------- On a phone (ui/phone.js): one screen at a time ---------- */
 body:not(.phone) :is(#ph-back, #ph-shade, #ph-voice, .ph-send) { display: none !important; }
 body.phone { touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; overscroll-behavior: none; }
-body.phone #app { position: fixed; inset: 0 0 auto; height: var(--ph-h, 100dvh); display: block; overflow: hidden; }
+body.phone #app { position: fixed; inset: 0 0 auto; height: var(--ph-h, 100dvh); display: block; overflow: hidden; overflow: clip; } /* clip: focusing something off screen can't scroll it in */
 body.phone :is(#rail, #sidebar, #main) { position: absolute; top: 0; bottom: 0; transition: transform .2s ease; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
 body.phone #rail { left: 0; width: 68px; padding-top: calc(10px + env(safe-area-inset-top)); }
 body.phone #sidebar { left: 68px; right: 0; }
 body.phone #main { left: 0; right: 0; z-index: 10; flex-direction: column; }
-body.phone[data-pane=nav] #main { transform: translateX(102%); }
+body.phone[data-pane=nav] #main { transform: translateX(102%); visibility: hidden; transition: transform .2s ease, visibility 0s .2s; }
 body.phone[data-pane=main] :is(#rail, #sidebar) { transform: translateX(-30%); visibility: hidden; transition: transform .2s ease, visibility 0s .2s; }
 body.phone :is(#mem-resize) { display: none; }
 /* Room for the back button in every header */
@@ -1297,6 +1297,8 @@ body.phone :is(#composer, #cv-form) .icon-btn { min-height: 44px; padding: 0 10p
 body.phone :is(#composer-input, #cv-input) { min-width: 0; padding: 11px 12px; }
 body.phone :is(#composer, #cv-form):has(textarea:not(:placeholder-shown)) .mic-btn { display: none; }
 body.phone :is(#composer, #cv-form, #thread-form):has(textarea:placeholder-shown) .ph-send { display: none; }
+/* A file waiting to go: nothing typed is fine */
+body.phone :is(#attach, #cv-attach):not([hidden]) ~ form .ph-send { display: grid !important; }
 body.phone .ph-send { color: var(--on-accent) !important; background: var(--accent) !important; }
 body.phone #thread-form { display: flex; gap: 6px; }
 body.phone :is(#attach, #cv-attach, #cv-reply, #reply-bar) { margin-left: 8px; margin-right: 8px; }
