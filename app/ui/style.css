@@ -467,6 +467,7 @@ a.link:hover { text-decoration: underline; }
 .mention { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); border-radius: 4px; padding: 0 2px; font-weight: 600; }
 .mention.me { background: rgba(240,178,50,.3); }
 .link-card { margin-top: 6px; max-width: 440px; border-left: 4px solid var(--accent); background: var(--bg2); border-radius: 6px; padding: 8px 12px; display: flex; flex-direction: column; gap: 4px; }
+.link-card.ask { width: fit-content; padding: 4px 8px; border-left-color: var(--line, var(--bg4, #444)); }
 .lc-site { font-size: 11px; color: var(--muted); }
 .lc-title { color: #4da3ff; font-weight: 600; text-decoration: none; }
 .lc-title:hover { text-decoration: underline; }
