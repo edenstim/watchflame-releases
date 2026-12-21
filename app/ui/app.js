@@ -1717,10 +1717,11 @@ function uiSound(name, force = false) {
   } catch { /* no audio */ }
 }
 
-function alertUser(title, body) {
+/// `tag`: which chat it's about (the phone keeps one notification per chat).
+function alertUser(title, body, tag) {
   if (S.settings?.notify === false || S.settings?.status === 'dnd') return;
   chime();
-  if (!document.hasFocus()) invoke('notify', { title, body }).catch(() => {});
+  if (!document.hasFocus()) invoke('notify', { title, body, tag }).catch(() => {});
 }
 
 // Your status: menu on your name in the bottom left.
