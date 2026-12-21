@@ -87,6 +87,7 @@ export class Voice {
     this.ctx = new AudioContext({ sampleRate: RATE, latencyHint: 'interactive' });
     const url = new URL('./voice-worklet.js', import.meta.url);
     await this.ctx.audioWorklet.addModule(url);
+    this.stillWanted();
     // Hearing works without a microphone; talking needs one.
     // Output 2: what a recording takes (people who opted out are left out).
     this.play = new AudioWorkletNode(this.ctx, 'wf-play', { numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [2, 1] });
@@ -95,6 +96,7 @@ export class Voice {
     this.outGain.connect(this.ctx.destination);
     const out = await deviceId('audiooutput', st.output_device);
     if (out && this.ctx.setSinkId) await this.ctx.setSinkId(out).catch((e) => console.warn('[voice] speakers', e));
+    this.stillWanted();
     this.play.port.onmessage = (e) => { if (e.data.speaking) this.speaking = e.data.speaking; };
     this.play.port.postMessage({ deafened: this.deafened });
     try {
@@ -113,6 +115,9 @@ export class Voice {
         ? 'Allow the microphone for this site to talk (the icon in the address bar). You can still hear everyone.'
         : `Could not open your microphone: ${e?.message || e}. You can still hear everyone.`;
     }
+    // Voice was turned off while the browser asked about the microphone: let it go at once.
+    if (this.closed) this.stream?.getTracks().forEach((t) => t.stop());
+    this.stillWanted();
     if (this.stream) {
       this.encoder = new AudioEncoder({
         output: (chunk) => this.onEncoded(chunk),
@@ -134,6 +139,12 @@ export class Voice {
     this.onBlur = () => { this.setPtt(false); };
     window.addEventListener('blur', this.onBlur);
     if (this.ctx.state === 'suspended') await this.ctx.resume().catch(() => {});
+  }
+
+  /// Ends start() early if stop() came while it waited (else the microphone and key
+  /// listeners would outlive the engine).
+  stillWanted() {
+    if (this.closed) throw new Error('stopped');
   }
 
   stop() {
