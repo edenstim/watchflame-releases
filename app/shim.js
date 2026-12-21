@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.108';
+export const VERSION = '0.1.110';
 const PROTOCOL_VERSION = 1;
 // What this client understands (not: Steam games, priority speakers).
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 524288 | 1048576 | 2097152
@@ -581,6 +581,97 @@ async function signin({ host, username, password }) {
   const r = await mgr(host, { op: 'signin', username: user, auth });
   if (!r.blob) throw 'Unexpected answer from the server.';
   finishSignin(user, wf.unlockKey(lock, user, r.blob), r.servers);
+  return true;
+}
+
+// ---------- passkeys (C4) ----------
+// A passkey signs you in and, through its PRF secret, unlocks a copy of your account
+// key made when you added it: the VPS never sees the key, just as with the password.
+const PRF_SALT = new TextEncoder().encode('watchflame passkey lock v1');
+const rpId = () => (/(^|\.)watchflame\.net$/.test(location.hostname) ? 'watchflame.net' : location.hostname);
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
+const NO_PRF = "That passkey can't unlock your account: it lacks the extra secret Watchflame needs. Try your phone, a password manager or a newer security key.";
+
+async function prfLock(out) {
+  const tag = new TextEncoder().encode('watchflame passkey lock');
+  const both = new Uint8Array(tag.length + out.byteLength);
+  both.set(tag);
+  both.set(new Uint8Array(out), tag.length);
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', both))].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function passkeyErr(e) {
+  if (e?.name === 'NotAllowedError' || e?.name === 'AbortError') return 'Canceled.';
+  if (e?.name === 'InvalidStateError') return 'That passkey is already on your account.';
+  if (e?.name === 'SecurityError') return "Passkeys don't work on this page's address.";
+  return String(e?.message || e);
+}
+
+async function passkeyAdd({ host, name }) {
+  if (!settings.account || !key) throw 'Sign in to your Watchflame account first.';
+  if (!window.PublicKeyCredential) throw "This browser can't use passkeys.";
+  const user = settings.account;
+  const prf = { prf: { eval: { first: PRF_SALT } } };
+  let cred;
+  try {
+    cred = await navigator.credentials.create({ publicKey: {
+      rp: { id: rpId(), name: 'Watchflame' },
+      user: { id: new TextEncoder().encode(user), name: user, displayName: settings.display_name || user },
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -8 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
+      extensions: prf,
+    } });
+  } catch (e) { throw passkeyErr(e); }
+  const ext = cred.getClientExtensionResults?.().prf;
+  if (!ext?.enabled) throw NO_PRF;
+  let out = ext.results?.first;
+  if (!out) {
+    // Most passkeys only give the secret when used: use it once now.
+    try {
+      const a = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: rpId(), allowCredentials: [{ type: 'public-key', id: cred.rawId }], userVerification: 'required', extensions: prf } });
+      out = a.getClientExtensionResults?.().prf?.results?.first;
+    } catch (e) { throw passkeyErr(e); }
+    if (!out) throw NO_PRF;
+  }
+  const pk = cred.response.getPublicKey?.();
+  const alg = cred.response.getPublicKeyAlgorithm?.();
+  if (!pk || alg == null) throw 'This browser is too old for passkeys here. Update it and try again.';
+  const blob = wf.lockKey(await prfLock(out), user, key);
+  const r = await mgr(host, { op: 'passkey_add', id: b64u(cred.rawId), name: name || '', public_key: btoa(String.fromCharCode(...new Uint8Array(pk))), alg, blob });
+  return r.list || [];
+}
+
+async function passkeyList({ host }) {
+  if (!settings.account) return [];
+  return (await mgr(host, { op: 'passkey_list' })).list || [];
+}
+
+async function passkeyRemove({ host, id }) {
+  return (await mgr(host, { op: 'passkey_remove', id })).list || [];
+}
+
+async function passkeySignin({ host }) {
+  if (!window.PublicKeyCredential) throw "This browser can't use passkeys.";
+  const { challenge } = await mgr(host, { op: 'passkey_challenge' });
+  if (!challenge) throw 'Unexpected answer from the server.';
+  let a;
+  try {
+    a = await navigator.credentials.get({ publicKey: { challenge: unb64u(challenge), rpId: rpId(), userVerification: 'required', extensions: { prf: { eval: { first: PRF_SALT } } } } });
+  } catch (e) { throw passkeyErr(e); }
+  const out = a.getClientExtensionResults?.().prf?.results?.first;
+  if (!out) throw "That passkey can't unlock your account in this browser. Sign in with your password.";
+  if (!a.response.userHandle) throw "That passkey isn't one made for Watchflame.";
+  const user = new TextDecoder().decode(a.response.userHandle);
+  const r = await mgr(host, { op: 'passkey_signin', user, id: b64u(a.rawId), client_data: b64u(a.response.clientDataJSON), auth_data: b64u(a.response.authenticatorData), sig: b64u(a.response.signature) });
+  if (!r.blob) throw 'Unexpected answer from the server.';
+  let k, name;
+  try {
+    name = wf.normalizeUsername(user);
+    k = wf.unlockKey(await prfLock(out), name, r.blob);
+  } catch { throw "That passkey couldn't unlock your account. Sign in with your password."; }
+  finishSignin(name, k, r.servers);
   return true;
 }
 
@@ -1164,6 +1255,10 @@ const commands = {
     return { rtt_ms: p.length ? p[p.length >> 1] : null, server_id: conn.server, session: conn.session };
   },
   account_signin: signin,
+  passkey_signin: passkeySignin,
+  passkey_add: passkeyAdd,
+  passkey_list: passkeyList,
+  passkey_remove: passkeyRemove,
   account_signup: signup,
   account_recover: recover,
   account_change_password: async ({ host, password }) => {
