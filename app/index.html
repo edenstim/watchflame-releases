@@ -8,11 +8,11 @@
 <body class="web" data-ui="ui/">
 <script type="module">
   // The desktop app's interface, with the browser standing in for its Rust side.
-  import { start, VERSION } from './shim.js';
+  import { start, VERSION, WEB_BUILD } from './shim.js';
   const UI = new URL(document.body.dataset.ui || '../ui/', location.href);
   await start();
   // Each release's interface files, never an older copy the browser kept (always fresh when testing).
-  const v = `?v=${localStorage.getItem('wf-lab-host') ? Date.now() : VERSION}`;
+  const v = `?v=${localStorage.getItem('wf-lab-host') ? Date.now() : `${VERSION}-${WEB_BUILD}`}`;
   const html = await (await fetch(new URL('index.html' + v, UI))).text();
   const doc = new DOMParser().parseFromString(html, 'text/html');
   const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = new URL('style.css' + v, UI); document.head.append(link);
