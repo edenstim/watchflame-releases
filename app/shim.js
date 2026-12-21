@@ -6,9 +6,9 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.122';
+export const VERSION = '0.1.123';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
-export const WEB_BUILD = 1;
+export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
 // What this client understands (not: Steam games, priority speakers).
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 524288 | 1048576 | 2097152
@@ -1333,6 +1333,7 @@ const commands = {
     await mgr(host, { op: 'change_password', auth, blob: wf.lockKey(lock, user, key) });
   },
   account_signout: () => {
+    shell({ t: 'push_off' });
     // Everything this browser kept for you goes, saved messages and private chats included:
     // the next person at a shared computer must not find any of it. Only how the page
     // looks stays (language and layout), and the test-lab settings.
@@ -1382,9 +1383,9 @@ const commands = {
   report_send: ({ host, report }) => mgr(host, { op: 'report', report }).then(() => null),
   reports: async ({ host, id, suspend }) => (await mgr(host, id ? { op: 'report_done', id, suspend: suspend ?? null } : { op: 'reports' })).list || [],
   open_link: ({ url }) => { window.open(url, '_blank', 'noopener'); },
-  notify: ({ title, body }) => {
+  notify: ({ title, body, tag, call }) => {
     if (document.hasFocus()) return;
-    if (window.WF_SHELL) { shell({ t: 'notify', title, body }); return; }
+    if (window.WF_SHELL) { shell({ t: 'notify', title, body, tag: tag || '', call: !!call }); return; }
     if (!('Notification' in window)) return;
     if (Notification.permission === 'granted') new Notification(title, { body });
     else if (Notification.permission === 'default') Notification.requestPermission();
@@ -1468,8 +1469,7 @@ export async function start() {
     window.WF_SHELL = 'android';
     // The web view says it has the focus even with the screen off: nobody is looking then,
     // so messages must notify and stay unread.
-    const focused = document.hasFocus.bind(document);
-    document.hasFocus = () => document.visibilityState === 'visible' && focused();
+    document.hasFocus = () => document.visibilityState === 'visible'; // (nor does it have it until it's touched)
     document.addEventListener('visibilitychange', () => window.dispatchEvent(new Event(document.hidden ? 'blur' : 'focus')));
     window.open = (url) => { if (!url) return null; shell({ t: 'open', url: String(url) }); return {}; }; // the phone's browser
     shell({ t: 'ready' });
