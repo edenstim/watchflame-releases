@@ -230,6 +230,10 @@ function paintTitlebar() {
 }
 
 // ---------- Watchflame Plus ----------
+/// Nothing may be bought here: turned off by an organization, or this is the phone app
+/// (the stores' rules don't allow paying outside their own systems). Plus you have works.
+const noBuying = () => !!S.policy?.no_purchases || !!window.WF_SHELL;
+const BUYING_IDS = ['p-buy', 'p-tips', 'p-tips-head', 'p-tips-note', 'p-manage-row', 'p-stripe', 'p-helps'];
 // Until when (ms) the pass in a "issuer.account.until.sig" string lasts.
 const passUntil = (p) => +(p || '').split('.')[2] || 0;
 function hasPlus() {
@@ -5570,13 +5574,14 @@ async function openSettings() {
       const until = Math.max(p.until || 0, passUntil(S.settings.plus_pass));
       const st = $('#p-status', m);
       if (on) st.textContent = until - Date.now() > 3650 * 86400000 ? 'You have Plus. Thank you!' : `You have Plus until ${new Date(until).toLocaleDateString()}. Thank you!`;
-      else st.textContent = 'Support Watchflame and stand out on every server.';
+      else st.textContent = window.WF_SHELL ? 'You don\'t have Plus.' : 'Support Watchflame and stand out on every server.';
       const note = $('#p-note', m);
-      note.textContent = S.policy?.no_purchases ? 'Purchases are turned off by your organization.' : !S.settings.account ? 'Sign in to a Watchflame account (Profile tab) to get Plus. It follows your account to every PC.'
+      note.textContent = window.WF_SHELL ? (on ? 'Your Plus works in this app too.' : "Plus can't be bought in this app.")
+        : S.policy?.no_purchases ? 'Purchases are turned off by your organization.' : !S.settings.account ? 'Sign in to a Watchflame account (Profile tab) to get Plus. It follows your account to every PC.'
         : p.available === false && !on ? "Plus isn't on sale yet. Check back soon." : plusPoll ? 'Finish paying in your browser. Plus turns on here by itself within a minute.' : '';
-      $('#p-buy', m).hidden = (!!p.subscribed && on) || !!S.policy?.no_purchases;
+      $('#p-buy', m).hidden = (!!p.subscribed && on) || noBuying();
       $$('#p-buy button', m).forEach((b) => (b.disabled = !S.settings.account || p.available === false));
-      $('#p-manage-row', m).hidden = !p.subscribed || !!S.policy?.no_purchases;
+      $('#p-manage-row', m).hidden = !p.subscribed || noBuying();
       colorOn.disabled = color.disabled = !on;
       colorOn.checked = !!s.name_color;
       color.disabled = !on || !s.name_color;
@@ -5608,8 +5613,9 @@ async function openSettings() {
     managed.hidden = !pol.managed;
     managed.textContent = pol.managed ? policyText(pol) : '';
     $('#s-check-update', m).hidden = pol.updates === 'off';
-    if (pol.no_purchases) {
-      for (const id of ['p-buy', 'p-tips', 'p-tips-head', 'p-tips-note', 'p-manage-row']) { const el = $(`#${id}`, m); if (el) el.hidden = true; }
+    if (window.WF_SHELL) $('#s-web-about', m).textContent = 'The Watchflame app for Android.';
+    if (noBuying()) {
+      for (const id of BUYING_IDS) { const el = $(`#${id}`, m); if (el) el.hidden = true; }
       $('.support-box', m)?.setAttribute('hidden', '');
     }
     // The tip jar is on the Plus tab (Stripe).
@@ -8325,9 +8331,9 @@ function applyPolicy() {
   const p = S.policy || {};
   $('#local-card').hidden = !!p.no_hosting;
   $('#vps-add').hidden = !!p.no_cloud_servers;
-  for (const id of ['p-buy', 'p-tips', 'p-tips-head', 'p-tips-note', 'p-manage-row']) { const el = document.getElementById(id); if (el && p.no_purchases) el.hidden = true; }
+  for (const id of BUYING_IDS) { const el = document.getElementById(id); if (el && noBuying()) el.hidden = true; }
   const sb = $('.support-box');
-  if (sb) sb.hidden = !!p.no_purchases;
+  if (sb) sb.hidden = noBuying();
 }
 function policyText(p) {
   const parts = [];
