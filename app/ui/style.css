@@ -1361,3 +1361,15 @@ body.phone #cv-head .call-btn { flex: none; white-space: nowrap; padding: 8px 10
   body.phone #main.split #ph-voice { grid-column: 1 / -1; }
   body.phone #main.split > .view { grid-row: 2; min-height: 0; }
 }
+
+/* Terms, reports, deleting the account */
+.legal-links { display: flex; gap: 14px; justify-content: center; margin-top: 12px; font-size: 13px; }
+.auth-card label.check span { flex: 1; }
+.report-quote { border-left: 3px solid var(--line); padding: 4px 10px; margin: 8px 0; max-height: 160px; overflow: auto; overflow-wrap: anywhere; font-size: 13px; }
+.report { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 6px 0; }
+.report summary { cursor: pointer; }
+.report.done { opacity: .6; }
+.report .tag { margin-left: 8px; color: #ff9c96; font-size: 12px; }
+.modal .err { color: #ff9c96; font-size: 13px; min-height: 1em; margin-top: 8px; }
+.del-list { margin: 6px 0 12px; padding-left: 20px; }
+.del-list li { margin: 5px 0; }
