@@ -34,6 +34,7 @@ const H = {
   activity: new Map(), // account id -> game they're playing
   steam: new Map(), // account id -> { user, app } while playing, if they share it (Join game)
   requests: new Set(), // conversations that are message requests for you (not accepted yet)
+  readSent: new Map(), // conv id -> newest message time this device said it read
   showRequests: false,
   autoAccepted: new Set(),
 };
@@ -41,12 +42,20 @@ const isRequest = (conv) => H.requests.has(conv);
 
 const READ_KEY = 'wf-conv-read';
 function readMarks() { try { return JSON.parse(localStorage.getItem(READ_KEY) || 'null'); } catch { return null; } }
-function markRead(conv) {
+/// Read up to now. Your other devices are told (`elsewhere`: they told us), so a message
+/// read on the phone isn't still new on the PC.
+function markRead(conv, elsewhere) {
   const r = readMarks() || {};
-  r[conv] = Date.now();
+  r[conv] = Math.max(Date.now(), r[conv] || 0);
   try { localStorage.setItem(READ_KEY, JSON.stringify(r)); } catch {}
   H.unread.delete(conv);
   paintMsgsRail();
+  // The host's time of the newest message (the PCs' clocks may not agree with it).
+  const last = H.convs.get(conv)?.last;
+  if (!elsewhere && last && last > (H.readSent.get(conv) || 0) && H.on) {
+    H.readSent.set(conv, last);
+    invoke('home_req', { req: { t: 'read', conv, ts: last } }).catch(() => {});
+  }
 }
 
 // ---------- connection ----------
@@ -181,7 +190,12 @@ function onHome(ev) {
       H.requests = new Set(ev.requests || []);
       let marks = readMarks();
       if (!marks) { marks = {}; for (const c of ev.convs) marks[c.id] = Date.now(); localStorage.setItem(READ_KEY, JSON.stringify(marks)); }
-      for (const c of ev.convs) if (c.last > (marks[c.id] || 0) && !H.unread.has(c.id)) H.unread.set(c.id, 0);
+      // Read on another device counts too (its time is the host's, like c.last).
+      const reads = ev.reads || {};
+      for (const c of ev.convs) {
+        if (reads[c.id] >= c.last) { H.unread.delete(c.id); H.readSent.set(c.id, reads[c.id]); continue; }
+        if (c.last > (marks[c.id] || 0) && !H.unread.has(c.id)) H.unread.set(c.id, 0);
+      }
       // Back after a drop: what's loaded may be stale.
       H.msgs.clear();
       H.more.clear();
@@ -200,6 +214,15 @@ function onHome(ev) {
       }
       if (isNew && ev.conv.group && ev.conv.owner !== S.myId) H.unread.set(ev.conv.id, H.unread.get(ev.conv.id) || 0);
       break;
+    }
+    case 'read': {
+      // Read on another of your devices, up to that message: not new here either.
+      H.readSent.set(ev.conv, Math.max(ev.ts, H.readSent.get(ev.conv) || 0));
+      if (H.unread.has(ev.conv) && ev.ts >= (H.convs.get(ev.conv)?.last || 0)) {
+        markRead(ev.conv, true);
+        renderConvList();
+      }
+      return;
     }
     case 'conv_gone':
       H.convs.delete(ev.id);
@@ -1280,11 +1303,13 @@ function groupPeople(c) {
 function startCall(conv) {
   if (!H.on) return toast('Messages are connecting. Try again in a moment.', true);
   if (S.call && S.call.conv !== conv) return confirmAction('Leave your call?', 'You can only be in one call at a time.', async () => { await hangUp(); homeReq({ t: 'call_start', conv }); });
+  if (H.callConnecting === conv) return;
   homeReq({ t: 'call_start', conv });
 }
 
 async function joinCall(ev) {
-  if (S.call?.conv === ev.conv) return;
+  // Already in it, or getting in (a second "join" would knock the first one out).
+  if (S.call?.conv === ev.conv || H.callConnecting === ev.conv) return;
   hideRing();
   if (S.call) await hangUp();
   stopCallVideo();
@@ -1295,7 +1320,7 @@ async function joinCall(ev) {
   S.view = 'msgs';
   H.open = ev.conv;
   H.spot = null;
-  H.callConnecting = true;
+  H.callConnecting = ev.conv;
   renderAll();
   S.callPre = [];
   try {
@@ -1456,9 +1481,12 @@ function renderCallPanel(c) {
   const call = H.calls.get(c.id);
   panel.innerHTML = '';
   if (!inCall(c.id)) {
-    panel.hidden = !call;
+    const getting = H.callConnecting === c.id;
+    panel.hidden = !call && !getting;
     panel.classList.remove('live');
-    if (call) {
+    if (getting) {
+      panel.append(h('div', { class: 'call-banner' }, h('span', {}, call?.by === S.myId || !call ? `📞 Calling ${convTitle(c)}…` : '📞 Joining the call…')));
+    } else if (call) {
       panel.append(h('div', { class: 'call-banner' }, h('span', {}, '📞 A call is going on'), h('span', { class: 'call-people' }, ...call.people.slice(0, 6).map((id) => personAv(id))), h('span', { class: 'grow' }), h('button', { class: 'primary', onclick: () => startCall(c.id) }, 'Join call')));
     }
     return;
@@ -1531,7 +1559,9 @@ function renderCallPanel(c) {
     btn(VIDOFF.all ? 'off' : '', VIDOFF.all ? "Show everyone's video" : "Turn off everyone's video for you (saves data)", '📺', () => setAllVideoOff(!VIDOFF.all)),
     btn('hang', 'Leave the call', '📞', () => hangUp()),
   );
-  panel.append(grid, ctl);
+  // Your call, nobody else in it yet: say it's ringing.
+  const ringing = S.call.by === S.myId && users.length && users.every((u) => u.session === S.call.session) && h('div', { class: 'call-ringing muted' }, `📞 Calling ${convTitle(c)}…`);
+  panel.append(...(ringing ? [ringing] : []), grid, ctl);
   syncCallVideo();
 }
 
