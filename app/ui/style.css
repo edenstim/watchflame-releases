@@ -1354,4 +1354,10 @@ body.phone #cv-head .call-btn { flex: none; white-space: nowrap; padding: 8px 10
 /* A picture, full screen (pinch, drag, double tap) */
 #image-view.touch { background: rgba(0, 0, 0, calc(.96 * var(--dim, 1))); overflow: hidden; touch-action: none; cursor: default; }
 #image-view.touch img { max-width: 100vw; max-height: 100dvh; min-width: min(100%, 240px); border-radius: 0; box-shadow: none; cursor: default; will-change: transform; user-select: none; -webkit-user-select: none; }
-body.phone #ph-pic-x { position: absolute; top: calc(8px + env(safe-area-inset-top)); right: 8px; width: 44px; height: 44px; border-radius: 50%; background: rgba(0, 0, 0, .55); color: #fff; font-size: 18px; }
+#ph-pic-x { position: absolute; top: calc(8px + env(safe-area-inset-top)); right: 8px; width: 44px; height: 44px; border-radius: 50%; background: rgba(0, 0, 0, .55); color: #fff; font-size: 18px; }
+/* The phone held sideways: a stream beside its chat, not above it */
+@media (min-width: 701px) {
+  body.phone #main.split { display: grid; grid-template-columns: 62fr 38fr; grid-template-rows: auto minmax(0, 1fr); }
+  body.phone #main.split #ph-voice { grid-column: 1 / -1; }
+  body.phone #main.split > .view { grid-row: 2; min-height: 0; }
+}
