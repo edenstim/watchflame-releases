@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.119';
+export const VERSION = '0.1.120';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -462,20 +462,26 @@ function recordStart({ name }) {
   if (!voice) throw 'Join a voice channel to record it.';
   recName = String(name || 'Watchflame recording').replace(/[\\/:*?"<>|]/g, '-');
   voice.recordFlags(recFlags.exclude, recFlags.me);
+  voice.onRecFailed = () => emit('wf-rec-failed', null);
   voice.recordStart();
 }
 async function recordStop() {
   const p = pendingRec || voice?.recordStop() || Promise.resolve(null);
   pendingRec = null;
-  const blob = await p;
-  if (!blob) return null;
+  const r = await p;
+  if (!r) return null;
+  if (!r.blob) { emit('wf-msg', { t: 'notice', text: 'Nothing was recorded: this browser couldn\'t record the sound.' }); return null; }
+  saveBlob(r.blob, `${recName || 'Watchflame recording'}.${/ogg/.test(r.blob.type) ? 'ogg' : 'webm'}`);
+  emit('wf-msg', { t: 'notice', text: r.error ? 'The recording stopped early because of a problem in this browser. What it had so far is in your downloads.' : 'Recording saved to your downloads.' });
+  return null;
+}
+/// Hands a file to the browser's downloads.
+function saveBlob(blob, name) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `${recName || 'Watchflame recording'}.${/ogg/.test(blob.type) ? 'ogg' : 'webm'}`;
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  emit('wf-msg', { t: 'notice', text: 'Recording saved to your downloads.' });
-  return null;
 }
 
 function closeConn() {
@@ -1397,11 +1403,18 @@ const commands = {
   transcribe_ready: () => false,
   wrapped_others: () => [],
   wrapped_save: ({ data }) => { localStorage.setItem('wf-wrapped', data); },
-  save_text: ({ name, text }) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text])); a.download = name; a.click(); return name; },
+  save_text: ({ name, text }) => { saveBlob(new Blob([text]), name); return name; },
+  save_replay: (mp4, { headers }) => { const name = `${headers['x-name']}.mp4`; saveBlob(new Blob([mp4], { type: 'video/mp4' }), name); return name; },
+  // A page can't read other sites, so links show without a preview.
+  link_preview: () => null,
+  steam_open: ({ user }) => {
+    if (!/^\d{17}$/.test(user || '')) throw 'That isn\'t a Steam account.';
+    window.open(`https://steamcommunity.com/profiles/${user}`, '_blank', 'noopener');
+  },
 };
 // Things that only make sense on a PC: quietly nothing.
 const QUIET = ['set_voice_pans', 'set_user_eq', 'set_whisper', 'set_listen_only',
-  'set_titlebar', 'set_autostart', 'my_game', 'overlay_set', 'gpu_boost', 'draw_overlay', 'lan_announce', 'capture_bind', 'steam_open'];
+  'set_titlebar', 'set_autostart', 'my_game', 'overlay_set', 'gpu_boost', 'draw_overlay', 'lan_announce', 'capture_bind'];
 
 async function invoke(cmd, args = {}, opts = {}) {
   if (commands[cmd]) {
