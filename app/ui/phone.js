@@ -180,6 +180,92 @@
   document.addEventListener('contextmenu', (e) => { if (e.isTrusted && on() && (Date.now() < swallow || touch.matches)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
   document.addEventListener('dragstart', (e) => { if (on() && touch.matches) e.preventDefault(); }, true);
 
+  // ---------- pictures ----------
+  // Full screen: pinch to zoom, drag to look around, double tap to zoom in and back,
+  // swipe down or tap beside the picture to close.
+  const viewer = window.viewImage;
+  window.viewImage = (src) => {
+    if (!on() || !touch.matches) return viewer(src);
+    $('#image-view')?.remove();
+    const img = h('img', { src, alt: '', draggable: false });
+    const x = h('button', { class: 'icon-btn', id: 'ph-pic-x', title: 'Close', onclick: () => box.remove() }, '✕');
+    const box = h('div', { id: 'image-view', class: 'touch' }, img, x);
+    const MAX = 8;
+    let k = 1, tx = 0, ty = 0; // the zoom, and how far the picture is moved from the middle
+    let g = null; // the gesture: { n: fingers, x, y, d, k, tx, ty, moved, at }
+    let last = { at: 0, x: 0, y: 0 }; // the last tap
+    // Touch positions measured from the middle of the screen, in the page's own size.
+    const pos = (t) => {
+      const r = box.getBoundingClientRect(), z = r.width / box.offsetWidth || 1;
+      return { x: (t.clientX - r.left - r.width / 2) / z, y: (t.clientY - r.top - r.height / 2) / z };
+    };
+    const show = (smooth) => {
+      // Never past the edges of the picture.
+      const mx = Math.max(0, (img.offsetWidth * k - box.clientWidth) / 2), my = Math.max(0, (img.offsetHeight * k - box.clientHeight) / 2);
+      tx = Math.min(mx, Math.max(-mx, tx));
+      if (k > 1 || !g) ty = Math.min(my, Math.max(-my, ty));
+      img.style.transition = smooth ? 'transform .2s ease' : 'none';
+      img.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + k + ')';
+      box.style.setProperty('--dim', k > 1 ? 1 : Math.max(0.4, 1 - Math.abs(ty) / 500));
+    };
+    // Zooms to `to`, keeping what's under the point `p` where it is.
+    const zoomAt = (to, p, from = { k, tx, ty }, was = p) => {
+      const n = Math.min(MAX, Math.max(1, to)), f = n / from.k;
+      k = n;
+      tx = p.x - (was.x - from.tx) * f;
+      ty = p.y - (was.y - from.ty) * f;
+    };
+    // Fingers changed: the gesture goes on from here.
+    const begin = (e, moved = false) => {
+      const p = [...e.touches].slice(0, 2).map(pos);
+      const two = p.length > 1;
+      g = p.length && { n: p.length, k, tx, ty, moved: moved || two, at: Date.now(),
+        x: two ? (p[0].x + p[1].x) / 2 : p[0].x, y: two ? (p[0].y + p[1].y) / 2 : p[0].y,
+        d: two ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) || 1 : 0 };
+    };
+    box.addEventListener('touchstart', (e) => { e.stopPropagation(); if (e.target !== x) begin(e, g?.moved); });
+    box.addEventListener('touchmove', (e) => {
+      e.stopPropagation();
+      if (!g) return;
+      e.preventDefault();
+      const p = [...e.touches].slice(0, 2).map(pos);
+      if (g.n > 1 && p.length > 1) {
+        const mid = { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 };
+        zoomAt(g.k * Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) / g.d, mid, g, g);
+      } else {
+        const dx = p[0].x - g.x, dy = p[0].y - g.y;
+        if (!g.moved && Math.hypot(dx, dy) < 8) return;
+        g.moved = true;
+        tx = g.tx + dx;
+        ty = g.ty + dy;
+      }
+      show();
+    }, { passive: false });
+    const end = (e) => {
+      e.stopPropagation();
+      if (!g) return;
+      e.preventDefault(); // no click after it
+      const was = g;
+      if (e.touches.length) return begin(e, true);
+      g = null;
+      if (was.moved) {
+        if (k === 1 && was.n === 1 && ty > 90) return box.remove();
+        return show(true);
+      }
+      if (e.type === 'touchcancel' || Date.now() - was.at > 400) return;
+      if (e.target !== img) return box.remove();
+      const p = { x: was.x, y: was.y };
+      if (Date.now() - last.at < 320 && Math.hypot(p.x - last.x, p.y - last.y) < 40) {
+        if (k > 1) { k = 1; tx = ty = 0; } else zoomAt(2.5, p);
+        last.at = 0;
+        show(true);
+      } else last = { at: Date.now(), ...p };
+    };
+    box.addEventListener('touchend', end);
+    box.addEventListener('touchcancel', end);
+    document.body.append(box);
+  };
+
   // ---------- size ----------
   // The keyboard covers part of the page: the app shrinks to what's left, so the message box stays in sight.
   const vv = window.visualViewport;
