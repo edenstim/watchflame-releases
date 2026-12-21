@@ -6,14 +6,14 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.123';
+export const VERSION = '0.1.124';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
 // What this client understands (not: Steam games, priority speakers).
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 524288 | 1048576 | 2097152
   | 4194304 | 8388608 | 16777216 | 33554432 | 67108864 | 134217728 | 268435456 | 536870912 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
-const FEATURES2 = 2 | 4 | 8 | 16 | 64 | 128 | 256 | 2048;
+const FEATURES2 = 2 | 4 | 8 | 16 | 64 | 128 | 256 | 2048 | 4096;
 const NOT_YET = 'That isn\'t in the browser version yet. Use the Watchflame app for it.';
 
 const store = {
@@ -66,6 +66,7 @@ function pipe(id, to) {
       clearTimeout(t);
       let m;
       try { m = JSON.parse(e.data); } catch { return fail('Unexpected answer.'); }
+      if (m.full) return fail(m.error);
       if (m.error) return fail(/timed out|deadline/i.test(m.error) ? 'Timed out reaching the server. Is it online?' : `Could not reach the server: ${m.error}`);
       ws.onmessage = ws.onclose = ws.onerror = null;
       resolve({ ws, device: m.device, server: m.server, streams: !!m.streams });
@@ -951,16 +952,18 @@ function sealHome(conv, body) {
   return wf.sealFor(key, conv, c.members, json);
 }
 
-/// A new account for this browser's key. Returns the recovery code to show.
-async function signup({ host, username, password, name }) {
+/// A new account for this browser's key. Returns the recovery code to show, or, when
+/// Watchflame is full, the place in line ({ ticket, place }): ask again with it as `line`.
+async function signup({ host, username, password, name, line }) {
   const user = wf.normalizeUsername(username);
   const [auth, lock] = wf.passwordKeys(user, password);
   const code = wf.newRecoveryCode();
   const [recAuth, recLock] = wf.recoveryKeys(user, code);
-  await mgr(host, (manager) => ({
-    op: 'signup', username: user, account_id: myId(), sig: wf.signupSig(key, manager, user),
+  const r = await mgr(host, (manager) => ({
+    op: 'signup', line: line || '', username: user, account_id: myId(), sig: wf.signupSig(key, manager, user),
     auth, blob: wf.lockKey(lock, user, key), rec_auth: recAuth, rec_blob: wf.lockKey(recLock, user, key),
   }));
+  if (r.t === 'line') return { ticket: r.ticket, place: r.place };
   settings.account = user;
   const shown = (name || '').trim().slice(0, 32);
   if (shown) settings.display_name = shown;
