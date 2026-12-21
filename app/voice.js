@@ -323,20 +323,27 @@ export class Voice {
     const mr = new MediaRecorder(dest.stream, mime ? { mimeType: mime, audioBitsPerSecond: 96000 } : {});
     const parts = [];
     mr.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
+    // It gave up by itself: keep what there is, and have the page stop and say so.
+    const failed = () => { if (this.recorder?.mr === mr && !this.recorder.error) { this.recorder.error = true; this.onRecFailed?.(); } };
+    mr.onerror = failed;
+    mr.onstop = failed;
     mr.start(1000);
     this.recorder = { mr, parts, dest, mime: mr.mimeType || mime || 'audio/webm' };
   }
-  /// Stops; resolves with the recording (a Blob), or null.
+  /// Stops; resolves with { blob (null: nothing recorded), error (it stopped early) }, or
+  /// null if nothing was being recorded.
   recordStop() {
     const r = this.recorder;
     this.recorder = null;
     if (!r) return Promise.resolve(null);
     return new Promise((resolve) => {
-      r.mr.onstop = () => {
+      const done = () => {
         try { this.play?.disconnect(r.dest); } catch {}
-        resolve(r.parts.length ? new Blob(r.parts, { type: r.mime }) : null);
+        resolve({ blob: r.parts.length ? new Blob(r.parts, { type: r.mime }) : null, error: !!r.error });
       };
-      try { r.mr.stop(); } catch { resolve(null); }
+      if (r.mr.state === 'inactive') return done();
+      r.mr.onstop = done;
+      try { r.mr.stop(); } catch { r.error = true; done(); }
     });
   }
 
