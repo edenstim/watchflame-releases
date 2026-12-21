@@ -87,7 +87,7 @@ function memberNameOr(id) {
 }
 function personAv(id, cls = '') {
   const p = person(id);
-  const pic = id === S.myId ? S.settings?.avatar : p.avatar;
+  const pic = window.safePic(id === S.myId ? S.settings?.avatar : p.avatar);
   if (pic) {
     const el = h('div', { class: `av pic ${cls}` });
     el.style.backgroundImage = `url("${pic}")`;
@@ -135,7 +135,7 @@ function convTitle(c) {
 }
 function convAv(c, cls = '') {
   if (!c.group) return personAv(others(c)[0] || S.myId, cls);
-  if (c.picture) {
+  if (window.safePic(c.picture)) {
     const el = h('div', { class: `av pic ${cls}` });
     el.style.backgroundImage = `url("${c.picture}")`;
     return el;
@@ -865,14 +865,14 @@ function renderConvMsgs(scroll = 'auto') {
       body.append(b);
     }
     if (m.image?.startsWith('data:audio/')) body.append(voiceEl(m.image));
-    else if (m.image) {
+    else if (window.safePic(m.image)) {
       const img = h('img', { class: 'img', src: m.image, alt: '' });
       img.onclick = () => window.viewImage(m.image);
       img.addEventListener('load', () => { if (box.scrollHeight - box.scrollTop - box.clientHeight < 400) box.scrollTop = box.scrollHeight; }, { once: true });
       body.append(img);
     }
     if (m.file) body.append(fileEl({ ...m.file, conv: m.conv }));
-    if (m.text && !m.bad) { const lp = linkPreviewEl(m.text); if (lp) body.append(lp); }
+    if (m.text && !m.bad) { const lp = linkPreviewEl(m.text, mine); if (lp) body.append(lp); }
     if (m.reactions && Object.keys(m.reactions).length) body.append(convReactionsEl(m));
     if (m.reply_to) body.prepend(convReplyRef(m.reply_to, list));
     const row = h('div', { class: `msg${cont ? ' cont' : ''}`, 'data-id': m.id }, h('div', { class: 'cv-av msg-av' }, personAv(m.from), presDot(m.from)), body);
