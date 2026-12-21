@@ -414,6 +414,8 @@ async function compressImage(blob, maxDim = 1920, square = false) {
     URL.revokeObjectURL(url);
   }
 }
+const goneImgs = new Set(); // pictures the server doesn't have any more
+const goneImg = () => h('span', { class: 'muted small' }, 'This picture is no longer on the server.');
 function imageEl(id) {
   // A voice message travels like a picture; it shows as a player.
   if (id.startsWith('data:audio/')) return voiceEl(id);
@@ -421,6 +423,7 @@ function imageEl(id) {
   const img = h('img', { class: 'img', 'data-img': id, alt: '' });
   const data = S.images.get(id);
   if (data?.startsWith('data:audio/')) return voiceEl(data);
+  if (goneImgs.has(id)) return goneImg();
   if (data) img.src = data;
   else {
     img.classList.add('loading');
@@ -2826,6 +2829,7 @@ function onServerMsgInner(m) {
       for (const img of $$(`img[data-img="${m.id}"]`)) {
         if (m.data?.startsWith('data:audio/')) img.replaceWith(voiceEl(m.data));
         else if (m.data) { img.src = m.data; img.classList.remove('loading'); }
+        else { goneImgs.add(m.id); img.replaceWith(goneImg()); }
       }
       break;
     }
@@ -4520,6 +4524,7 @@ function openAdminConsole() {
       const online = ms.filter((x) => x.devices.some((d) => d.online_since));
       const week = ms.filter((x) => x.last_seen && Date.now() - x.last_seen < 7 * 86400000);
       const u = info.storage;
+      const picCap = u.pictures_cap ? ` Pictures and voice messages are kept up to ${fmtSize(u.pictures_cap)} in the same way.` : '';
       const total = u.messages + u.files + u.pictures + u.other;
       tiles.replaceChildren(tile(ms.filter((x) => !x.banned).length, 'members'), tile(online.length, 'online now'), tile(week.length, 'active in 7 days'), tile(fmtSize(total), 'stored'));
       const part = (b, cls, label) => (b ? h('div', { class: `adm-bar-part ${cls}`, style: `flex:${b}`, title: `${label}: ${fmtSize(b)}` }) : null);
@@ -4532,7 +4537,7 @@ function openAdminConsole() {
           h('span', {}, h('i', { class: 'oth' }), `Other ${fmtSize(u.other)}`)),
         h('p', { class: 'muted small' }, u.disk_free != null
           ? `Shared files can fill the disk on the owner's PC (${fmtSize(u.disk_free)} free now); the oldest are removed first when it gets full.`
-          : `Shared files are kept up to ${fmtSize(u.files_cap)}; past that the oldest are removed first.`),
+          : `Shared files are kept up to ${fmtSize(u.files_cap)}; past that the oldest are removed first.`, picCap),
         !u.encrypted ? '' : h('p', { class: 'muted small' }, u.disk_free != null
           ? '🔒 Messages, pictures and files are stored encrypted on this PC, with a key locked to the owner\'s Windows account. Watchflame backups carry the key, so a backup can still be restored on another PC.'
           : '🔒 Messages, pictures and files are stored encrypted on disk with this server\'s own key, kept apart from its data.'));
