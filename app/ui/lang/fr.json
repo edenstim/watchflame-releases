@@ -507,7 +507,6 @@
  "Decline": "Refuser",
  "Dedicated server · always on": "Serveur dédié · toujours allumé",
  "Delete": "Supprimer",
- "Delete (channel owner)": "Supprimer (propriétaire du salon)",
  "Delete (moderator)": "Supprimer (modérateur)",
  "Delete {0} from the VPS?": "Supprimer {0} du VPS ?",
  "Delete {0}?": "Supprimer {0} ?",
@@ -1516,7 +1515,7 @@
  "the anonymous usage count is off": "le comptage d'utilisation anonyme est désactivé",
  "The browser version of Watchflame. It updates itself: reload the page to get the newest. For the full app (screen sharing, files, overlay, keys that work in games),": "La version navigateur de Watchflame. Elle se met à jour toute seule : recharge la page pour avoir la plus récente. Pour l'appli complète (partage d'écran, fichiers, overlay, touches qui marchent en jeu),",
  "The call ended.": "L'appel est terminé.",
- "The channel's owner can delete anyone's messages here, and pin and unpin them. Whoever makes a channel owns it until you pick someone else.": "Le propriétaire du salon peut supprimer, épingler et désépingler les messages de tout le monde ici. La personne qui crée un salon en est propriétaire jusqu'à ce que tu en choisisses une autre.",
+ "The channel's owner can pin and unpin messages here. Deleting other people's messages is for the server's owner, admins and moderators. Whoever makes a channel owns it until you pick someone else.": "Le propriétaire du salon peut épingler et désépingler des messages ici. Supprimer les messages des autres est réservé au propriétaire du serveur, aux admins et aux modérateurs. La personne qui crée un salon en est propriétaire jusqu’à ce que vous choisissiez quelqu’un d’autre.",
  "The conversations server did not answer.": "Le serveur de conversations n'a pas répondu.",
  "The download stalled.": "Le téléchargement est bloqué.",
  "The download was cut short.": "Le téléchargement a été interrompu.",
@@ -1876,6 +1875,5 @@
  "Your year": "Ton année",
  "YouTube couldn't play this video.": "YouTube n'a pas pu lire cette vidéo.",
  "YouTube or Twitch link": "Lien YouTube ou Twitch",
- "YouTube's player couldn't load (no internet?).": "Le lecteur YouTube n'a pas pu se charger (pas d'internet ?).",
- "Last seconds (screen fps / sent fps / skipped by encoder / dropped for connection / Mbps / ms a frame):": "Dernières secondes (fps écran / fps envoyés / sautés par l'encodeur / perdus pour la connexion / Mbps / ms par image) :"
+ "YouTube's player couldn't load (no internet?).": "Le lecteur YouTube n'a pas pu se charger (pas d'internet ?)."
 }
