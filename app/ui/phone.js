@@ -309,6 +309,32 @@
     window.WfNative.postMessage(now);
   }
   setInterval(tellShell, 500);
+  // Notifications while the app is closed: the account server learns this phone's address
+  // (again on every connection, and when notifications are turned off or on).
+  let phone = null;
+  let asked = false;
+  let given = null;
+  window.wfPush = (token, key) => { phone = { token, key }; };
+  window.wfPushAsk = () => { asked = false; };
+  let toOpen = null;
+  window.wfOpenConv = (id) => { toOpen = { id, until: Date.now() + 30_000 }; };
+  if (window.WF_SHELL) {
+    setInterval(() => {
+      if (!H.on || !S.settings?.account) { given = null; return; }
+      if (!asked) { asked = true; window.WfNative.postMessage(JSON.stringify({ t: 'push' })); }
+      if (phone) {
+        const req = { t: 'push', ...phone, quiet: S.settings.notify === false || S.settings.status === 'dnd' };
+        const now = JSON.stringify(req);
+        if (now !== given) { given = now; invoke('home_req', { req }).catch(() => { given = null; }); }
+      }
+      // The chat of a notification that was tapped, once it's here.
+      if (toOpen && (H.convs.has(toOpen.id) || Date.now() > toOpen.until)) {
+        if (H.convs.has(toOpen.id)) { openConv(toOpen.id); setPane('main'); }
+        toOpen = null;
+      }
+    }, 500);
+    window.WfNative.postMessage(JSON.stringify({ t: 'opened' }));
+  }
   // Looking at it again: whatever dropped meanwhile comes back now, not at the next retry.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) return;
