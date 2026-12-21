@@ -6,9 +6,9 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.110';
+export const VERSION = '0.1.111';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
-export const WEB_BUILD = 3;
+export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
 // What this client understands (not: Steam games, priority speakers).
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 524288 | 1048576 | 2097152
@@ -239,10 +239,14 @@ async function voiceStart() {
   try {
     await v.start();
   } catch (e) {
+    const canceled = v.closed; // stopped while starting (left voice, switched servers)
     v.stop();
     if (voice === v) voice = null;
+    if (canceled) return null;
     throw `Could not start voice: ${e?.message || e}`;
   }
+  // Stopped (and maybe replaced) while the microphone prompt was open.
+  if (voice !== v) { v.stop(); return null; }
   v.setState(selfState.muted, selfState.deafened);
   for (const s of sessionIds.keys()) v.setVolume(s, volumeFor(s));
   v.setStreamVolume(streamVolume);
@@ -427,7 +431,10 @@ function closeCall() {
 }
 async function callSend({ msg }) {
   if (!call) throw 'Not in a call';
+  const c = call;
   if (msg?.t === 'join_voice') await voiceStart();
+  // Hung up while the microphone prompt was open: don't join whatever call is current now.
+  if (call !== c) return;
   call.ws.send(JSON.stringify(msg));
 }
 
@@ -501,6 +508,8 @@ async function openServer(inv, password) {
   });
   if (first.t === 'rejected') { ws.close(); throw first.reason; }
   if (first.t !== 'welcome') { ws.close(); throw 'Unexpected reply from server'; }
+  // A server is its key: one claiming another's id (to take over that entry in your list) is refused.
+  if (first.server_id !== server) { ws.close(); throw "That server gave a false identity, so Watchflame didn't connect."; }
   return { ws, server, streams, first };
 }
 
@@ -610,11 +619,19 @@ function passkeyErr(e) {
   return String(e?.message || e);
 }
 
+/// Tells the browser's passkey store a passkey is no use here anymore, so password
+/// managers that listen (Chrome's, Google's, some others) delete it. Safe to call anywhere.
+function forgetPasskey(id) {
+  try { PublicKeyCredential.signalUnknownCredential?.({ rpId: rpId(), credentialId: id })?.catch?.(() => {}); } catch {}
+}
+
 async function passkeyAdd({ host, name }) {
   if (!settings.account || !key) throw 'Sign in to your Watchflame account first.';
   if (!window.PublicKeyCredential) throw "This browser can't use passkeys.";
   const user = settings.account;
   const prf = { prf: { eval: { first: PRF_SALT } } };
+  // Passkeys already on the account: the browser skips a store that has one of them.
+  const have = await passkeyList({ host }).catch(() => []);
   let cred;
   try {
     cred = await navigator.credentials.create({ publicKey: {
@@ -623,29 +640,37 @@ async function passkeyAdd({ host, name }) {
       challenge: crypto.getRandomValues(new Uint8Array(32)),
       pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -8 }, { type: 'public-key', alg: -257 }],
       authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
+      excludeCredentials: have.map((p) => ({ type: 'public-key', id: unb64u(p.id) })),
       extensions: prf,
     } });
   } catch (e) { throw passkeyErr(e); }
-  // Some passkeys (Windows Hello among them) only say whether they have the secret when
-  // used, so a missing "enabled" here is not a no: ask once before giving up.
-  const ext = cred.getClientExtensionResults?.().prf;
-  console.info("passkey add: prf at create", JSON.stringify(ext ?? null));
-  if (ext?.enabled === false && !ext.results) throw NO_PRF;
-  let out = ext?.results?.first;
-  if (!out) {
-    // Most passkeys only give the secret when used: use it once now.
-    try {
-      const a = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: rpId(), allowCredentials: [{ type: 'public-key', id: cred.rawId }], userVerification: 'required', extensions: prf } });
-      out = a.getClientExtensionResults?.().prf?.results?.first;
-    } catch (e) { throw passkeyErr(e); }
-    if (!out) throw NO_PRF;
+  // From here the passkey exists in your store: if adding it fails, ask the store to
+  // delete it again rather than leave a passkey that can never sign in.
+  try {
+    // Some passkeys (Windows Hello among them) only say whether they have the secret when
+    // used, so a missing "enabled" here is not a no: ask once before giving up.
+    const ext = cred.getClientExtensionResults?.().prf;
+    console.info('passkey add: prf at create', JSON.stringify(ext ?? null));
+    if (ext?.enabled === false && !ext.results) throw NO_PRF;
+    let out = ext?.results?.first;
+    if (!out) {
+      // Most passkeys only give the secret when used: use it once now.
+      try {
+        const a = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: rpId(), allowCredentials: [{ type: 'public-key', id: cred.rawId }], userVerification: 'required', extensions: prf } });
+        out = a.getClientExtensionResults?.().prf?.results?.first;
+      } catch (e) { throw passkeyErr(e); }
+      if (!out) throw NO_PRF;
+    }
+    const pk = cred.response.getPublicKey?.();
+    const alg = cred.response.getPublicKeyAlgorithm?.();
+    if (!pk || alg == null) throw 'This browser is too old for passkeys here. Update it and try again.';
+    const blob = wf.lockKey(await prfLock(out), user, key);
+    const r = await mgr(host, { op: 'passkey_add', id: b64u(cred.rawId), name: name || '', public_key: btoa(String.fromCharCode(...new Uint8Array(pk))), alg, blob });
+    return r.list || [];
+  } catch (e) {
+    forgetPasskey(b64u(cred.rawId));
+    throw e;
   }
-  const pk = cred.response.getPublicKey?.();
-  const alg = cred.response.getPublicKeyAlgorithm?.();
-  if (!pk || alg == null) throw 'This browser is too old for passkeys here. Update it and try again.';
-  const blob = wf.lockKey(await prfLock(out), user, key);
-  const r = await mgr(host, { op: 'passkey_add', id: b64u(cred.rawId), name: name || '', public_key: btoa(String.fromCharCode(...new Uint8Array(pk))), alg, blob });
-  return r.list || [];
 }
 
 async function passkeyList({ host }) {
@@ -654,7 +679,10 @@ async function passkeyList({ host }) {
 }
 
 async function passkeyRemove({ host, id }) {
-  return (await mgr(host, { op: 'passkey_remove', id })).list || [];
+  const list = (await mgr(host, { op: 'passkey_remove', id })).list || [];
+  // Removed from the account: the copy in your store can't sign in anymore either.
+  if (!list.some((p) => p.id === id)) forgetPasskey(id);
+  return list;
 }
 
 async function passkeySignin({ host }) {
@@ -669,7 +697,14 @@ async function passkeySignin({ host }) {
   if (!out) throw "That passkey can't unlock your account in this browser. Sign in with your password.";
   if (!a.response.userHandle) throw "That passkey isn't one made for Watchflame.";
   const user = new TextDecoder().decode(a.response.userHandle);
-  const r = await mgr(host, { op: 'passkey_signin', user, id: b64u(a.rawId), client_data: b64u(a.response.clientDataJSON), auth_data: b64u(a.response.authenticatorData), sig: b64u(a.response.signature) });
+  let r;
+  try {
+    r = await mgr(host, { op: 'passkey_signin', user, id: b64u(a.rawId), client_data: b64u(a.response.clientDataJSON), auth_data: b64u(a.response.authenticatorData), sig: b64u(a.response.signature) });
+  } catch (e) {
+    // A passkey the account no longer has: let the store delete it.
+    if (String(e?.message || e).includes("isn't on that account")) forgetPasskey(b64u(a.rawId));
+    throw e;
+  }
   if (!r.blob) throw 'Unexpected answer from the server.';
   let k, name;
   try {
@@ -1232,7 +1267,13 @@ const commands = {
   send: async ({ msg }) => {
     // Start the audio while the click that asked for it still counts (browsers
     // only let a page make sound or open the microphone after one).
-    if (msg.t === 'join_voice') await voiceStart();
+    if (msg.t === 'join_voice') {
+      const c = conn;
+      await voiceStart();
+      // Switched servers while the microphone prompt was open: joining now would put you
+      // in a voice channel on the other server that you never picked.
+      if (conn !== c) return;
+    }
     send(msg);
   },
   set_self_state: ({ muted, deafened }) => {
@@ -1272,7 +1313,15 @@ const commands = {
     const [auth, lock] = wf.passwordKeys(user, password);
     await mgr(host, { op: 'change_password', auth, blob: wf.lockKey(lock, user, key) });
   },
-  account_signout: () => { for (const k of ['wf-key', 'wf-settings', 'wf-servers', 'wf-last-server', 'wf-forgotten', 'wf-thumbs', 'wf-thumb-src']) localStorage.removeItem(k); location.reload(); },
+  account_signout: () => {
+    // Everything this browser kept for you goes, saved messages and private chats included:
+    // the next person at a shared computer must not find any of it. Only how the page
+    // looks stays (language and layout), and the test-lab settings.
+    const keep = new Set(['wf-lang', 'wf-sidebar-order', 'wf-sp-mini', 'wf-sp-corner', 'wf-mem-w', 'wf-gateway', 'wf-lab-host', 'wf-lab-addrs']);
+    for (const k of Object.keys(localStorage)) if (k.startsWith('wf-') && !keep.has(k)) localStorage.removeItem(k);
+    sessionStorage.clear();
+    location.reload();
+  },
   account_sync: accountSync,
   set_server_thumb: ({ id, thumb }) => {
     const t = store.get('wf-thumbs', {});
