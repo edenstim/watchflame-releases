@@ -917,6 +917,7 @@ function paintVoiceBar() {
     $$('.rooms-only', $('#server-menu')).forEach((b) => (b.hidden = !(S.conn.features & FEAT_ROOMS)));
     $$('.roles2-only', $('#server-menu')).forEach((b) => { if (!rolesOn()) b.hidden = true; });
     $$('.retention-only', $('#server-menu')).forEach((b) => { if (!((S.conn.features2 || 0) & FEAT2_RETENTION)) b.hidden = true; });
+    $$('.mydata-only', $('#server-menu')).forEach((b) => { b.hidden = !((S.conn.features2 || 0) & FEAT2_MYDATA); });
     $$('.ai-only', $('#server-menu')).forEach((b) => { if (!((S.conn.features2 || 0) & FEAT2_AI)) b.hidden = true; });
     $$('.bots-only', $('#server-menu')).forEach((b) => { if (!((S.conn.features2 || 0) & FEAT2_BOTS)) b.hidden = true; });
     $$('.console-only', $('#server-menu')).forEach((b) => { if (!((S.conn.features2 || 0) & FEAT2_ADMIN)) b.hidden = true; });
@@ -3580,7 +3581,8 @@ function showToken(it, token, base, serverId) {
     } else if (kind === 'webhook') {
       const url = `${base}/hook/${serverId}/${token}`;
       parts.push(copyRow('Webhook address', url),
-        h('p', { class: 'muted small' }, 'Paste it into the other service as a Discord or Slack webhook, or post JSON yourself:'),
+        h('p', { class: 'muted small' }, 'Paste it into the other service as a Discord or Slack webhook (embeds, blocks and attachments show up as text), or post JSON yourself:'),
+        h('p', { class: 'muted small' }, 'For GitHub: Settings → Webhooks → add this address with /github on the end, content type application/json. Pushes, pull requests, issues, releases and workflow runs show up; the noisy events are skipped.'),
         h('pre', { class: 'integ-code' }, `curl -X POST "${url}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"content": "Build passed ✅", "username": "CI"}'`));
     } else {
       parts.push(copyRow('Bot token', token), copyRow('API address', `${base}/bot/${serverId}`),
@@ -4550,6 +4552,7 @@ const FEAT2_AI = 32;
 const FEAT2_DOCS = 64;
 const FEAT2_BOTS = 128;
 const FEAT2_GUESTS = 4;
+const FEAT2_MYDATA = 512;
 const RETAIN_CHOICES = [0, 7, 30, 90, 180, 365, 730, 2555];
 const fmtRetain = (d) => (!d ? 'Forever' : d % 365 === 0 ? (d === 365 ? '1 year' : `${d / 365} years`) : `${d} days`);
 function openRetention() {
@@ -4951,6 +4954,143 @@ function openServerSettings() {
           close();
         },
       }, 'Save')),
+    );
+  }, true);
+}
+
+// ---------- import from a Discord template (C3) ----------
+/// Discord's permission bits we have a match for.
+const DP = { invite: 1n << 0n, kick: 1n << 1n, ban: 1n << 2n, admin: 1n << 3n, channels: 1n << 4n, guild: 1n << 5n, priority: 1n << 8n, messages: 1n << 13n, everyone: 1n << 17n, timeout: 1n << 40n };
+
+/// A Discord template's server, as the channels and roles to make here.
+function discordPlan(g, have) {
+  const chans = g.channels || [];
+  const cats = new Map(chans.filter((c) => c.type === 4).map((c) => [c.id, c.position ?? 0]));
+  // Discord shows uncategorized channels first, then each category in order.
+  const at = (c) => (c.parent_id == null ? -1 : cats.get(c.parent_id) ?? 0);
+  const kindOf = (t) => (t === 2 || t === 13 ? 'voice' : t === 0 || t === 5 || t === 15 || t === 16 ? 'text' : null);
+  const taken = new Set(have.channels.map((c) => `${c.kind}:${c.name.toLowerCase()}`));
+  const channels = chans
+    .filter((c) => kindOf(c.type))
+    .sort((a, b) => at(a) - at(b) || (a.position ?? 0) - (b.position ?? 0))
+    .map((c) => ({ name: String(c.name || '').slice(0, 48), kind: kindOf(c.type) }))
+    .filter((c) => c.name && !taken.has(`${c.kind}:${c.name.toLowerCase()}`) && taken.add(`${c.kind}:${c.name.toLowerCase()}`));
+  const roleNames = new Set(have.roles.map((r) => r.name.toLowerCase()));
+  const roles = (g.roles || [])
+    .filter((r) => r.name && r.name !== '@everyone' && r.id !== 0 && !r.managed)
+    .sort((a, b) => (b.position ?? 0) - (a.position ?? 0))
+    .map((r) => {
+      let p = 0n;
+      try { p = BigInt(r.permissions || 0); } catch {}
+      const has = (b) => (p & b) !== 0n || (p & DP.admin) !== 0n;
+      // Our bits: 1 moderate, 2 channels, 4 invites, 8 @everyone, 16 priority speaker.
+      const perms = (has(DP.kick) || has(DP.ban) || has(DP.messages) || has(DP.timeout) ? 1 : 0)
+        | (has(DP.channels) ? 2 : 0) | (has(DP.guild) ? 4 : 0) | (has(DP.everyone) ? 8 : 0) | (has(DP.priority) ? 16 : 0);
+      const color = r.color ? `#${Number(r.color).toString(16).padStart(6, '0')}` : null;
+      return { id: 0, name: String(r.name).slice(0, 32), color, perms, hoist: !!r.hoist };
+    })
+    .filter((r) => !roleNames.has(r.name.toLowerCase()) && roleNames.add(r.name.toLowerCase()));
+  return { channels, roles };
+}
+
+function openDiscordImport() {
+  const c = S.conn;
+  if (!c) return;
+  openModal((m, close) => {
+    const link = h('input', { placeholder: 'https://discord.new/AbCdEfGh', spellcheck: 'false' });
+    const out = h('div', { class: 'stack' });
+    const go = h('button', { class: 'primary' }, 'Look it up');
+    let plan = null;
+    const look = async () => {
+      const code = (link.value.trim().match(/([A-Za-z0-9-]{6,})\/?(?:[?#].*)?$/) || [])[1];
+      if (!code) { toast('Paste a Discord template link, like https://discord.new/AbCdEfGh', true); return; }
+      go.disabled = true;
+      try {
+        const r = await fetch(`https://discord.com/api/v10/guilds/templates/${encodeURIComponent(code)}`);
+        if (r.status === 404) throw new Error("Discord doesn't know that template. Check the link.");
+        if (!r.ok) throw new Error(`Discord didn't answer (${r.status}). Try again in a minute.`);
+        const t = await r.json();
+        plan = discordPlan(t.serialized_source_guild || {}, { channels: c.channels || [], roles: rolesOn() ? c.roles || [] : [] });
+        if (!rolesOn()) plan.roles = [];
+        const text = plan.channels.filter((x) => x.kind === 'text'), voice = plan.channels.filter((x) => x.kind === 'voice');
+        const list = (title, items, fmt) => items.length ? h('div', {}, h('h4', {}, title), h('div', { class: 'muted small', 'data-no-tr': '' }, items.map(fmt).join(', '))) : null;
+        out.replaceChildren(
+          h('p', {}, h('b', { 'data-no-tr': '' }, t.name || 'Template'), t.description ? h('span', { class: 'muted', 'data-no-tr': '' }, ` · ${t.description}`) : ''),
+          list('Text channels', text, (x) => `#${x.name}`),
+          list('Voice channels', voice, (x) => x.name),
+          list('Roles', plan.roles, (x) => x.name),
+          !plan.channels.length && !plan.roles.length ? h('p', { class: 'muted' }, 'Everything in it is already here.') : '',
+          h('p', { class: 'muted small' }, "Channels and roles that are already here (same name) are skipped. Discord's categories, topics and per-channel permissions don't carry over."),
+        );
+        go.textContent = 'Import';
+        go.hidden = !plan.channels.length && !plan.roles.length;
+      } catch (e) { toast(errText(e), true); plan = null; }
+      go.disabled = false;
+    };
+    go.onclick = async () => {
+      if (!plan) return look();
+      go.disabled = true;
+      for (const r of plan.roles) send({ t: 'save_role', role: r });
+      for (const x of plan.channels) send({ t: 'create_channel', name: x.name, kind: x.kind });
+      toast(`Imported ${plan.channels.length} channels and ${plan.roles.length} roles.`);
+      close();
+    };
+    link.oninput = () => { plan = null; go.textContent = 'Look it up'; go.hidden = false; };
+    link.onkeydown = (e) => { if (e.key === 'Enter') go.click(); };
+    m.append(
+      h('div', { class: 'modal-head' }, h('h2', {}, 'Import from Discord'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
+      h('p', { class: 'muted' }, "Copy a Discord server's channels and roles here. In Discord: Server Settings → Server Template → copy the link. Or use any template link from the web."),
+      h('label', {}, 'Template link', link), out, h('div', { class: 'row' }, go),
+    );
+    setTimeout(() => link.focus(), 0);
+  });
+}
+
+// ---------- your data on this server (C4) ----------
+function openMyData() {
+  const c = S.conn;
+  if (!c) return;
+  openModal((m, close) => {
+    const day = (d) => d.toISOString().slice(0, 10);
+    const from = h('input', { type: 'date' });
+    const to = h('input', { type: 'date', value: day(new Date()) });
+    const texts = (c.channels || []).filter((x) => x.kind === 'text');
+    const which = h('select', {}, h('option', { value: '' }, 'All text channels'), ...texts.map((x) => h('option', { value: x.id }, `# ${x.name}`)));
+    const range = () => ({
+      after: from.value ? new Date(`${from.value}T00:00`).getTime() : null,
+      before: to.value ? new Date(`${to.value}T00:00`).getTime() + 86400000 : null,
+    });
+    const st = h('p', { class: 'muted small' });
+    const exp = h('button', { onclick: () => {
+      exp.disabled = true; st.textContent = 'Gathering your messages…';
+      send({ t: 'export_mine', ...range() });
+    } }, 'Export my messages…');
+    const del = h('button', { class: 'danger', onclick: () => {
+      const r = range();
+      const where = which.value ? `#${texts.find((x) => String(x.id) === which.value)?.name}` : 'every text channel';
+      const when = from.value ? `from ${from.value} to ${to.value || 'today'}` : to.value ? `up to ${to.value}` : 'from any time';
+      close();
+      confirmAction('Delete your messages?', `Every message you wrote in ${where} ${when}, with its pictures and files, is deleted for everyone. This can't be undone.`, () => {
+        send({ t: 'delete_mine', channels: which.value ? [Number(which.value)] : [], ...r });
+      });
+    } }, 'Delete my messages…');
+    const on = async (ev) => {
+      const r = ev.detail;
+      const safe = (c.serverName || 'server').replace(/[^\w -]/g, '').trim() || 'server';
+      try {
+        const p = await invoke('save_text', { name: `My messages on ${safe} ${day(new Date())}.json`, text: r.data });
+        st.textContent = p ? (r.count === 1 ? `Saved 1 message to ${p}.` : `Saved ${r.count} messages to ${p}.`) + (r.truncated ? ' That was too much for one file, so it stops early: export a shorter time range for the rest.' : '') : '';
+      } catch (e) { st.textContent = errText(e); }
+      exp.disabled = false;
+    };
+    window.addEventListener('wf-export', on);
+    m.onclose = () => window.removeEventListener('wf-export', on);
+    m.append(
+      h('div', { class: 'modal-head' }, h('h2', {}, 'Your data on this server'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
+      h('p', { class: 'muted small' }, 'Download what you wrote here as a JSON file, or delete it. Pick the dates (and a channel) first. Direct messages and group chats are end-to-end encrypted on your account and not part of this.'),
+      h('div', { class: 'ret-export' }, h('label', {}, 'From', from), h('label', {}, 'To', to), h('label', {}, 'Channel (for deleting)', which)),
+      st,
+      h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Close'), del, exp),
     );
   }, true);
 }
@@ -7557,6 +7697,8 @@ function wire() {
     if (act === 'integrations') openIntegrations();
     if (act === 'console') openAdminConsole();
     if (act === 'roles') openRoles();
+    if (act === 'discord-import') openDiscordImport();
+    if (act === 'mydata') openMyData();
     if (act === 'move') {
       const here = localById(S.conn.serverId);
       if (here) moveServer('vps', here);
