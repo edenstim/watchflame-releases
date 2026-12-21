@@ -8,7 +8,7 @@ import { Mux } from './streams.js';
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
 export const VERSION = '0.1.122';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
-export const WEB_BUILD = 0;
+export const WEB_BUILD = 1;
 const PROTOCOL_VERSION = 1;
 // What this client understands (not: Steam games, priority speakers).
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 524288 | 1048576 | 2097152
@@ -786,6 +786,7 @@ async function plusStatus({ host }) {
 
 /// Opens a Stripe page (checkout, your subscription, or a tip) in a new tab.
 async function openStripe(host, req) {
+  if (window.WF_SHELL) throw "Plus can't be bought in this app.";
   if (!settings.account) throw 'Sign in to your Watchflame account first.';
   // Open the tab now, while the click still counts, so the browser doesn't block it.
   const tab = window.open('', '_blank');
