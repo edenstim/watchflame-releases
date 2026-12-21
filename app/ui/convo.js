@@ -86,6 +86,15 @@ function homeRetry() {
   const wait = [3, 5, 10, 20, 30, 60][Math.min(H.retry++, 5)];
   H.retryTimer = setTimeout(homeConnect, wait * 1000);
 }
+/// Tells the account server while someone is looking at this app, so their phone stays quiet.
+let toldLooking = null;
+setInterval(() => {
+  if (!H.on) { toldLooking = null; return; }
+  const on = document.hasFocus() && !S.away;
+  if (on === toldLooking) return;
+  toldLooking = on;
+  invoke('home_req', { req: { t: 'looking', on } }).catch(() => {});
+}, 1000);
 const homeReq = (req) => invoke('home_req', { req }).catch((e) => toast(errText(e), true));
 
 // ---------- names and pictures ----------
@@ -225,14 +234,14 @@ function onHome(ev) {
         if (!looking) {
           H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
           // Message requests come in quietly.
-          if (c && !isRequest(m.conv)) alertUser(c.group ? `${person(m.from).name} in ${convTitle(c)}` : person(m.from).name, m.bad ? 'New message' : m.text || (m.image?.startsWith('data:audio/') ? 'Sent a voice message' : m.image ? 'Sent a picture' : m.file ? `Sent ${m.file.name}` : 'New message'));
+          if (c && !isRequest(m.conv)) alertUser(c.group ? `${person(m.from).name} in ${convTitle(c)}` : person(m.from).name, m.bad ? 'New message' : m.text || (m.image?.startsWith('data:audio/') ? 'Sent a voice message' : m.image ? 'Sent a picture' : m.file ? `Sent ${m.file.name}` : 'New message'), m.conv);
         } else markRead(m.conv);
       } else if (m.from === S.myId) markRead(m.conv);
       // A call you weren't in: a missed call when nobody picked up.
       const call = m.sys?.k === 'call' && m.sys;
       if (call && call.by !== S.myId && !(call.joined || []).includes(S.myId) && !looking && !isRequest(m.conv)) {
         H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
-        if (!(call.joined || []).some((x) => x !== call.by)) alertUser('Missed call', `${person(call.by).name}${c?.group ? ` in ${convTitle(c)}` : ''}`);
+        if (!(call.joined || []).some((x) => x !== call.by)) alertUser('Missed call', `${person(call.by).name}${c?.group ? ` in ${convTitle(c)}` : ''}`, m.conv);
       }
       if (H.open === m.conv && S.view === 'msgs') renderConvMsgs('new');
       renderConvList();
@@ -1397,7 +1406,7 @@ function showRing(ev) {
   ringOnce();
   H.ringTimer = setInterval(ringOnce, 2500);
   H.ringEnd = setTimeout(() => { if (H.ring === ev) hideRing(); }, 45000);
-  if (!document.hasFocus()) invoke('notify', { title: c.group ? convTitle(c) : person(ev.by).name, body: c.group ? `${person(ev.by).name} started a call` : 'Calling you…' }).catch(() => {});
+  if (!document.hasFocus()) invoke('notify', { title: c.group ? convTitle(c) : person(ev.by).name, body: c.group ? `${person(ev.by).name} started a call` : 'Calling you…', tag: ev.conv, call: true }).catch(() => {});
 }
 function answerRing() {
   const ev = H.ring;
