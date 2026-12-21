@@ -1026,6 +1026,7 @@ function paintWhisper() {
   bar.hidden = !bar.childElementCount;
 }
 function whisperItems(target) {
+  if (window.WF_WEB) return []; // the browser version can't: you'd be heard by everyone
   if (!S.conn || !(S.conn.features & FEAT_WHISPER) || me()?.voice == null) return [];
   const on = S.whisper && (target.session != null ? S.whisper.session === target.session : S.whisper.channel === target.channel);
   return [ctxBtn(on ? 'Stop whispering' : target.channel != null ? 'Whisper to this channel' : `Whisper to ${target.name}`, () => setWhisper(on ? null : target))];
@@ -1990,17 +1991,22 @@ function renderAll() { renderRail(); renderSidebar(); renderMe(); renderMain(); 
 // retry with growing waits, and put you back where you were.
 const RECONNECT_WAITS = [1, 2, 4, 8, 15, 30];
 let reconnectTick = null;
+/// A server that takes you back and drops you again right away: the waits keep growing
+/// until a connection has held this long.
+const STEADY_MS = 30_000;
+let lastBack = null; // { serverId, attempt, at }: the last time it got back in
 
 function startReconnect(reason) {
   endScreens();
   const c = S.conn;
+  const again = lastBack && lastBack.serverId === c.serverId && Date.now() - lastBack.at < STEADY_MS;
   S.reconnect = {
     serverId: c.serverId,
     name: c.serverName,
     voice: me()?.voice ?? null,
     text: S.textChannel,
     dm: S.dmWith,
-    attempt: 0,
+    attempt: again ? lastBack.attempt : 0,
     reason,
     timer: null,
   };
@@ -2037,6 +2043,7 @@ async function tryReconnect() {
     // Opening the app: keep showing the saved messages until the fresh ones arrive.
     const cached = r.starting && r.text != null ? S.messages.get(r.text) : null;
     const images = r.starting ? S.images : null;
+    lastBack = { serverId: r.serverId, attempt: r.attempt, at: Date.now() };
     endReconnect();
     onWelcome(w);
     if (images) for (const [k, v] of images) if (v) S.images.set(k, v);
@@ -2528,7 +2535,7 @@ function showRecap(v) {
       post.onclick = async () => { post.disabled = true; post.textContent = 'Posting…'; await postClip(c, Number(pick.value), `🎬 From our session: ${[...v.games][0] || [...v.rooms][0]}`); post.textContent = 'Posted'; };
       return h('div', { class: 'recap-clip' }, h('span', { class: 'recap-clip-ico' }, '🎬'),
         h('div', { class: 'grow' }, h('div', {}, c.name.replace(/\.mp4$/, '')), h('div', { class: 'muted small' }, `${c.secs} seconds`)),
-        h('button', { class: 'small', onclick: () => invoke('show_in_folder', { path: c.path }).catch(() => {}) }, 'Show'),
+        window.WF_WEB ? null : h('button', { class: 'small', onclick: () => invoke('show_in_folder', { path: c.path }).catch(() => {}) }, 'Show'),
         texts.length ? pick : null, texts.length ? post : null);
     });
     const keep = h('input', { type: 'checkbox' });
@@ -3512,13 +3519,24 @@ function toggleRecording() {
 }
 
 function recordingSaved(r) {
+  if (r.error && !r.ms) {
+    return openModal((m) => m.append(
+      h('div', { class: 'modal-head' }, h('h2', {}, 'Nothing was recorded'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
+      h('p', {}, "Watchflame couldn't write the recording. The disk may be full, or another program may be holding the file."),
+      h('p', { class: 'muted small', style: 'word-break:break-all' }, r.path),
+      h('p', { class: 'muted small', style: 'word-break:break-word' }, r.error),
+      h('div', { class: 'modal-actions' }, h('button', { class: 'primary', 'data-close': true }, 'Close')),
+    ));
+  }
   const mins = Math.floor(r.ms / 60000);
   const secs = String(Math.floor((r.ms % 60000) / 1000)).padStart(2, '0');
   openModal((m) => m.append(
-    h('div', { class: 'modal-head' }, h('h2', {}, 'Recording saved'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
-    h('p', {}, `${mins}:${secs} long.`),
+    h('div', { class: 'modal-head' }, h('h2', {}, r.error ? 'Recording stopped early' : 'Recording saved'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
+    r.error ? h('p', {}, `Only the first ${mins}:${secs} was saved: the rest couldn't be written. The disk may be full, or another program may be holding the file.`) : h('p', {}, `${mins}:${secs} long.`),
+    r.error ? h('p', { class: 'muted small', style: 'word-break:break-word' }, r.error) : '',
     h('p', { class: 'muted small', style: 'word-break:break-all' }, r.path),
     r.tracks ? h('p', { class: 'muted small', style: 'word-break:break-all' }, (r.track_count === 1 ? `Also 1 separate track, one per person, all lined up: ${r.tracks}` : `Also ${r.track_count} separate tracks, one per person, all lined up: ${r.tracks}`)) : '',
+    r.tracks_bad ? h('p', {}, r.tracks_bad === 1 ? '1 person\'s track is missing or cut short.' : `${r.tracks_bad} people's tracks are missing or cut short.`) : '',
     notesOffer(r),
     h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Close'),
       r.tracks ? h('button', { onclick: () => invoke('show_in_folder', { path: r.tracks }).catch(() => {}) }, 'Show tracks') : '',
@@ -4044,7 +4062,7 @@ function joinGameItems(u) {
   const items = [ctxBtn(`Join ${u.game} (opens Steam)`, () => {
     invoke('steam_open', { what: 'profile', user: u.steam.user }).then(() => toast(`Opened ${u.name}'s Steam profile. Click Join Game there (you need to be Steam friends, and the game has to allow joining).`, false, 9000)).catch((e) => toast(errText(e), true));
   })];
-  if (u.steam.app) items.push(ctxBtn(`Launch ${u.game}`, () => invoke('steam_open', { what: 'launch', app: u.steam.app }).catch((e) => toast(errText(e), true))));
+  if (u.steam.app && !window.WF_WEB) items.push(ctxBtn(`Launch ${u.game}`, () => invoke('steam_open', { what: 'launch', app: u.steam.app }).catch((e) => toast(errText(e), true))));
   return items;
 }
 function joinGameMenu(e, u) {
@@ -4102,7 +4120,7 @@ function userMenu(e, u) {
     };
     items.push(label, range);
     // Bass and treble for this person (Plus).
-    if (hasPlus()) {
+    if (hasPlus() && !window.WF_WEB) {
       const [b0, t0] = S.settings.user_eq?.[u.id] || [0, 0];
       const eqLabel = (b, t) => `EQ: bass ${b > 0 ? '+' : ''}${b} dB, treble ${t > 0 ? '+' : ''}${t} dB`;
       const el = h('div', { class: 'menu-label' }, eqLabel(b0, t0));
@@ -4117,7 +4135,7 @@ function userMenu(e, u) {
       bass.oninput = go; treb.oninput = go;
       items.push(el, bass, treb);
     }
-    if (u.voice != null && u.voice === me()?.voice) items.push(ctxBtn('🎧 Arrange voices (stereo)…', openSeating));
+    if (u.voice != null && u.voice === me()?.voice && !window.WF_WEB) items.push(ctxBtn('🎧 Arrange voices (stereo)…', openSeating));
   }
   const myRole = S.conn.role;
   const rank = { member: 0, admin: 1, owner: 2 };
@@ -7159,6 +7177,10 @@ function onDraw(m) {
   const name = who?.name || '';
   if (watch && m.video === watch.sharer) drawAdd(`${m.from}:${m.sid}`, m.color, m.pts, name, m.end);
   if (m.video === S.conn?.session && share && !share.replayOnly) {
+    if (window.WF_WEB) { // a page can't draw over your screen
+      if (!share.drawTold) { share.drawTold = true; toast(`${name || 'Someone'} is drawing on your share. People watching see it, but a browser can't show it on your screen.`, false, 6000); }
+      return;
+    }
     // A shared window: its id says which one ("window:<handle>:0"), so the drawing layer can sit on it.
     const hwnd = share.surface === 'window' ? Number(/^window:(\d+):/.exec(share.track?.label || '')?.[1]) || null : null;
     if (share.surface && share.surface !== 'monitor' && !hwnd) {
@@ -7516,13 +7538,15 @@ async function saveReplay() {
     const chName = S.conn?.channels.find((x) => x.id === ch)?.name;
     const text = `🎬 ${me()?.game || 'Clip'} · ${secs} seconds`;
     if (ch != null && clipAuto()) {
-      toastAction(`🎬 Saved the last ${secs} seconds, and posting it to #${chName}.`, 'Show', () => invoke('show_in_folder', { path }).catch(() => {}));
+      const saved = `🎬 Saved the last ${secs} seconds, and posting it to #${chName}.`;
+      if (window.WF_WEB) toast(saved, false, 8000);
+      else toastAction(saved, 'Show', () => invoke('show_in_folder', { path }).catch(() => {}));
       postClip(clip, ch, text);
     } else {
-      toast(`🎬 Saved the last ${secs} seconds to Videos\\Watchflame.`, false, 10000);
+      toast(window.WF_WEB ? `🎬 Saved the last ${secs} seconds to your downloads.` : `🎬 Saved the last ${secs} seconds to Videos\\Watchflame.`, false, 10000);
       const t = $('#toast');
       if (ch != null) t.append(' ', h('button', { class: 'toast-btn', onclick: () => { t.hidden = true; postClip(clip, ch, text); } }, `Post to #${chName}`));
-      t.append(' ', h('button', { class: 'toast-btn', onclick: () => { t.hidden = true; invoke('show_in_folder', { path }).catch(() => {}); } }, 'Show'));
+      if (!window.WF_WEB) t.append(' ', h('button', { class: 'toast-btn', onclick: () => { t.hidden = true; invoke('show_in_folder', { path }).catch(() => {}); } }, 'Show'));
     }
   } catch (e) { toast(errText(e), true); }
 }
@@ -8164,6 +8188,8 @@ async function main() {
     toast(reason, true);
     renderAll();
   });
+  // The recording couldn't go on: take the red sign down, which also closes the file and says what was saved.
+  await listen('wf-rec-failed', () => { if (me()?.recording) send({ t: 'set_recording', on: false }); });
   await listen('wf-audio', (e) => {
     const a = e.payload;
     S.level = a.level_db;
