@@ -381,6 +381,7 @@ button.choice.warn { border-color: color-mix(in srgb, var(--danger) 45%, transpa
 .auth-card label { display: block; margin-top: 12px; }
 .auth-card input { width: 100%; margin-top: 6px; }
 .auth-card .primary.wide { width: 100%; margin-top: 18px; padding: 10px; font-size: 15px; }
+.auth-card .wide:not(.primary) { width: 100%; margin-top: 8px; padding: 9px; }
 .auth-card .switch { text-align: center; margin-top: 14px; font-size: 13px; color: var(--muted); }
 .auth-card .switch button { padding: 0 2px; }
 .auth-card .err { color: #ff9c96; font-size: 13px; margin-top: 10px; min-height: 1em; }
