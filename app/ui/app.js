@@ -2354,8 +2354,18 @@ async function disconnect() {
   renderAll();
 }
 
+// What the app asks for by itself: asked again once connected, so no need to say anything.
+const ASKED_AGAIN = new Set(['history', 'typing', 'get_image', 'get_avatar', 'get_sound', 'pins', 'thread', 'list_members', 'list_invites', 'get_audit', 'get_ai', 'get_admin_info', 'get_integrations', 'file_text', 'join_voice', 'leave_voice']);
+const OFFLINE = "You're not connected to this server right now, so that didn't go through. Try again once you're back.";
+let offlineSaid = 0;
 function send(msg) {
-  if (S.reconnect) return Promise.resolve(); // not connected yet: it's asked again once we are
+  if (S.reconnect) {
+    if (!ASKED_AGAIN.has(msg.t) && Date.now() - offlineSaid > 3000) {
+      offlineSaid = Date.now();
+      toast(OFFLINE, true);
+    }
+    return Promise.resolve();
+  }
   if (msg.t === 'send_text') wrBump('messages');
   return invoke('send', { msg }).catch((e) => toast(errText(e), true));
 }
@@ -7771,6 +7781,8 @@ function wire() {
     const up = S.upload?.channel === S.textChannel && S.dmWith == null ? S.upload : null;
     if (!text && !image && !up) return;
     if (up?.pending) return; // already waiting for the upload
+    // Reconnecting: keep what was typed (and attached) for when the server is back.
+    if (S.dmWith == null && S.reconnect) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
     let waiting = false;
     if (S.dmWith != null) invoke('send_dm', { to: S.dmWith, text, image }).catch((e) => toast(errText(e), true));
     else if (S.textChannel != null) {
@@ -7817,6 +7829,7 @@ function wire() {
     const ta = $('#thread-input');
     const text = ta.value.trim();
     if (!text || !S.thread) return;
+    if (S.reconnect) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
     const msg = { t: 'send_text', channel: S.thread.channel, text, thread: S.thread.id };
     const mentions = findMentions(text);
     if (mentions.length) msg.mentions = mentions;
