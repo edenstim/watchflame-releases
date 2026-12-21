@@ -1956,5 +1956,9 @@
  "Reported by @{0}": "Denunciado por @{0}",
  "{0} is suspended.": "{0} está en suspensión.",
  "{0} can use Watchflame again.": "{0} puede volver a usar Watchflame.",
- "Their chats stop, and they can't sign in, chat or create servers on the VPS until you lift it. Servers other people host can only be moderated by their owners.": "Sus chats se detienen y no podrá iniciar sesión, chatear ni crear servidores en el VPS hasta que levantes la suspensión. Los servidores de otras personas solo los moderan sus dueños."
+ "Their chats stop, and they can't sign in, chat or create servers on the VPS until you lift it. Servers other people host can only be moderated by their owners.": "Sus chats se detienen y no podrá iniciar sesión, chatear ni crear servidores en el VPS hasta que levantes la suspensión. Los servidores de otras personas solo los moderan sus dueños.",
+ "Your Plus works in this app too.": "Tu Plus también funciona en esta app.",
+ "Plus can't be bought in this app.": "Plus no se puede comprar en esta app.",
+ "You don't have Plus.": "No tienes Plus.",
+ "The Watchflame app for Android.": "La app de Watchflame para Android."
 }
