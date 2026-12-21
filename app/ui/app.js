@@ -1173,9 +1173,9 @@ function msgRows(list, box, { dm = false, canEdit = false, chat2 = false, all = 
       const ref = serverMsgRef(m);
       acts.append(h('button', { class: isSaved(ref.key) ? 'on' : '', title: 'Save, remind me, forward…', onclick: (e) => { e.stopPropagation(); msgMoreMenu(e, ref); } }, '⋯'));
     }
-    if (canEdit && m.id && S.editing !== m.id && (mine || (!dm && (isMod() || ownsChannel(m.channel))))) {
+    if (canEdit && m.id && S.editing !== m.id && (mine || (!dm && isMod()))) {
       if (mine && !m.poll) acts.append(h('button', { title: 'Edit', onclick: () => { S.editing = m.id; renderMessages(); } }, '✎'));
-      acts.append(h('button', { class: 'danger', title: mine ? 'Delete' : isMod() ? 'Delete (moderator)' : 'Delete (channel owner)', onclick: () => deleteMessage(m, mine) }, '🗑'));
+      acts.append(h('button', { class: 'danger', title: mine ? 'Delete' : 'Delete (moderator)', onclick: () => deleteMessage(m, mine) }, '🗑'));
     }
     if (acts.childNodes.length) row.append(acts);
     box.append(row);
@@ -1219,7 +1219,7 @@ const CAM_BIT = 0x8000;
 const video2 = () => !!(((S.call ? S.call.features : S.conn?.features) || 0) & FEAT_VIDEO2);
 const chanOf = (id) => S.conn?.channels.find((c) => c.id === id);
 const FEAT2_CHANOWNER = 1024;
-/// A channel's owner can delete and pin anyone's messages in it.
+/// A channel's owner can pin anyone's messages in it (deleting them is for admins and moderators).
 const ownsChannel = (id) => !!S.myId && chanOf(id)?.owner === S.myId;
 function canPin(channel) {
   if (!((S.conn.features2 || 0) & FEAT2_CHANOWNER) || isMod() || ownsChannel(channel)) return true;
@@ -4727,7 +4727,7 @@ function openChannelOwner(c) {
     const save = () => { if ((c.owner || '') !== sel.value) send({ t: 'set_channel_owner', id: c.id, owner: sel.value || null }); close(); };
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, `Channel owner · #${c.name}`), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
-      h('p', { class: 'muted small' }, 'The channel\'s owner can delete anyone\'s messages here, and pin and unpin them. Whoever makes a channel owns it until you pick someone else.'),
+      h('p', { class: 'muted small' }, 'The channel\'s owner can pin and unpin messages here. Deleting other people\'s messages is for the server\'s owner, admins and moderators. Whoever makes a channel owns it until you pick someone else.'),
       h('label', { class: 'field' }, h('span', {}, 'Owner'), sel),
       h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), h('button', { class: 'primary', onclick: save }, 'Save')),
     );
