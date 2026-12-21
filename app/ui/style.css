@@ -1259,7 +1259,7 @@ body.web #local-card { display: none !important; }
 #main > .view { min-width: 0; }
 
 /* ---------- On a phone (ui/phone.js): one screen at a time ---------- */
-body:not(.phone) :is(#ph-back, #ph-shade, #ph-voice, .ph-send) { display: none !important; }
+body:not(.phone) :is(.ph-home, #ph-back, #ph-shade, #ph-voice, .ph-send) { display: none !important; }
 body.phone { touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; overscroll-behavior: none; }
 body.phone #app { position: fixed; inset: 0 0 auto; height: var(--ph-h, 100dvh); display: block; overflow: hidden; overflow: clip; } /* clip: focusing something off screen can't scroll it in */
 body.phone :is(#rail, #sidebar, #main) { position: absolute; top: 0; bottom: 0; transition: transform .2s ease; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
@@ -1275,6 +1275,7 @@ body.phone .chat-header { padding: 0 8px 0 50px; flex: none; min-width: 0; }
 body.phone .chat-header .icon-btn { min-width: 40px; min-height: 40px; }
 body.phone #chat-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body.phone #side-header { height: 56px; }
+body.phone .ph-home { display: block; width: calc(100% - 24px); margin: 0 12px 16px; padding: 12px; font-size: 15px; }
 /* In voice: a strip above the chat */
 body.phone #ph-voice { order: -1; display: flex; align-items: center; gap: 6px; padding: 5px 8px 5px 50px; min-height: 52px; background: var(--bg1); border-bottom: 1px solid var(--bg0); }
 body.phone #ph-voice[hidden] { display: none; }
