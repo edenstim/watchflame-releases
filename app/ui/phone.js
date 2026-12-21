@@ -205,8 +205,11 @@
   }
   // The phone app keeps voice going in the background while it knows you're in it.
   let told = null;
+  let stay = null;
   function tellShell() {
-    if (!window.WF_SHELL) return;
+    if (!window.WF_SHELL || !S.settings) return;
+    const signedIn = !!(S.conn || S.settings?.account); // messages should arrive with the phone locked
+    if (signedIn !== stay) { stay = signedIn; window.WfNative.postMessage(JSON.stringify({ t: 'stay', on: stay })); }
     const v = me()?.voice;
     const label = S.call ? 'Call' : S.conn && v != null ? `${chanOf(v)?.name || ''} · ${S.conn.serverName}` : null;
     const now = JSON.stringify({ t: 'voice', label, muted: !!(S.muted || S.deafened) });
@@ -215,6 +218,12 @@
     window.WfNative.postMessage(now);
   }
   setInterval(tellShell, 500);
+  // Looking at it again: whatever dropped meanwhile comes back now, not at the next retry.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (S.reconnect) tryReconnect();
+    if (!H.on && S.settings?.account) { clearTimeout(H.retryTimer); homeConnect(); }
+  });
   PHONE.addEventListener('change', apply);
   setInterval(paintStrip, 400);
   apply();
