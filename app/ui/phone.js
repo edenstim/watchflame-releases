@@ -65,7 +65,30 @@
       return r;
     };
   }
-  $('#rail-home').addEventListener('click', () => setTimeout(() => { if (on() && !S.conn && S.view !== 'msgs') setPane('main'); }, 0));
+  // Opening a server (from its picture, the Home screen or an invite) lands on its channel
+  // list. A dropped connection coming back leaves you where you were.
+  const welcome = window.onWelcome;
+  window.onWelcome = (w) => {
+    const back = !!lastBack && Date.now() - lastBack.at < 1000; // tryReconnect just set it
+    const was = pane;
+    tapped = null; // the channel it opens by itself wasn't picked
+    welcome(w);
+    if (on()) setPane(back ? was : 'nav');
+  };
+  // The flame: one tap to the Home screen (join, open or create a server), after asking
+  // when that means leaving the server you're on.
+  $('#rail-home').addEventListener('click', (e) => {
+    if (!on()) return;
+    e.stopImmediatePropagation();
+    if (S.view === 'msgs') { S.view = null; renderAll(); }
+    if (S.reconnect) cancelReconnect();
+    if (S.conn) disconnectPrompt(); else setPane('main');
+  }, true);
+  const leave = window.disconnect;
+  window.disconnect = async (...a) => {
+    await leave(...a);
+    if (on() && !S.conn) setPane('main');
+  };
   $('#vb-tg').addEventListener('click', () => setTimeout(() => { if (on() && S.tgOpen) setPane('main'); }, 0));
   // Opening a chat doesn't bring up the keyboard: you're probably reading.
   for (const id of ['#composer-input', '#cv-input']) {
