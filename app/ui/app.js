@@ -2921,6 +2921,7 @@ function onServerMsgInner(m) {
     }
     case 'screen_key':
       if (share) share.wantKey = true;
+      if (share?.native) invoke('native_share_key').catch(() => {});
       break;
     case 'cam_key':
       if (camShare) camShare.wantKey = true;
@@ -6407,8 +6408,9 @@ async function startUpload(file) {
 }
 
 // ---------- screen sharing ----------
-// Captured and encoded here (hardware video encoding where there is one);
-// Rust carries the frames to the server, which passes them to viewers.
+// On Windows, Rust captures and encodes it on the graphics card (capture.rs). Where that
+// doesn't work, and in browsers, it's captured and encoded here (hardware video encoding
+// where there is one). Rust carries the frames to the server, which passes them to viewers.
 const SCREEN_Q = {
   '720p30': { label: '720p · 30 fps', w: 1280, h: 720, fps: 30, kbps: 2200, plus: false },
   '1080p30': { label: '1080p · 30 fps', w: 1920, h: 1080, fps: 30, kbps: 4500, plus: true },
@@ -6422,6 +6424,8 @@ let camShare = null;
 let watch = null;
 const shareLive = (s) => !!s && (s.slot === 'cam' ? camShare : share) === s;
 const KEY_EVERY_US = 4_000_000;
+/// Whether to capture screens in Rust (the share menu can turn it off, should it misbehave).
+const nativeShareOn = () => !window.WF_WEB && localStorage.getItem('wf-native-share') !== '0';
 
 function screenButton(e) {
   e.stopPropagation();
@@ -6454,6 +6458,10 @@ function screenButton(e) {
   items.push(ctxBtn(`${sound ? '☑' : '☐'}  Share my PC's sound`, () => {
     localStorage.setItem('wf-share-sound', sound ? '0' : '1');
     screenButton(e);
+  }));
+  if (!window.WF_WEB) items.push(ctxBtn(`${nativeShareOn() ? '☑' : '☐'}  Fast screen capture`, () => {
+    localStorage.setItem('wf-native-share', nativeShareOn() ? '0' : '1');
+    toast(nativeShareOn() ? 'Your next share is captured on the graphics card: smoother on big and fast screens.' : 'Your next share is captured the older way. Try this if people see a wrong or broken picture.');
   }));
   items.push(h('div', { class: 'menu-sep' }));
   items.push(ctxBtn(`🎬  Replay buffer only (not shared)`, () => startShare('1080p30', { replayOnly: true })));
@@ -6567,11 +6575,13 @@ async function startShare(qk, { camera = false, replayOnly = false, file = null 
   if (!replayOnly && !S.call && (!S.conn || me()?.voice == null)) return toast('Join a voice channel first.', true);
   if (typeof VideoEncoder === 'undefined' || typeof MediaStreamTrackProcessor === 'undefined') return toast(window.WF_WEB ? "This browser can't share video. Use Chrome or Edge, or the Watchflame app." : "This PC's Watchflame can't encode video. Updating Microsoft Edge WebView2 may help.", true);
   const picked = await pickCodec(q);
-  if (!picked) return toast("Couldn't find a video encoder on this PC.", true);
-  const codec = picked.codec;
-  if (picked.smaller) toast(`This PC's graphics card wouldn't encode ${q.label.split(' ')[0]}, so you're sharing at 1080p (smoother than ${q.label.split(' ')[0]} on the processor).`, false, 7000);
-  q = picked.q;
-  const rangeFix = await encoderRange(codec);
+  const native = !camera && !file && nativeShareOn();
+  if (!picked && !native) return toast("Couldn't find a video encoder on this PC.", true);
+  // The quality asked for; the page's own encoder may only do a smaller one.
+  const asked = q;
+  const codec = picked?.codec;
+  if (picked) q = picked.q;
+  const rangeFix = codec ? await encoderRange(codec) : '';
   let stream;
   let fileVid = null;
   if (file) {
@@ -6619,17 +6629,26 @@ async function startShare(qk, { camera = false, replayOnly = false, file = null 
   }
   if (soundErr) toast(soundErr, true, 7000);
   if (slot === 'screen') clearReplay();
-  const s = { fileVid, fileName: file?.name || '', surface: file ? 'file' : tset.displaySurface || '', sw: tset.width || 0, sh: tset.height || 0, slot, replayOnly, q, codec, track, camera, sound: wantSound && !soundErr, preview: track.clone(), watchers: 0, enc: null, w: 0, h: 0, wantKey: true, lastKey: -1e12, lastFrame: -1e12, queue: [], sending: false, dropUntilKey: false, st: newShareStats(), rangeFix, refused: picked.refused };
+  const s = { fileVid, fileName: file?.name || '', surface: file ? 'file' : tset.displaySurface || '', sw: tset.width || 0, sh: tset.height || 0, slot, replayOnly, q, codec, track, camera, sound: wantSound && !soundErr, preview: null, watchers: 0, enc: null, w: 0, h: 0, wantKey: true, lastKey: -1e12, due: -1e12, queue: [], sending: false, dropUntilKey: false, st: newShareStats(), rangeFix, refused: picked?.refused };
   if (slot === 'cam') camShare = s;
   else share = s;
   // A file that ends stays on its last picture (press play to go again); only Stop ends the share.
   if (!fileVid) track.onended = () => { if (shareLive(s)) stopShare(s); };
-  s.reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+  if (native) {
+    await startNative(s, asked, tset);
+    if (!shareLive(s)) return;
+    if (!s.native && !codec) { stopShare(s); return toast("Couldn't find a video encoder on this PC.", true); }
+  }
+  if (!s.native) {
+    s.preview = track.clone();
+    s.reader = new MediaStreamTrackProcessor({ track }).readable.getReader();
+    if (picked.smaller) toast(`This PC's graphics card wouldn't encode ${asked.label.split(' ')[0]}, so you're sharing at 1080p (smoother than ${asked.label.split(' ')[0]} on the processor).`, false, 7000);
+  }
   renderSidebar();
   if (replayOnly) {
     const key = S.settings?.replay_key;
     toast(`🎬 Replay buffer on. ${key ? `Press ${bindLabel(key)}` : 'Use the share button'} to save the last ${replaySecs()} seconds${hasPlus() ? '' : ' (a minute with Watchflame Plus)'}. Nothing is shared.`, false, 7000);
-    pumpShare(s);
+    if (!s.native) pumpShare(s);
     return;
   }
   if (S.call) renderMain();
@@ -6637,8 +6656,98 @@ async function startShare(qk, { camera = false, replayOnly = false, file = null 
   if (slot === 'screen') uiSound('live');
   // Ahead of games on the graphics card while you share (put back when you stop).
   invoke('gpu_boost', { on: true }).then((n) => { s.gpuBoost = n; }).catch(() => {});
-  if (!S.call) toast(camera ? 'Your camera is on. People in your voice channel can click CAM to see you.' : fileVid ? `Streaming ${file.name} (${q.label}${hasPlus() ? '' : '; 1080p with Watchflame Plus'}). People in your voice channel can click LIVE to watch. Pause and skip with the controls on your preview.` : `Sharing your screen (${q.label}). People in your voice channel can click LIVE to watch.`);
-  pumpShare(s);
+  if (!S.call) toast(camera ? 'Your camera is on. People in your voice channel can click CAM to see you.' : fileVid ? `Streaming ${file.name} (${q.label}${hasPlus() ? '' : '; 1080p with Watchflame Plus'}). People in your voice channel can click LIVE to watch. Pause and skip with the controls on your preview.` : `Sharing your screen (${s.q.label}). People in your voice channel can click LIVE to watch.`);
+  if (!s.native) pumpShare(s);
+}
+
+/// What a picture looks like, tiny and gray: tells screens of the same shape apart.
+function grayThumb(pic) {
+  const g = new OffscreenCanvas(32, 18).getContext('2d', { willReadFrequently: true });
+  g.drawImage(pic, 0, 0, 32, 18);
+  const d = g.getImageData(0, 0, 32, 18).data;
+  return Array.from({ length: 576 }, (_, i) => Math.round((d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000));
+}
+/// One picture from a capture, as a grayThumb (null: none came soon).
+async function trackThumb(track) {
+  const t = track.clone();
+  const rd = new MediaStreamTrackProcessor({ track: t }).readable.getReader();
+  try {
+    const r = await Promise.race([rd.read(), new Promise((ok) => setTimeout(ok, 800))]);
+    if (!r?.value) return null;
+    const th = grayThumb(r.value);
+    r.value.close();
+    return th;
+  } catch { return null; } finally { rd.cancel().catch(() => {}); t.stop(); }
+}
+/// Has Rust capture and encode what was picked, on the graphics card (capture.rs): the
+/// browser's capture copies every picture through the processor, too slow for big screens
+/// at 60 fps. Sets s.native when it works; else s.nativeErr says why, and the browser's
+/// capture (s.track, still going) is used.
+async function startNative(s, asked, tset) {
+  const { Channel } = window.__TAURI__.core;
+  const label = s.track.label || '', was = s.codec;
+  const bytes = (b) => (b instanceof ArrayBuffer ? new Uint8Array(b) : ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b));
+  const cv = h('canvas', { width: 480, height: 270 });
+  const g = cv.getContext('2d');
+  const thumb = tset.displaySurface === 'monitor' ? await trackThumb(s.track) : null;
+  const smaller = { ...asked, label: asked.label.replace(/^\d+p/, '1080p'), w: 1920, h: 1080, kbps: Math.min(asked.kbps, 8000) };
+  for (const q of asked.w * asked.h > 1920 * 1088 ? [asked, smaller] : [asked]) {
+    if (!shareLive(s)) return;
+    const frames = new Channel(), preview = new Channel(), info = new Channel();
+    let on = true; // off for a try that failed
+    frames.onmessage = (b) => {
+      if (!on || !shareLive(s) || s.slot !== 'screen') return;
+      const u8 = bytes(b);
+      const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+      const ml = dv.getUint16(9, true);
+      const f = { key: !!(u8[0] & 1), ts: Number(dv.getBigUint64(1, true)), meta: new TextDecoder().decode(u8.subarray(11, 11 + ml)), data: u8.subarray(11 + ml) };
+      if (f.meta) {
+        const [codec, w, hh] = f.meta.split('|');
+        s.codec = { codec, hw: 'prefer-hardware' };
+        // A window that changed size: the replay starts again (one video has one size).
+        if (s.w && (Number(w) !== s.w || Number(hh) !== s.h)) clearReplay();
+        s.w = Number(w); s.h = Number(hh);
+      }
+      if (s.codec) keepReplay(s, f);
+    };
+    preview.onmessage = (b) => {
+      if (!on || !shareLive(s)) return;
+      const u8 = bytes(b);
+      const w = u8[0] | u8[1] << 8, hh = u8[2] | u8[3] << 8;
+      if (cv.width !== w || cv.height !== hh) { cv.width = w; cv.height = hh; }
+      g.putImageData(new ImageData(new Uint8ClampedArray(u8.buffer, u8.byteOffset + 4, w * hh * 4), w, hh), 0, 0);
+    };
+    info.onmessage = (m) => {
+      if (!on || !shareLive(s)) return;
+      if (m.t === 'stats') {
+        s.st.last = m.s;
+        (s.st.hist || (s.st.hist = [])).push(s.st.last);
+        if (s.st.hist.length > 10) s.st.hist.shift();
+      } else if (m.t === 'end') {
+        if (m.error) toast(`Screen sharing stopped: ${m.error}`, true);
+        stopShare(s);
+      }
+    };
+    try {
+      const [id, r] = await invoke('native_share_start', { source: label, thumb, width: q.w, height: q.h, fps: q.fps, kbps: q.kbps, send: !s.replayOnly, frames, preview, info });
+      if (!shareLive(s)) { invoke('native_share_stop', { id }).catch(() => {}); return; }
+      Object.assign(s, { native: { id, ...r }, q, codec: { codec: r.codec, hw: 'prefer-hardware' }, rangeFix: r.range_fix, w: r.w, h: r.h, sw: r.sw, sh: r.sh });
+      s.track.stop(); // the browser's capture has done its part: the picker
+      s.preview = cv.captureStream(15).getVideoTracks()[0];
+      nativePreview(s);
+      return;
+    } catch (e) {
+      on = false;
+      Object.assign(s, { codec: was, w: 0, h: 0, replayCodec: undefined });
+      if (s.slot === 'screen') clearReplay();
+      s.nativeErr = errText(e);
+      console.warn('native share', q.label, e);
+    }
+  }
+}
+/// The small picture is only made while the preview is there to see.
+function nativePreview(s) {
+  if (s?.native) invoke('native_share_preview', { on: !s.replayOnly && !S.call && !$('#share-preview').classList.contains('mini') }).catch(() => {});
 }
 
 // What a share is doing, counted over each second: how many frames came from the
@@ -6705,7 +6814,11 @@ async function sendShareQueue(s) {
 }
 
 async function pumpShare(s) {
-  const minGap = 1e6 / s.q.fps * 0.9;
+  // Frames are taken on a steady beat (q.fps a second), with a little slack for frames
+  // that come early: Windows hands them over unevenly, and a 144 or 165 Hz screen's frames
+  // don't line up with 60. (Requiring a fixed gap since the last frame sent lost 10 to 25%
+  // of them: shares of 44 to 55 fps.)
+  const period = 1e6 / s.q.fps, slack = Math.min(4000, period / 4);
   while (shareLive(s)) {
     let r;
     try { r = await s.reader.read(); } catch { break; }
@@ -6721,10 +6834,11 @@ async function pumpShare(s) {
     // Even sizes, within the chosen quality.
     const w = Math.min(frame.displayWidth, s.q.w) & ~1;
     const hh = Math.min(frame.displayHeight, s.q.h) & ~1;
-    if (frame.timestamp - s.lastFrame < minGap || !w || !hh) { frame.close(); continue; }
+    if (frame.timestamp < s.due - slack || !w || !hh) { frame.close(); continue; }
     if (!s.enc || s.enc.state === 'closed' || w !== s.w || hh !== s.h) makeEncoder(s, w, hh);
     if (s.enc.encodeQueueSize > 2) { s.st.busy++; frame.close(); continue; }
-    s.lastFrame = frame.timestamp;
+    // The next beat; after a pause (nothing changed on screen) it starts again from now.
+    s.due = Math.max(s.due + period, frame.timestamp - period / 2);
     const key = s.wantKey || frame.timestamp - s.lastKey > KEY_EVERY_US;
     if (key) { s.wantKey = false; s.lastKey = frame.timestamp; }
     // Every frame goes through a canvas, scaled to fit (larger than allowed, or an odd
@@ -6740,13 +6854,9 @@ async function pumpShare(s) {
     const f = new VideoFrame(c, { timestamp: frame.timestamp });
     frame.close();
     if (s.surface === 'monitor' && (!s.thumbT || performance.now() - s.thumbT > 3000)) {
-      // What it looks like, tiny and gray: tells the drawing layer which screen this is.
+      // Tells the drawing layer which screen this is.
       s.thumbT = performance.now();
-      const t = s.thumbCv || (s.thumbCv = new OffscreenCanvas(32, 18));
-      const tg = t.getContext('2d', { willReadFrequently: true });
-      tg.drawImage(c, 0, 0, 32, 18);
-      const d = tg.getImageData(0, 0, 32, 18).data;
-      s.thumb = Array.from({ length: 576 }, (_, i) => Math.round((d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000));
+      s.thumb = grayThumb(c);
     }
     s.st.enc++;
     (s.st.pend || (s.st.pend = new Map())).set(f.timestamp, performance.now());
@@ -6768,6 +6878,7 @@ function stopShare(which) {
   if (s.fileVid) { try { s.fileVid.dataset.done = '1'; s.fileVid.pause(); URL.revokeObjectURL(s.fileVid.src); } catch {} }
   try { s.reader?.cancel(); } catch {}
   try { s.enc?.close(); } catch {}
+  if (s.native) invoke('native_share_stop', { id: s.native.id }).catch(() => {});
   if (!s.replayOnly) invoke('screen_stop', { cam: s.slot === 'cam' }).catch(() => {});
   if (s.slot === 'screen') { clearReplay(); if (!s.replayOnly) uiSound('unlive'); }
   if (!share && !camShare) invoke('gpu_boost', { on: false }).catch(() => {});
@@ -7005,9 +7116,11 @@ function onDraw(m) {
       if (!share.drawTold) { share.drawTold = true; toast(`${name || 'Someone'} is drawing on your share. You'll see it on your screen when you share a whole screen or a window.`, false, 6000); }
       return;
     }
+    // The native capture knows which screen it is; the browser's doesn't say, so it goes by looks.
+    const monitor = share.native ? Number(/^screen:(\d+):/.exec(share.track?.label || '')?.[1] ?? NaN) : NaN;
     const go = () => invoke('draw_overlay_send', { payload: { ...m, name } }).catch(() => {});
     if (!share.drawOverlay) {
-      share.drawOverlay = invoke('draw_overlay', { on: true, width: Math.round(share.sw) || 1920, height: Math.round(share.sh) || 1080, hwnd, thumb: hwnd ? null : share.thumb || null })
+      share.drawOverlay = invoke('draw_overlay', { on: true, width: Math.round(share.sw) || 1920, height: Math.round(share.sh) || 1080, hwnd, thumb: hwnd ? null : share.thumb || null, monitor: Number.isNaN(monitor) ? null : monitor })
         .catch((e) => { toast(`Couldn't show drawings on your screen: ${errText(e)}`, true); return false; });
       if (!share.drawTold) { share.drawTold = true; toast(`✏️ ${name || 'Someone'} is drawing on your screen. Their marks fade after a few seconds.`, false, 4000); }
     }
@@ -7417,6 +7530,7 @@ function showSharePreview(s) {
   el.classList.toggle('mini', localStorage.getItem('wf-sp-mini') === '1');
   el.style.left = el.style.top = '';
   el.hidden = false;
+  nativePreview(s);
   paintSharePreview();
 }
 setInterval(() => { if (share && !$('#share-preview').hidden) paintSharePreview(); }, 1000);
@@ -7435,13 +7549,22 @@ async function streamDetails(sharing) {
   if (sharing && share) {
     const s = share, st = s.st;
     lines.push(`Sharing: ${s.q.label}, ${s.surface || '?'} (${s.track?.label || ''}), ${codecName(s.codec.codec)} ${s.codec.codec} ${s.codec.hw}, sending ${s.w}×${s.h}`);
-    lines.push(`Capture settings: ${j(s.track?.getSettings?.())}`);
+    if (s.native) {
+      const n = s.native;
+      lines.push(`Capture: native, ${n.sw}×${n.sh}${n.hdr ? ' HDR' : ''} on ${n.adapter}, encoded by ${n.encoder}`);
+      lines.push(`Encoder colors: ${n.colors}; range check: ${s.rangeFix || 'fine'}`);
+    } else {
+      lines.push(`Capture: browser${s.nativeErr ? ` (native didn't work: ${s.nativeErr})` : nativeShareOn() ? '' : ' (native is turned off)'}`);
+      lines.push(`Capture settings: ${j(s.track?.getSettings?.())}`);
+    }
     if (s.refused?.length) lines.push(`Encoders turned down: ${s.refused.join(', ')}`);
     lines.push(`Graphics card priority raised for ${s.gpuBoost ?? '?'} processes`);
-    lines.push(`Frames in: ${j(st.input)}`);
-    lines.push(`Encoder colors: ${j(st.vui)}; range check: ${s.rangeFix || 'fine'} (${rangeSeen})`);
-    lines.push('Last seconds (screen fps / sent fps / skipped by encoder / dropped for connection / Mbps / ms a frame):');
-    for (const x of st.hist || []) lines.push(`  ${x.cap.toFixed(0)} / ${x.out.toFixed(0)} / ${x.busy} / ${x.behind} / ${(x.kbps / 1000).toFixed(1)} / ${x.ms.toFixed(0)}`);
+    if (!s.native) {
+      lines.push(`Frames in: ${j(st.input)}`);
+      lines.push(`Encoder colors: ${j(st.vui)}; range check: ${s.rangeFix || 'fine'} (${rangeSeen})`);
+    }
+    lines.push(`Last seconds (screen fps / sent fps / skipped by encoder / dropped for connection / Mbps / ms a frame${s.native ? ' / longest gap ms' : ''}):`);
+    for (const x of st.hist || []) lines.push(`  ${x.cap.toFixed(0)} / ${x.out.toFixed(0)} / ${x.busy} / ${x.behind} / ${(x.kbps / 1000).toFixed(1)} / ${x.ms.toFixed(0)}${s.native ? ` / ${x.gap.toFixed(0)}` : ''}`);
   }
   if (!sharing && watch) {
     const w = watch;
@@ -7477,6 +7600,7 @@ function wireSharePreview() {
     const mini = !el.classList.contains('mini');
     el.classList.toggle('mini', mini);
     localStorage.setItem('wf-sp-mini', mini ? '1' : '0');
+    nativePreview(share);
   };
   // Drag anywhere; on release it settles into the nearest corner.
   $('.sp-bar', el).addEventListener('mousedown', (e) => {
