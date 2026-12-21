@@ -8,7 +8,7 @@ import { Mux } from './streams.js';
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
 export const VERSION = '0.1.120';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
-export const WEB_BUILD = 0;
+export const WEB_BUILD = 1;
 const PROTOCOL_VERSION = 1;
 // What this client understands (not: Steam games, priority speakers).
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 524288 | 1048576 | 2097152
@@ -475,8 +475,24 @@ async function recordStop() {
   emit('wf-msg', { t: 'notice', text: r.error ? 'The recording stopped early because of a problem in this browser. What it had so far is in your downloads.' : 'Recording saved to your downloads.' });
   return null;
 }
+// ---------- the phone app (phone/android): this page in its web view ----------
+/// Asks the app for something a page can't do.
+const shell = (m) => window.WfNative?.postMessage(JSON.stringify(m));
+let shellFile = 0;
+/// A file into the phone's Downloads, in pieces (a video wouldn't fit in one message).
+async function shellSave(blob, name) {
+  const id = ++shellFile;
+  shell({ t: 'save_begin', id, name, mime: blob.type || '' });
+  const STEP = 768 * 1024;
+  for (let at = 0; at < blob.size; at += STEP) {
+    const url = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(blob.slice(at, at + STEP)); });
+    shell({ t: 'save_part', id, data: url.slice(url.indexOf(',') + 1) });
+  }
+  shell({ t: 'save_end', id });
+}
 /// Hands a file to the browser's downloads.
 function saveBlob(blob, name) {
+  if (window.WF_SHELL) { shellSave(blob, name); return; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = name;
@@ -1040,11 +1056,7 @@ async function saveTarget(name) {
 }
 async function saveDone(target, name) {
   if (target.w) { await target.w.close(); return; }
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob(target.parts));
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  saveBlob(new Blob(target.parts), name);
 }
 async function saveAbort(target) {
   try { await target?.w?.abort(); } catch {}
@@ -1358,7 +1370,9 @@ const commands = {
   vps_usage: vpsUsage,
   open_link: ({ url }) => { window.open(url, '_blank', 'noopener'); },
   notify: ({ title, body }) => {
-    if (document.hasFocus() || !('Notification' in window)) return;
+    if (document.hasFocus()) return;
+    if (window.WF_SHELL) { shell({ t: 'notify', title, body }); return; }
+    if (!('Notification' in window)) return;
     if (Notification.permission === 'granted') new Notification(title, { body });
     else if (Notification.permission === 'default') Notification.requestPermission();
   },
@@ -1437,6 +1451,11 @@ export async function start() {
   }
   if (!key) { key = wf.newKey(); store.set('wf-key', key); }
   window.WF_WEB = true;
+  if (window.WfNative) {
+    window.WF_SHELL = 'android';
+    window.open = (url) => { if (!url) return null; shell({ t: 'open', url: String(url) }); return {}; }; // the phone's browser
+    shell({ t: 'ready' });
+  }
   if (settings.ui_scale) applyScale(settings.ui_scale);
   window.addEventListener('keydown', onHotkey);
   window.addEventListener('mousedown', onHotkey);
