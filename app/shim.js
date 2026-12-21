@@ -6,14 +6,14 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.120';
+export const VERSION = '0.1.121';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
-export const WEB_BUILD = 6;
+export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
 // What this client understands (not: Steam games, priority speakers).
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 524288 | 1048576 | 2097152
   | 4194304 | 8388608 | 16777216 | 33554432 | 67108864 | 134217728 | 268435456 | 536870912 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
-const FEATURES2 = 2 | 4 | 8 | 16 | 64 | 128 | 256;
+const FEATURES2 = 2 | 4 | 8 | 16 | 64 | 128 | 256 | 2048;
 const NOT_YET = 'That isn\'t in the browser version yet. Use the Watchflame app for it.';
 
 const store = {
@@ -1368,6 +1368,18 @@ const commands = {
   vps_health: vpsHealth,
   vps_restore: ({ host, id, day }) => vpsReq(host, { op: 'restore', id, day }).then(() => null),
   vps_usage: vpsUsage,
+  account_terms: async ({ host, accept }) => (await mgr(host, { op: 'terms', accept: accept ?? null })).accepted || 0,
+  account_delete: async ({ host, password }) => {
+    if (!settings.account) throw 'Sign in first.';
+    let auth = null;
+    if (password != null) {
+      try { [auth] = wf.passwordKeys(settings.account, password); } catch { throw 'Wrong password.'; }
+    }
+    const r = await mgr(host, { op: 'account_delete', auth });
+    return r.t === 'delete_preview' ? { servers: r.servers || [], subscribed: !!r.subscribed } : null;
+  },
+  report_send: ({ host, report }) => mgr(host, { op: 'report', report }).then(() => null),
+  reports: async ({ host, id, suspend }) => (await mgr(host, id ? { op: 'report_done', id, suspend: suspend ?? null } : { op: 'reports' })).list || [],
   open_link: ({ url }) => { window.open(url, '_blank', 'noopener'); },
   notify: ({ title, body }) => {
     if (document.hasFocus()) return;
