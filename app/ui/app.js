@@ -4138,6 +4138,11 @@ function userMenu(e, u) {
     }
     if (u.voice != null && u.voice === me()?.voice && !window.WF_WEB) items.push(ctxBtn('🎧 Arrange voices (stereo)…', openSeating));
   }
+  if (!isMe && u.id) {
+    items.push(h('hr'));
+    if (blockItem(u.id, u.name)) items.push(blockItem(u.id, u.name));
+    items.push(ctxBtn('Report…', () => openReport({ about: u.id, name: u.name, place: S.conn.serverName, server: true }), 'danger'));
+  }
   const myRole = S.conn.role;
   const rank = { member: 0, admin: 1, owner: 2 };
   const roles = (S.conn.features & FEAT_ROLES) !== 0;
@@ -4238,6 +4243,7 @@ function msgMoreMenu(e, ref) {
     h('div', { class: 'menu-sep' }),
     ctxBtn('↪ Forward…', () => openForward(ref)),
     ref.text ? ctxBtn('Copy text', () => copy(ref.text)) : null,
+    ref.author_id && ref.author_id !== S.myId ? ctxBtn('Report…', () => openReport({ about: ref.author_id, name: ref.author, place: ref.place, server: ref.kind === 'server', ref }), 'danger') : null,
   ].filter(Boolean));
 }
 function fmtRemind(t) {
@@ -4616,6 +4622,7 @@ const FEAT2_DOCS = 64;
 const FEAT2_BOTS = 128;
 const FEAT2_GUESTS = 4;
 const FEAT2_MYDATA = 512;
+const FEAT2_REPORT = 2048;
 const RETAIN_CHOICES = [0, 7, 30, 90, 180, 365, 730, 2555];
 const fmtRetain = (d) => (!d ? 'Forever' : d % 365 === 0 ? (d === 365 ? '1 year' : `${d / 365} years`) : `${d} days`);
 function openRetention() {
@@ -5536,6 +5543,8 @@ async function openSettings() {
       );
       pkHost().then((id) => invoke('passkey_list', { host: id })).then(paint).catch(() => paint([]));
     }
+    $('#s-delete-row', m).hidden = !S.settings.account;
+    $('#s-delete', m).onclick = openDeleteAccount;
     $('#s-signout', m).onclick = () => confirmAction('Sign out of this PC?', 'This PC forgets your account and the servers you joined. Servers hosted on this PC stay here. Watchflame restarts.', () => invoke('account_signout').catch((e) => toast(errText(e), true)));
     // Plus
     const colorOn = $('#p-color-on', m);
@@ -5606,6 +5615,8 @@ async function openSettings() {
     // The tip jar is on the Plus tab (Stripe).
     $('#s-support', m).onclick = () => { showTab('plus'); $('#p-tips', m)?.scrollIntoView({ block: 'center', behavior: 'smooth' }); };
     getCloudHost().then((x) => invoke('vps_usage', { host: x.id })).then((u) => renderUsage(m, u)).catch(() => { /* not an admin */ });
+    loadReports(m).catch(() => { /* not an admin */ });
+    $('#s-legal', m).replaceChildren(legalLinks());
     $('#s-check-update', m).onclick = async () => {
       const st = $('#s-update-status', m);
       st.textContent = 'Checking…';
@@ -5936,6 +5947,7 @@ function showAuth(mode) {
         return pk;
       })() : '',
       h('div', { class: 'switch' }, 'New here? ', link('Create an account', () => showAuth('signup')), ' · ', link('Forgot password?', () => showAuth('recover'))),
+      legalLinks(),
     );
     setTimeout(() => user.focus(), 0);
   } else if (mode === 'signup') {
@@ -5944,12 +5956,15 @@ function showAuth(mode) {
     const shown = input({ placeholder: 'e.g. Night Owl', maxlength: 32 });
     const pass = input({ type: 'password', placeholder: 'At least 8 characters' });
     const pass2 = input({ type: 'password', placeholder: 'Type it again' });
+    const agree = h('input', { type: 'checkbox' });
     const btn = h('button', { class: 'primary wide' }, 'Create account');
     const go = () => run(btn, 'Creating…', async () => {
       if (!shown.value.trim()) throw new Error('Choose a display name: it is what everyone sees.');
       if (pass.value !== pass2.value) throw new Error("The passwords don't match.");
+      if (!agree.checked) throw new Error('Please read and agree to the terms first.');
       const code = await invoke('account_signup', { host: await host(), username: user.value, password: pass.value, name: shown.value.trim() });
       if (S.settings) S.settings.display_name = shown.value.trim();
+      agreeTerms(user.value.trim().toLowerCase()).catch(() => { /* asked again next time */ });
       showRecovery(code);
     });
     btn.onclick = go;
@@ -5961,7 +5976,8 @@ function showAuth(mode) {
         : 'Pick a username and password. Sign in with them on any PC.'),
       h('label', {}, 'Username', h('span', { class: 'muted small' }, ' (for signing in)'), user),
       h('label', {}, 'Display name', h('span', { class: 'muted small' }, ' (what everyone sees; change it any time)'), shown),
-      h('label', {}, 'Password', pass), h('label', {}, 'Confirm password', pass2), err, btn,
+      h('label', {}, 'Password', pass), h('label', {}, 'Confirm password', pass2),
+      h('label', { class: 'check' }, agree, h('span', {}, "I'm 13 or older, and I agree to the terms and the privacy policy.")), legalLinks(), err, btn,
       h('div', { class: 'switch' }, 'Already have an account? ', link('Sign in', () => showAuth('signin'))),
     );
     setTimeout(() => user.focus(), 0);
@@ -5985,6 +6001,186 @@ function showAuth(mode) {
     );
     setTimeout(() => user.focus(), 0);
   }
+}
+
+// ---------- terms, reports and deleting the account ----------
+/// The version people agree to now (TERMS_VERSION in cloud.rs). Raise both to ask everyone again.
+const TERMS_VERSION = 1;
+const openUrl = (url) => invoke('open_link', { url }).catch((e) => toast(errText(e), true));
+function legalLinks() {
+  const link = (text, page) => h('button', { class: 'link-btn', type: 'button', onclick: () => openUrl(`https://www.watchflame.net/${page}`) }, text);
+  return h('div', { class: 'legal-links' }, link('Terms of use', 'terms.html'), link('Privacy policy', 'privacy.html'));
+}
+async function agreeTerms(account) {
+  await invoke('account_terms', { host: (await getCloudHost()).id, accept: TERMS_VERSION });
+  localStorage.setItem('wf-terms', `${account}:${TERMS_VERSION}`);
+}
+/// Accounts from before the terms were asked for (or older terms): asks once.
+async function checkTerms() {
+  const account = S.settings?.account;
+  if (!account || localStorage.getItem('wf-terms') === `${account}:${TERMS_VERSION}`) return;
+  let had;
+  try { had = await invoke('account_terms', { host: (await getCloudHost()).id, accept: null }); } catch { return; /* offline: next time */ }
+  if (had >= TERMS_VERSION) { localStorage.setItem('wf-terms', `${account}:${TERMS_VERSION}`); return; }
+  const box = $('#auth');
+  if (!box.hidden) return;
+  const brand = h('div', { class: 'brand' });
+  brand.innerHTML = FLAME;
+  brand.append(h('h1', {}, 'Watchflame'));
+  const err = h('div', { class: 'err' });
+  const btn = h('button', { class: 'primary wide' }, 'I agree');
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try { await agreeTerms(account); box.hidden = true; } catch (e) { err.textContent = errText(e); }
+    btn.disabled = false;
+  };
+  box.replaceChildren(h('div', { class: 'auth-card' }, brand,
+    h('h2', {}, 'Before you go on'),
+    h('p', { class: 'muted small' }, 'Please agree to the terms to keep using Watchflame. In short: be 13 or older, treat people decently, and nothing illegal.'),
+    h('p', { class: 'muted small' }, "By agreeing you confirm that you're 13 or older, and that you agree to the terms and the privacy policy."),
+    legalLinks(), err, btn,
+    h('button', { class: 'wide', onclick: () => confirmAction('Sign out of this PC?', 'This PC forgets your account and the servers you joined. Servers hosted on this PC stay here. Watchflame restarts.', () => invoke('account_signout').catch((e) => toast(errText(e), true))) }, 'Sign out'),
+  ));
+  box.hidden = false;
+}
+
+const REPORT_REASONS = ['Spam or scam', 'Harassment or bullying', 'Threats or violence', 'Hate speech', 'Sexual content', 'Child safety', 'Self-harm', 'Something else illegal', 'Something else'];
+/// Reports a person, or one message (`ref`), to the server's moderators and to Watchflame.
+function openReport({ about, name, place, server = false, ref = null, conv = null }) {
+  const canMods = server && !!S.conn && !!((S.conn.features2 || 0) & FEAT2_REPORT) && (!ref || ref.serverId === S.conn.serverId);
+  const signedIn = !!S.settings.account;
+  const inChat = conv || ref?.conv || null;
+  // What was written around it, for context (the reporter chooses to send it).
+  const all = (inChat ? H.msgs.get(inChat) : ref ? S.messages.get(ref.channel) : null) || [];
+  const line = (m) => ({ name: (inChat ? person(m.from).name : m.author_name) || '', at: m.ts || 0, text: m.text || mediaLabel((inChat ? convMsgRef({ id: inChat, group: true }, m) : serverMsgRef(m))) || '' });
+  const at = ref ? all.findIndex((m) => m.id === ref.id) : all.length;
+  const before = (at < 0 ? [] : all.slice(Math.max(0, at - 10), at)).filter((m) => !m.system && !m.bad).map(line).filter((m) => m.text);
+  openModal((m, close) => {
+    const why = h('select', {}, h('option', { value: '' }, 'Choose one…'), ...REPORT_REASONS.map((r) => h('option', { value: r }, r)));
+    const note = h('textarea', { rows: 3, maxlength: 2000, placeholder: 'Anything that helps to understand it (optional)' });
+    const mods = h('input', { type: 'checkbox', checked: canMods });
+    const us = h('input', { type: 'checkbox', checked: signedIn });
+    const ctx = h('input', { type: 'checkbox' });
+    const canBlock = !!about && H.on && about !== S.myId && !H.blocked.has(about);
+    const block = h('input', { type: 'checkbox' });
+    const err = h('div', { class: 'err' });
+    const btn = h('button', { class: 'danger' }, 'Send report');
+    btn.onclick = async () => {
+      if (!why.value) { err.textContent = "Choose what's wrong first."; return; }
+      if (!(canMods && mods.checked) && !(signedIn && us.checked)) { err.textContent = 'Choose who gets the report.'; return; }
+      btn.disabled = true;
+      try {
+        if (signedIn && us.checked) {
+          const said = ref ? [{ name: ref.author, at: ref.ts || 0, text: ref.text || mediaLabel(ref) }] : [];
+          await invoke('report_send', { host: (await getCloudHost()).id, report: { about: about || '', about_name: name, place, reason: why.value, note: note.value.trim(), messages: [...(ctx.checked ? before : []), ...said] } });
+        }
+        if (canMods && mods.checked) send({ t: 'report', id: about, channel: ref?.channel ?? null, msg: ref?.id ?? null, reason: why.value, note: note.value.trim() });
+        if (canBlock && block.checked) homeReq({ t: 'block', id: about, on: true });
+        close();
+        toast('Report sent. Thank you for speaking up.');
+      } catch (e) { err.textContent = errText(e); btn.disabled = false; }
+    };
+    m.append(
+      h('div', { class: 'modal-head' }, h('h2', {}, `Report ${name}`), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
+      ref ? h('div', { class: 'report-quote', 'data-no-tr': '' }, h('b', {}, ref.author), ' ', ref.text || mediaLabel(ref)) : null,
+      h('label', {}, "What's wrong?", why),
+      h('label', {}, 'Details', note),
+      canMods ? h('label', { class: 'check' }, mods, h('span', {}, "Tell this server's moderators (they see your name)")) : null,
+      signedIn ? h('label', { class: 'check' }, us, h('span', {}, 'Send it to the Watchflame team')) : null,
+      signedIn && before.length ? h('label', { class: 'check' }, ctx, h('span', {}, !ref ? (before.length === 1 ? 'Include the last message in this chat' : `Include the last ${before.length} messages in this chat`) : before.length === 1 ? 'Include the message before it for the Watchflame team' : `Include the ${before.length} messages before it for the Watchflame team`)) : null,
+      canBlock ? h('label', { class: 'check' }, block, h('span', {}, `Block ${name} too`)) : null,
+      inChat ? h('p', { class: 'muted small' }, 'Private chats are encrypted: the Watchflame team sees only what you include here. Pictures and files are not sent.') : null,
+      h('p', { class: 'muted small' }, "They aren't told that you reported them. If someone is in danger, call your local emergency number first."),
+      err,
+      h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), btn),
+    );
+  }, true);
+}
+function blockItem(id, name) {
+  if (!H.on || !id || id === S.myId) return null;
+  if (H.blocked.has(id)) return ctxBtn('Unblock', () => homeReq({ t: 'block', id, on: false }));
+  return ctxBtn('Block…', () => confirmAction(`Block ${name}?`, "They won't be able to message you, call you or add you to group chats. They aren't told.", () => homeReq({ t: 'block', id, on: true })), 'danger');
+}
+
+/// The people who run the host: reports, newest first (Settings > About).
+async function loadReports(m) {
+  const box = $('#s-reports-box', m);
+  if (!box) return;
+  const host = (await getCloudHost()).id;
+  // Kept from here: a confirmation replaces the settings window while an answer is on its way.
+  const list = $('#s-reports', m), count = $('#s-reports-n', m);
+  const paint = (all) => {
+    localStorage.setItem('wf-host-admin', S.settings.account);
+    box.hidden = false;
+    const open = all.filter((r) => !r.done).length;
+    count.textContent = open ? `${open} open` : '';
+    const act = (r, suspend) => async () => {
+      try {
+        paint(await invoke('reports', { host, id: r.id, suspend }));
+        if (suspend != null) toast(suspend ? `${r.about_name} is suspended.` : `${r.about_name} can use Watchflame again.`);
+      } catch (e) { toast(errText(e), true); }
+    };
+    list.replaceChildren(...(all.length ? all.slice(0, 200).map((r) => h('details', { class: `report${r.done ? ' done' : ''}` },
+      h('summary', {}, h('b', { 'data-no-tr': '' }, r.about_username ? `${r.about_name} (@${r.about_username})` : r.about_name), ' · ', h('span', {}, r.reason), h('span', { class: 'muted small' }, ` · ${new Date(r.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}`), r.suspended ? h('span', { class: 'tag' }, 'Suspended') : ''),
+      h('div', { class: 'muted small' }, `Reported by @${r.from_name}`, ' · ', h('span', { 'data-no-tr': '' }, r.place)),
+      r.note ? h('p', { 'data-no-tr': '' }, r.note) : '',
+      ...r.messages.map((x) => h('div', { class: 'report-quote', 'data-no-tr': '' }, h('b', {}, x.name), ' ', h('span', { class: 'muted small' }, x.at ? new Date(x.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : ''), h('div', {}, x.text))),
+      h('div', { class: 'row wrap' },
+        r.done ? '' : h('button', { onclick: act(r, null) }, 'Mark as handled'),
+        r.about_username ? (r.suspended ? h('button', { onclick: act(r, false) }, 'Lift the suspension')
+          : h('button', { class: 'danger', onclick: () => confirmAction(`Suspend ${r.about_name}?`, "Their chats stop, and they can't sign in, chat or create servers on the VPS until you lift it. Servers other people host can only be moderated by their owners.", act(r, true)) }, 'Suspend account…')) : ''),
+    )) : [h('p', { class: 'muted small' }, 'None yet.')]));
+  };
+  paint(await invoke('reports', { host, id: null, suspend: null }));
+}
+/// A nudge for them when there are reports nobody dealt with.
+async function nudgeReports() {
+  if (!S.settings?.account || localStorage.getItem('wf-host-admin') !== S.settings.account) return;
+  try {
+    const all = await invoke('reports', { host: (await getCloudHost()).id, id: null, suspend: null });
+    const open = all.filter((r) => !r.done);
+    const newest = open.reduce((a, r) => Math.max(a, r.at), 0);
+    if (newest <= Number(localStorage.getItem('wf-reports-seen') || 0)) return;
+    localStorage.setItem('wf-reports-seen', String(newest));
+    toast(open.length === 1 ? '1 report is waiting. See About in Settings.' : `${open.length} reports are waiting. See About in Settings.`, false, 12000);
+  } catch { /* offline, or not an admin anymore */ }
+}
+
+/// Settings > You > Delete account.
+async function openDeleteAccount() {
+  let host, info;
+  try { host = (await getCloudHost()).id; info = await invoke('account_delete', { host, password: null }); } catch (e) { return toast(errText(e), true); }
+  openModal((m, close) => {
+    const pass = h('input', { type: 'password', autocomplete: 'off' });
+    const err = h('div', { class: 'err' });
+    const btn = h('button', { class: 'danger' }, 'Delete my account');
+    btn.onclick = async () => {
+      if (!pass.value) { err.textContent = 'Type your password first.'; return; }
+      btn.disabled = true;
+      btn.textContent = 'Deleting…';
+      try {
+        await invoke('account_delete', { host, password: pass.value });
+      } catch (e) { err.textContent = errText(e); btn.disabled = false; btn.textContent = 'Delete my account'; return; }
+      close();
+      toast('Your account is deleted.');
+      setTimeout(() => invoke('account_signout').catch((e) => toast(errText(e), true)), 1500);
+    };
+    pass.addEventListener('keydown', (e) => e.key === 'Enter' && !btn.disabled && btn.onclick());
+    m.append(
+      h('div', { class: 'modal-head' }, h('h2', {}, 'Delete your account?'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
+      h('p', {}, "This can't be undone. It deletes, right away:"),
+      h('ul', { class: 'del-list' },
+        h('li', {}, 'Your account, username, picture and friends, on all your devices'),
+        h('li', {}, 'Your private messages and files, for everyone in those chats'),
+        info?.subscribed ? h('li', {}, "Your Plus subscription. You won't be charged again.") : '',
+        info?.servers?.length ? h('li', {}, 'Your servers on the VPS, with everything in them (they go offline now and are erased after 30 days):', h('b', { 'data-no-tr': '' }, ` ${info.servers.join(', ')}`)) : ''),
+      h('p', { class: 'muted small' }, 'What you wrote in other people\'s servers stays there. To delete it, first open each server\'s menu and choose "Your data on this server".'),
+      window.WF_WEB ? null : h('p', { class: 'muted small' }, 'Servers hosted on this PC stay on this PC.'),
+      h('label', {}, 'Your password', pass), err,
+      h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), btn),
+    );
+    setTimeout(() => pass.focus(), 0);
+  }, true);
 }
 
 function showRecovery(code) {
@@ -6016,6 +6212,7 @@ async function authDone() {
   renderAll();
   syncAccount();
   homeConnect();
+  checkTerms();
 }
 
 // ---------- small icons for the account's server list ----------
@@ -8234,7 +8431,7 @@ async function main() {
 
   renderAll();
   if (!S.settings.account) showAuth((S.servers.length || S.hosts.length) && !window.WF_WEB ? 'signup' : 'signin');
-  else syncAccount(2000);
+  else { syncAccount(2000); setTimeout(checkTerms, 1000); setTimeout(nudgeReports, 8000); setInterval(nudgeReports, 30 * 60000); }
   const orgInvite = S.policy?.default_invite;
   if (orgInvite && localStorage.getItem('wf-org-invite') !== orgInvite && S.settings.account) {
     localStorage.setItem('wf-org-invite', orgInvite);
