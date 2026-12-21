@@ -60,8 +60,12 @@ const S = {
 // ---------- helpers ----------
 const initials = (name) => (name || '?').trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '?';
 const hue = (s) => { let x = 0; for (const c of s || '') x = (x * 31 + c.charCodeAt(0)) >>> 0; return x % 360; };
+/// A picture that carries its own bytes. One that's an address somewhere else is never
+/// shown: loading it would tell that place who's looking (their IP address).
+const safePic = (s) => (typeof s === 'string' && /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(s) && !/["'\\()\s]/.test(s) ? s : null);
+window.safePic = safePic;
 const avatar = (name, id, cls = '') => {
-  const pic = avatarOf(id);
+  const pic = safePic(avatarOf(id));
   if (pic) {
     const el = h('div', { class: `av pic ${cls}` });
     el.style.backgroundImage = `url("${pic}")`;
@@ -413,7 +417,7 @@ async function compressImage(blob, maxDim = 1920, square = false) {
 function imageEl(id) {
   // A voice message travels like a picture; it shows as a player.
   if (id.startsWith('data:audio/')) return voiceEl(id);
-  if (id.startsWith('data:')) { const im = h('img', { class: 'img', src: id, alt: '' }); im.onclick = () => viewImage(id); return im; }
+  if (id.startsWith('data:')) { const im = h('img', { class: 'img', src: safePic(id) || '', alt: '' }); im.onclick = () => viewImage(id); return im; }
   const img = h('img', { class: 'img', 'data-img': id, alt: '' });
   const data = S.images.get(id);
   if (data?.startsWith('data:audio/')) return voiceEl(data);
@@ -580,7 +584,7 @@ function sendServerVoice(data) {
 }
 
 function serverIconEl(name, id, icon) {
-  if (icon) return h('img', { src: icon, alt: '' });
+  if (safePic(icon)) return h('img', { src: icon, alt: '' });
   return document.createTextNode(initials(name));
 }
 
@@ -1149,7 +1153,7 @@ function msgRows(list, box, { dm = false, canEdit = false, chat2 = false, all = 
     }
     if (m.image) body.append(imageEl(m.image));
     if (m.file) body.append(fileEl(m.file));
-    if (m.text && !m.poll && !(dm && !m.e2e)) { const lp = linkPreviewEl(m.text); if (lp) body.append(lp); }
+    if (m.text && !m.poll && !(dm && !m.e2e)) { const lp = linkPreviewEl(m.text, mine); if (lp) body.append(lp); }
     if (chat2 && m.reactions && Object.keys(m.reactions).length) body.append(reactionsEl(m));
     if (threads && !inThread && m.replies) body.append(h('button', { class: 'thread-link', onclick: () => openThread(m) }, `💬 ${m.replies} ${m.replies === 1 ? 'reply' : 'replies'}`, m.last_reply ? h('span', { class: 'muted' }, ` · last ${fmtAgo(m.last_reply)}`) : null));
     if (m.reply_to) body.prepend(replyRefEl(m.reply_to, all));
@@ -1161,14 +1165,14 @@ function msgRows(list, box, { dm = false, canEdit = false, chat2 = false, all = 
       if (!inThread) acts.append(h('button', { title: 'Reply', onclick: () => setReply(m) }, '↩'));
       if (threads && !inThread && !m.thread) acts.append(h('button', { title: m.replies ? 'Open thread' : 'Start a thread', onclick: () => openThread(m) }, '🧵'));
     }
-    if (!dm && m.id && S.conn.features & FEAT_PINS) acts.append(h('button', { class: m.pinned ? 'on' : '', title: m.pinned ? 'Unpin' : 'Pin to this channel', onclick: () => send({ t: 'pin', channel: m.channel, id: m.id, on: !m.pinned }) }, '📌'));
+    if (!dm && m.id && S.conn.features & FEAT_PINS && canPin(m.channel)) acts.append(h('button', { class: m.pinned ? 'on' : '', title: m.pinned ? 'Unpin' : 'Pin to this channel', onclick: () => send({ t: 'pin', channel: m.channel, id: m.id, on: !m.pinned }) }, '📌'));
     if (!dm && m.id) {
       const ref = serverMsgRef(m);
       acts.append(h('button', { class: isSaved(ref.key) ? 'on' : '', title: 'Save, remind me, forward…', onclick: (e) => { e.stopPropagation(); msgMoreMenu(e, ref); } }, '⋯'));
     }
-    if (canEdit && m.id && S.editing !== m.id && (mine || (!dm && isMod()))) {
+    if (canEdit && m.id && S.editing !== m.id && (mine || (!dm && (isMod() || ownsChannel(m.channel))))) {
       if (mine && !m.poll) acts.append(h('button', { title: 'Edit', onclick: () => { S.editing = m.id; renderMessages(); } }, '✎'));
-      acts.append(h('button', { class: 'danger', title: mine ? 'Delete' : 'Delete (moderator)', onclick: () => deleteMessage(m, mine) }, '🗑'));
+      acts.append(h('button', { class: 'danger', title: mine ? 'Delete' : isMod() ? 'Delete (moderator)' : 'Delete (channel owner)', onclick: () => deleteMessage(m, mine) }, '🗑'));
     }
     if (acts.childNodes.length) row.append(acts);
     box.append(row);
@@ -1205,11 +1209,20 @@ const PERMS = [
   [4, 'Invite people', 'Make and revoke invite links.'],
   [8, 'Mention everyone', 'Use @everyone and @here.'],
   [16, 'Priority speaker', 'Everyone else is turned down while they talk.'],
+  [32, 'Pin messages', 'Pin and unpin messages. Moderators and a channel\'s owner can always do this.'],
 ];
 const CAM_BIT = 0x8000;
 /// Whoever has the mic (a call, else the server) can take a camera alongside a screen share.
 const video2 = () => !!(((S.call ? S.call.features : S.conn?.features) || 0) & FEAT_VIDEO2);
 const chanOf = (id) => S.conn?.channels.find((c) => c.id === id);
+const FEAT2_CHANOWNER = 1024;
+/// A channel's owner can delete and pin anyone's messages in it.
+const ownsChannel = (id) => !!S.myId && chanOf(id)?.owner === S.myId;
+function canPin(channel) {
+  if (!((S.conn.features2 || 0) & FEAT2_CHANOWNER) || isMod() || ownsChannel(channel)) return true;
+  const mine = S.roster?.find((x) => x.id === S.myId)?.roles || [];
+  return (S.conn.roles || []).some((r) => mine.includes(r.id) && r.perms & 32);
+}
 /// On a stage only admins, moderators and people invited up are heard.
 const canSpeak = (u) => !chanOf(u?.voice)?.stage || u.role === 'admin' || u.role === 'owner' || u.moderator || u.speaker;
 
@@ -1354,15 +1367,27 @@ function reactionFace(emoji) {
 }
 
 // Link previews (title, text and picture of the first link), fetched once per link.
+// Fetching a page shows its owner your IP address, so only well-known sites and links
+// you posted yourself load on their own; others wait for a click.
 const previews = new Map();
-function linkPreviewEl(text) {
+function linkPreviewEl(text, mine) {
   const url = text.replace(/```[\s\S]*?```/g, '').match(/https?:\/\/[^\s<>"]+[^\s<>".,:;'!?)\]]/)?.[0];
   if (!url) return null;
   const box = h('div', { class: 'link-card', hidden: true });
-  let p = previews.get(url);
-  if (!p) { p = invoke('link_preview', { url }).catch(() => null); previews.set(url, p); }
-  p.then((pv) => {
-    if (!pv) return;
+  const load = (any) => { const p = invoke('link_preview', { url, any }).catch((e) => (errText(e) === 'ask' ? 'ask' : null)); previews.set(url, p); return p; };
+  const show = (pv) => {
+    if (!pv) { box.hidden = true; return; }
+    if (pv === 'ask') {
+      let host = '';
+      try { host = new URL(url).hostname; } catch { return; }
+      const btn = h('button', { class: 'small', title: `Loading it lets ${host} see your IP address, like opening the link would.`, onclick: () => { btn.disabled = true; load(true).then(show); } }, 'Show preview');
+      box.replaceChildren(btn);
+      box.classList.add('ask');
+      box.hidden = false;
+      return;
+    }
+    box.replaceChildren();
+    box.classList.remove('ask');
     const open = (e) => { e.preventDefault(); invoke('open_link', { url }).catch(() => {}); };
     box.append(
       pv.site ? h('div', { class: 'lc-site' }, pv.site) : null,
@@ -1373,7 +1398,8 @@ function linkPreviewEl(text) {
     box.hidden = false;
     const msgs = $('#messages');
     if (msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 400) msgs.scrollTop = msgs.scrollHeight;
-  });
+  };
+  (previews.get(url) || load(!!mine)).then(show);
   return box;
 }
 
@@ -2795,6 +2821,7 @@ function onServerMsgInner(m) {
       window.dispatchEvent(new CustomEvent('wf-roles'));
       break;
     case 'image': {
+      if (!m.data?.startsWith('data:audio/')) m.data = safePic(m.data);
       S.images.set(m.id, m.data || '');
       for (const img of $$(`img[data-img="${m.id}"]`)) {
         if (m.data?.startsWith('data:audio/')) img.replaceWith(voiceEl(m.data));
@@ -4129,6 +4156,7 @@ function channelMenu(e, c) {
     c.kind === 'voice' && (S.conn.features & FEAT_STAGE) ? ctxBtn(c.stage ? 'Turn stage off' : 'Make it a stage', () => send({ t: 'set_stage', id: c.id, on: !c.stage })) : null,
     c.kind === 'voice' && ((S.conn.features2 || 0) & FEAT2_MEETINGS) ? ctxBtn(c.waiting ? 'Turn waiting room off' : 'Add a waiting room', () => send({ t: 'set_waiting_room', id: c.id, on: !c.waiting })) : null,
     c.kind === 'text' && (S.conn.features & FEAT_MODTOOLS) ? ctxBtn(c.slow ? `Slow mode: ${fmtSlow(c.slow)}…` : 'Slow mode…', () => openSlowMode(c)) : null,
+    c.kind === 'text' && ((S.conn.features2 || 0) & FEAT2_CHANOWNER) ? ctxBtn('Channel owner…', () => openChannelOwner(c)) : null,
     S.conn.features & FEAT_ROLES ? ctxBtn(c.private ? 'Who can see it…' : 'Make private…', () => openChannelAccess(c)) : null,
     ctxBtn('Delete channel', () => confirmAction(`Delete ${c.name}?`, 'This cannot be undone.', () => send({ t: 'delete_channel', id: c.id })), 'danger'),
   ].filter(Boolean));
@@ -4685,6 +4713,22 @@ function showRules(force) {
 function strHash(t) { let x = 5381; for (let i = 0; i < t.length; i++) x = ((x << 5) + x + t.charCodeAt(i)) | 0; return x >>> 0; }
 
 // Private channels: only admins and the people ticked here can see it (or anything in it).
+function openChannelOwner(c) {
+  openModal((m, close) => {
+    const people = [...(S.roster || [])].filter((p) => !p.guest_until).sort((a, b) => a.name.localeCompare(b.name));
+    if (c.owner && !people.some((p) => p.id === c.owner)) people.unshift({ id: c.owner, name: 'Someone who left' });
+    const sel = h('select', {}, h('option', { value: '' }, 'Nobody'), ...people.map((p) => h('option', { value: p.id }, p.name)));
+    sel.value = c.owner || '';
+    const save = () => { if ((c.owner || '') !== sel.value) send({ t: 'set_channel_owner', id: c.id, owner: sel.value || null }); close(); };
+    m.append(
+      h('div', { class: 'modal-head' }, h('h2', {}, `Channel owner · #${c.name}`), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
+      h('p', { class: 'muted small' }, 'The channel\'s owner can delete anyone\'s messages here, and pin and unpin them. Whoever makes a channel owns it until you pick someone else.'),
+      h('label', { class: 'field' }, h('span', {}, 'Owner'), sel),
+      h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), h('button', { class: 'primary', onclick: save }, 'Save')),
+    );
+  }, true);
+}
+
 function openChannelAccess(c) {
   openModal((m, close) => {
     const priv = h('input', { type: 'checkbox' });
@@ -4994,9 +5038,9 @@ function discordPlan(g, have) {
       let p = 0n;
       try { p = BigInt(r.permissions || 0); } catch {}
       const has = (b) => (p & b) !== 0n || (p & DP.admin) !== 0n;
-      // Our bits: 1 moderate, 2 channels, 4 invites, 8 @everyone, 16 priority speaker.
+      // Our bits: 1 moderate, 2 channels, 4 invites, 8 @everyone, 16 priority speaker, 32 pin messages.
       const perms = (has(DP.kick) || has(DP.ban) || has(DP.messages) || has(DP.timeout) ? 1 : 0)
-        | (has(DP.channels) ? 2 : 0) | (has(DP.guild) ? 4 : 0) | (has(DP.everyone) ? 8 : 0) | (has(DP.priority) ? 16 : 0);
+        | (has(DP.channels) ? 2 : 0) | (has(DP.guild) ? 4 : 0) | (has(DP.everyone) ? 8 : 0) | (has(DP.priority) ? 16 : 0) | (has(DP.messages) ? 32 : 0);
       const color = r.color ? `#${Number(r.color).toString(16).padStart(6, '0')}` : null;
       return { id: 0, name: String(r.name).slice(0, 32), color, perms, hoist: !!r.hoist };
     })
@@ -7693,9 +7737,9 @@ function openPins() {
       paint: (msgs) => list.replaceChildren(...(msgs.length
         ? msgs.map((x) => msgCard(x, { note: `Pinned by ${x.pinned?.by || '?'}`, actions: [
           h('button', { class: 'small', onclick: () => { close(); jumpTo(channel, x.id); } }, 'Jump'),
-          h('button', { class: 'small', onclick: () => send({ t: 'pin', channel, id: x.id, on: false }) }, 'Unpin'),
-        ] }))
-        : [h('div', { class: 'muted' }, 'Nothing pinned yet. Hover over a message and click 📌 to pin it here for everyone.')])),
+          canPin(channel) ? h('button', { class: 'small', onclick: () => send({ t: 'pin', channel, id: x.id, on: false }) }, 'Unpin') : null,
+        ].filter(Boolean) }))
+        : [h('div', { class: 'muted' }, canPin(channel) ? 'Nothing pinned yet. Hover over a message and click 📌 to pin it here for everyone.' : 'Nothing pinned yet.')])),
     };
     m.onclose = () => { pinsView = null; };
     send({ t: 'pins', channel });
