@@ -2,7 +2,8 @@
 // rail and channel list are one screen, what you opened is the other, with a way back.
 // Loaded by the browser version and the phone app, after app.js (whose names it uses).
 (() => {
-  const PHONE = matchMedia('(max-width: 700px)');
+  // Narrow, or a phone held sideways (wide but not tall).
+  const PHONE = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 500px)');
   const touch = matchMedia('(pointer: coarse)');
   const on = () => document.body.classList.contains('phone');
   let pane = 'nav';
@@ -90,10 +91,11 @@
     if (on() && !S.conn) setPane('main');
   };
   $('#vb-tg').addEventListener('click', () => setTimeout(() => { if (on() && S.tgOpen) setPane('main'); }, 0));
-  // Opening a chat doesn't bring up the keyboard: you're probably reading.
+  // The keyboard comes up when you tap the box, reply or edit; not for opening a chat or
+  // getting reconnected.
   for (const id of ['#composer-input', '#cv-input']) {
     const el = $(id);
-    el.focus = function (o) { if (on() && Date.now() - tappedAt < 1500 && !tapped?.closest('form, .msg, #ctx')) return; HTMLElement.prototype.focus.call(this, o); };
+    el.focus = function (o) { if (on() && touch.matches && !(Date.now() - tappedAt < 1500 && tapped?.closest('form, .msg, #ctx'))) return; HTMLElement.prototype.focus.call(this, o); };
   }
 
   function closeMembers() { if (S.showMembers) { S.showMembers = false; renderMain(); } }
@@ -107,7 +109,7 @@
     if (gone('#friends-pop', (el) => { el.hidden = true; })) return true;
     if (gone('#server-menu', (el) => { el.hidden = true; })) return true;
     if (!$('#auth').hidden) return false;
-    if (pane === 'main') {
+    if (on() && pane === 'main') {
       if (S.conn && S.showMembers && !$('#members').hidden) { closeMembers(); return true; }
       if (!$('#thread').hidden) { closeThread(); return true; }
       setPane('nav');
@@ -116,7 +118,7 @@
     return false;
   }
   /// For the phone app's back button.
-  window.wfBack = () => on() && goBack();
+  window.wfBack = goBack;
   // In a browser: its back button. One spare step in the history is always ours to use up.
   if (!window.WF_SHELL) {
     const spare = () => { if (on() && !history.state?.wf) history.pushState({ wf: 1 }, ''); };
@@ -185,7 +187,7 @@
   // swipe down or tap beside the picture to close.
   const viewer = window.viewImage;
   window.viewImage = (src) => {
-    if (!on() || !touch.matches) return viewer(src);
+    if (!touch.matches) return viewer(src);
     $('#image-view')?.remove();
     const img = h('img', { src, alt: '', draggable: false });
     const x = h('button', { class: 'icon-btn', id: 'ph-pic-x', title: 'Close', onclick: () => box.remove() }, '✕');
@@ -203,7 +205,7 @@
       // Never past the edges of the picture.
       const mx = Math.max(0, (img.offsetWidth * k - box.clientWidth) / 2), my = Math.max(0, (img.offsetHeight * k - box.clientHeight) / 2);
       tx = Math.min(mx, Math.max(-mx, tx));
-      if (k > 1 || !g) ty = Math.min(my, Math.max(-my, ty));
+      if (k > 1 || !g || g.pinch) ty = Math.min(my, Math.max(-my, ty));
       img.style.transition = smooth ? 'transform .2s ease' : 'none';
       img.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + k + ')';
       box.style.setProperty('--dim', k > 1 ? 1 : Math.max(0.4, 1 - Math.abs(ty) / 500));
@@ -216,14 +218,14 @@
       ty = p.y - (was.y - from.ty) * f;
     };
     // Fingers changed: the gesture goes on from here.
-    const begin = (e, moved = false) => {
+    const begin = (e, moved = false, pinch = false) => {
       const p = [...e.touches].slice(0, 2).map(pos);
       const two = p.length > 1;
-      g = p.length && { n: p.length, k, tx, ty, moved: moved || two, at: Date.now(),
+      g = p.length && { n: p.length, k, tx, ty, moved: moved || two, pinch: pinch || two, at: Date.now(),
         x: two ? (p[0].x + p[1].x) / 2 : p[0].x, y: two ? (p[0].y + p[1].y) / 2 : p[0].y,
         d: two ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) || 1 : 0 };
     };
-    box.addEventListener('touchstart', (e) => { e.stopPropagation(); if (e.target !== x) begin(e, g?.moved); });
+    box.addEventListener('touchstart', (e) => { e.stopPropagation(); if (e.target !== x) begin(e, g?.moved, g?.pinch); });
     box.addEventListener('touchmove', (e) => {
       e.stopPropagation();
       if (!g) return;
@@ -246,10 +248,10 @@
       if (!g) return;
       e.preventDefault(); // no click after it
       const was = g;
-      if (e.touches.length) return begin(e, true);
+      if (e.touches.length) return begin(e, true, was.pinch);
       g = null;
       if (was.moved) {
-        if (k === 1 && was.n === 1 && ty > 90) return box.remove();
+        if (k === 1 && !was.pinch && ty > 90) return box.remove();
         return show(true);
       }
       if (e.type === 'touchcancel' || Date.now() - was.at > 400) return;
@@ -263,6 +265,9 @@
     };
     box.addEventListener('touchend', end);
     box.addEventListener('touchcancel', end);
+    // Turned the phone: back inside the new edges.
+    const turned = () => { if (box.isConnected) show(); else removeEventListener('resize', turned); };
+    addEventListener('resize', turned);
     document.body.append(box);
   };
 
