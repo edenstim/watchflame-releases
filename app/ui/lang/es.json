@@ -507,7 +507,6 @@
  "Decline": "Rechazar",
  "Dedicated server · always on": "Servidor dedicado · siempre encendido",
  "Delete": "Eliminar",
- "Delete (channel owner)": "Eliminar (dueño del canal)",
  "Delete (moderator)": "Eliminar (moderador)",
  "Delete {0} from the VPS?": "¿Eliminar {0} del VPS?",
  "Delete {0}?": "¿Eliminar {0}?",
@@ -1516,7 +1515,7 @@
  "the anonymous usage count is off": "el conteo anónimo de uso está desactivado",
  "The browser version of Watchflame. It updates itself: reload the page to get the newest. For the full app (screen sharing, files, overlay, keys that work in games),": "La versión de navegador de Watchflame. Se actualiza sola: recarga la página para tener la más nueva. Para la app completa (compartir pantalla, archivos, overlay, teclas que funcionan en juegos),",
  "The call ended.": "La llamada terminó.",
- "The channel's owner can delete anyone's messages here, and pin and unpin them. Whoever makes a channel owns it until you pick someone else.": "El dueño del canal puede eliminar, fijar y desfijar aquí los mensajes de cualquiera. Quien crea un canal es su dueño hasta que elijas a otra persona.",
+ "The channel's owner can pin and unpin messages here. Deleting other people's messages is for the server's owner, admins and moderators. Whoever makes a channel owns it until you pick someone else.": "El dueño del canal puede fijar y desfijar mensajes aquí. Eliminar mensajes de otras personas corresponde al dueño del servidor, los administradores y los moderadores. Quien crea un canal es su dueño hasta que elijas a otra persona.",
  "The conversations server did not answer.": "El servidor de conversaciones no respondió.",
  "The download stalled.": "La descarga se atascó.",
  "The download was cut short.": "La descarga se interrumpió.",
@@ -1876,6 +1875,5 @@
  "Your year": "Tu año",
  "YouTube couldn't play this video.": "YouTube no pudo reproducir este video.",
  "YouTube or Twitch link": "Enlace de YouTube o Twitch",
- "YouTube's player couldn't load (no internet?).": "El reproductor de YouTube no pudo cargar (¿sin internet?).",
- "Last seconds (screen fps / sent fps / skipped by encoder / dropped for connection / Mbps / ms a frame):": "Últimos segundos (fps de pantalla / fps enviados / omitidos por el codificador / perdidos por la conexión / Mbps / ms por fotograma):"
+ "YouTube's player couldn't load (no internet?).": "El reproductor de YouTube no pudo cargar (¿sin internet?)."
 }
