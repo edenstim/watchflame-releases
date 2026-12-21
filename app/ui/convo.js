@@ -1038,7 +1038,7 @@ function paintConvFile(pct = null) {
   box.append(h('div', { class: 'cv-file' },
     h('span', { class: 'file-ico' }, fileIcon(f.name)),
     h('div', { class: 'grow' }, h('div', { class: 'fc-name', title: f.name }, f.name),
-      h('div', { class: 'muted small' }, pct == null ? `${fmtSize(f.size)} · press Enter to send` : `Sending… ${fmtSize(f.size)}`),
+      h('div', { class: 'muted small' }, pct == null ? document.body.classList.contains('phone') ? fmtSize(f.size) : `${fmtSize(f.size)} · press Enter to send` : `Sending… ${fmtSize(f.size)}`),
       h('div', { class: 'xbar', hidden: pct == null }, h('i', { style: `width:${pct || 0}%` }))),
     h('button', { class: 'icon-btn', title: pct == null ? 'Remove' : 'Cancel', onclick: cancelConvFile }, '✕')));
   box.hidden = false;
