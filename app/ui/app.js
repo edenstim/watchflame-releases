@@ -2987,6 +2987,9 @@ function onServerMsgInner(m) {
       renderMain();
       break;
     }
+    case 'share_cap':
+      capShare(m.cam ? camShare : share, m.percent);
+      break;
     case 'cam_watchers':
       if (camShare) camShare.watchers = m.count;
       break;
@@ -5905,6 +5908,35 @@ function openAddVps() {
 // ---------- accounts ----------
 const FLAME = '<svg viewBox="0 0 24 24"><path d="M12 2c1.4 3.6 5.5 5.8 5.5 11a5.5 5.5 0 0 1-11 0c0-2.7 1.3-4.4 2.7-5.8.2 2 1.1 3.2 2.3 3.7-.7-3.2.3-6.5.5-8.9z"/></svg>';
 
+/// Creates an account. While Watchflame is full it waits here in line, asking again every
+/// minute; the place is kept if they close it and come back.
+async function signUpInLine(args, btn, note) {
+  let failed = 0;
+  for (;;) {
+    let r;
+    try {
+      r = await invoke('account_signup', { ...args, line: localStorage.getItem('wf-line') || '' });
+      failed = 0;
+    } catch (e) {
+      // Already waiting: one bad connection doesn't lose the wait.
+      const net = /reach|timed out|answer|connection/i.test(errText(e));
+      if (!note.classList.contains('waiting') || !net || ++failed > 5) { note.classList.remove('waiting'); throw e; }
+    }
+    if (typeof r === 'string') { localStorage.removeItem('wf-line'); note.classList.remove('waiting'); return r; }
+    if (r) {
+      localStorage.setItem('wf-line', r.ticket);
+      note.classList.add('waiting');
+      note.textContent = '';
+      note.append(
+        h('b', {}, `Watchflame is full right now. You're number ${r.place} in line.`),
+        h('div', {}, "We let people in as room opens up, so it stays fast for everyone. Keep this open and your account is made as soon as it's your turn. You can also close it and come back later: your place is kept."));
+      btn.textContent = 'Waiting in line…';
+    }
+    await new Promise((ok) => setTimeout(ok, 60000));
+    if (!btn.isConnected) return null;
+  }
+}
+
 /// Full-screen sign in / create account / recover. mode: signin | signup | recover
 function showAuth(mode) {
   const box = $('#auth');
@@ -5969,7 +6001,8 @@ function showAuth(mode) {
       if (!shown.value.trim()) throw new Error('Choose a display name: it is what everyone sees.');
       if (pass.value !== pass2.value) throw new Error("The passwords don't match.");
       if (!agree.checked) throw new Error('Please read and agree to the terms first.');
-      const code = await invoke('account_signup', { host: await host(), username: user.value, password: pass.value, name: shown.value.trim() });
+      const code = await signUpInLine({ host: await host(), username: user.value, password: pass.value, name: shown.value.trim() }, btn, err);
+      if (!code) return; // they left the page
       if (S.settings) S.settings.display_name = shown.value.trim();
       agreeTerms(user.value.trim().toLowerCase()).catch(() => { /* asked again next time */ });
       showRecovery(code);
@@ -7068,8 +7101,24 @@ function makeEncoder(s, w, h) {
     },
     error: (e) => { if (shareLive(s)) { toast(`${s.slot === 'cam' ? 'Your camera' : 'Screen sharing'} stopped: ${e.message}`, true); stopShare(s); } },
   });
-  s.enc.configure({ codec: s.codec.codec, ...(s.codec.avc ? { avc: s.codec.avc } : {}), width: w, height: h, bitrate: s.q.kbps * 1000, framerate: s.q.fps, latencyMode: 'realtime', hardwareAcceleration: s.codec.hw });
+  s.enc.configure(encoderSetup(s));
   s.wantKey = true;
+}
+
+/// The server is busy (or no longer): send this share at `percent` of its usual data
+/// rate, so everyone's voice stays clear.
+function capShare(s, percent) {
+  if (!s || (s.percent || 100) === percent) return;
+  const less = percent < (s.percent || 100);
+  s.percent = percent;
+  if (s.native) invoke('native_share_percent', { percent }).catch(() => {});
+  else if (s.enc && s.enc.state === 'configured') { s.enc.configure(encoderSetup(s)); s.wantKey = true; }
+  if (less) toast(s.slot === 'cam' ? 'Watchflame is busy right now, so your camera is at lower quality for a few minutes. Voice stays clear.' : 'Watchflame is busy right now, so your screen share is at lower quality for a few minutes. Voice stays clear.');
+}
+// Far less data: fewer pictures too, so each stays clear.
+const shareFps = (s) => ((s.percent || 100) < 50 ? Math.min(15, s.q.fps) : s.q.fps);
+function encoderSetup(s) {
+  return { codec: s.codec.codec, ...(s.codec.avc ? { avc: s.codec.avc } : {}), width: s.w, height: s.h, bitrate: s.q.kbps * 10 * (s.percent || 100), framerate: shareFps(s), latencyMode: 'realtime', hardwareAcceleration: s.codec.hw };
 }
 
 // One frame at a time, so they reach the server in order.
@@ -7095,8 +7144,8 @@ async function pumpShare(s) {
   // that come early: Windows hands them over unevenly, and a 144 or 165 Hz screen's frames
   // don't line up with 60. (Requiring a fixed gap since the last frame sent lost 10 to 25%
   // of them: shares of 44 to 55 fps.)
-  const period = 1e6 / s.q.fps, slack = Math.min(4000, period / 4);
   while (shareLive(s)) {
+    const period = 1e6 / shareFps(s), slack = Math.min(4000, period / 4);
     let r;
     try { r = await s.reader.read(); } catch { break; }
     if (r.done) break;
