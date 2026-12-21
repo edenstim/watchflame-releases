@@ -72,7 +72,9 @@ async function homeConnect() {
     const host = await getCloudHost();
     await invoke('home_connect', { host: host.id });
     H.upAt = Date.now();
-  } catch {
+  } catch (e) {
+    // Suspended: say so once instead of only looking disconnected.
+    if (/is suspended/.test(errText(e)) && !H.toldSuspended) { H.toldSuspended = true; toast(errText(e), true); }
     homeRetry();
   } finally {
     H.connecting = false;
@@ -565,6 +567,8 @@ function friendMenu(e, id) {
   else if (H.friends.incoming.includes(id)) items.push(ctxBtn('Accept friend request', () => homeReq({ t: 'friend_add', id })), ctxBtn('Decline', () => homeReq({ t: 'friend_remove', id })));
   else if (H.friends.outgoing.includes(id)) items.push(ctxBtn('Cancel friend request', () => homeReq({ t: 'friend_remove', id })));
   else items.push(ctxBtn('Add friend', () => homeReq({ t: 'friend_add', id })));
+  if (blockItem(id, p.name)) items.push(blockItem(id, p.name));
+  items.push(ctxBtn('Report…', () => openReport({ about: id, name: p.name, place: 'Friends' }), 'danger'));
   showCtx(e, items);
 }
 
@@ -787,6 +791,7 @@ function paintRequestBar(c) {
     h('button', { class: 'primary', onclick: () => { homeReq({ t: 'accept', conv: c.id }); H.requests.delete(c.id); renderConvAll(); } }, 'Accept'),
     h('button', { onclick: () => confirmAction(c.group ? `Leave ${convTitle(c)}?` : 'Delete this request?', c.group ? "You won't get its messages." : 'It goes away. It comes back if they message you again.', () => { homeReq({ t: 'leave', conv: c.id }); H.open = null; renderConvAll(); }) }, c.group ? 'Leave' : 'Delete'),
     h('button', { class: 'danger', onclick: () => confirmAction(`Block ${who}?`, "They won't be able to message you, call you or add you to group chats. They aren't told.", () => { homeReq({ t: 'block', id: from, on: true }); if (!c.group) homeReq({ t: 'leave', conv: c.id }); H.open = null; renderConvAll(); }) }, 'Block'));
+  bar.append(h('button', { onclick: () => openReport({ about: from, name: who, place: c.group ? 'Group chat' : 'Direct message', conv: c.id }) }, 'Report…'));
   $('#cv-form').before(bar);
 }
 
@@ -1150,6 +1155,7 @@ function convMenu(e, c) {
     }));
     if (c.picture) items.push(ctxBtn('Remove picture', () => homeReq({ t: 'set_picture', conv: c.id, picture: null })));
     items.push(h('div', { class: 'menu-sep' }));
+    items.push(ctxBtn('Report group…', () => openReport({ about: c.owner === S.myId ? '' : c.owner, name: convTitle(c), place: 'Group chat', conv: c.id }), 'danger'));
     items.push(ctxBtn('Leave group', () => confirmAction(`Leave ${convTitle(c)}?`, "You won't get its messages any more. Someone in it can add you back.", () => homeReq({ t: 'leave', conv: c.id })), 'danger'));
   } else {
     const other = others(c)[0];
@@ -1161,6 +1167,7 @@ function convMenu(e, c) {
       if (blocked) homeReq({ t: 'block', id: other, on: false });
       else confirmAction(`Block ${person(other).name}?`, "They won't be able to message you, call you or add you to group chats. They aren't told.", () => homeReq({ t: 'block', id: other, on: true }));
     }, blocked ? '' : 'danger'));
+    items.push(ctxBtn('Report…', () => openReport({ about: other, name: person(other).name, place: 'Direct message', conv: c.id }), 'danger'));
   }
   showCtx(e, items);
 }
