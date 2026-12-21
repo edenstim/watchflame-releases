@@ -6466,22 +6466,36 @@ function screenButton(e) {
   showCtx(e, items);
 }
 
+// Picks an encoder, the graphics card's first: on the processor, 1440p takes about 90 ms
+// a frame (a share of 5 to 10 fps; seen on an RTX 4080 whose encoder turned 1440p down).
+// So: every codec on the graphics card at the size asked for; then on the graphics card
+// at 1080p; only then the processor. Gives { codec, q (maybe smaller), refused }.
 async function pickCodec(q) {
-  // Bigger than 1080p needs a higher codec level (H.264 5.1, VP9 5.0).
-  const big = q.w * q.h > 1920 * 1088;
-  const tries = big
+  const refused = [];
+  const options = (w, h) => w * h > 1920 * 1088
+    // Bigger than 1080p needs a higher codec level (H.264 5.1, VP9 5.0).
     ? [{ codec: 'avc1.640033', avc: { format: 'annexb' } }, { codec: 'avc1.420033', avc: { format: 'annexb' } }, { codec: 'vp09.00.50.08' }, { codec: 'vp8' }]
     : [{ codec: 'avc1.640028', avc: { format: 'annexb' } }, { codec: 'avc1.42E028', avc: { format: 'annexb' } }, { codec: 'vp09.00.40.08' }, { codec: 'vp8' }];
-  for (const c of tries) {
-    for (const hw of ['prefer-hardware', 'no-preference']) {
-      const cfg = { ...c, width: q.w, height: q.h, bitrate: q.kbps * 1000, framerate: q.fps, latencyMode: 'realtime', hardwareAcceleration: hw };
+  const tryAt = async (qq, hw) => {
+    for (const c of options(qq.w, qq.h)) {
+      const cfg = { ...c, width: qq.w, height: qq.h, bitrate: qq.kbps * 1000, framerate: qq.fps, latencyMode: 'realtime', hardwareAcceleration: hw };
       try {
-        const [e, d] = await Promise.all([VideoEncoder.isConfigSupported(cfg), VideoDecoder.isConfigSupported({ codec: c.codec, codedWidth: q.w, codedHeight: q.h })]);
+        const [e, d] = await Promise.all([VideoEncoder.isConfigSupported(cfg), VideoDecoder.isConfigSupported({ codec: c.codec, codedWidth: qq.w, codedHeight: qq.h })]);
         if (e.supported && d.supported) return { ...c, hw };
-      } catch {}
+        refused.push(`${c.codec} ${qq.w}×${qq.h} ${hw === 'prefer-hardware' ? 'gpu' : 'any'}${e.supported ? ' (no decoder)' : ''}`);
+      } catch (x) { refused.push(`${c.codec} ${qq.w}×${qq.h}: ${x?.message || x}`); }
     }
+    return null;
+  };
+  let codec = await tryAt(q, 'prefer-hardware');
+  if (codec) return { codec, q, refused };
+  if (q.w * q.h > 1920 * 1088) {
+    const smaller = { ...q, label: q.label.replace(/^\d+p/, '1080p'), w: 1920, h: 1080, kbps: Math.min(q.kbps, 8000) };
+    codec = await tryAt(smaller, 'prefer-hardware');
+    if (codec) return { codec, q: smaller, refused, smaller: true };
   }
-  return null;
+  codec = await tryAt(q, 'no-preference');
+  return codec ? { codec, q, refused } : null;
 }
 
 // Some video encoders (NVIDIA's, for one) label what they make "full range" while
@@ -6549,11 +6563,14 @@ function streamFile() {
 }
 async function startShare(qk, { camera = false, replayOnly = false, file = null } = {}) {
   // A replay buffer only: captured and encoded here, kept for Save, sent nowhere.
-  const q = camera ? CAMERA_Q : replayOnly ? (hasPlus() ? { ...SCREEN_Q['1440p60'], kbps: 16000 } : { ...SCREEN_Q['1080p30'], kbps: 8000 }) : SCREEN_Q[qk];
+  let q = camera ? CAMERA_Q : replayOnly ? (hasPlus() ? { ...SCREEN_Q['1440p60'], kbps: 16000 } : { ...SCREEN_Q['1080p30'], kbps: 8000 }) : SCREEN_Q[qk];
   if (!replayOnly && !S.call && (!S.conn || me()?.voice == null)) return toast('Join a voice channel first.', true);
   if (typeof VideoEncoder === 'undefined' || typeof MediaStreamTrackProcessor === 'undefined') return toast(window.WF_WEB ? "This browser can't share video. Use Chrome or Edge, or the Watchflame app." : "This PC's Watchflame can't encode video. Updating Microsoft Edge WebView2 may help.", true);
-  const codec = await pickCodec(q);
-  if (!codec) return toast("Couldn't find a video encoder on this PC.", true);
+  const picked = await pickCodec(q);
+  if (!picked) return toast("Couldn't find a video encoder on this PC.", true);
+  const codec = picked.codec;
+  if (picked.smaller) toast(`This PC's graphics card wouldn't encode ${q.label.split(' ')[0]}, so you're sharing at 1080p (smoother than ${q.label.split(' ')[0]} on the processor).`, false, 7000);
+  q = picked.q;
   const rangeFix = await encoderRange(codec);
   let stream;
   let fileVid = null;
@@ -6602,7 +6619,7 @@ async function startShare(qk, { camera = false, replayOnly = false, file = null 
   }
   if (soundErr) toast(soundErr, true, 7000);
   if (slot === 'screen') clearReplay();
-  const s = { fileVid, fileName: file?.name || '', surface: file ? 'file' : tset.displaySurface || '', sw: tset.width || 0, sh: tset.height || 0, slot, replayOnly, q, codec, track, camera, sound: wantSound && !soundErr, preview: track.clone(), watchers: 0, enc: null, w: 0, h: 0, wantKey: true, lastKey: -1e12, lastFrame: -1e12, queue: [], sending: false, dropUntilKey: false, st: newShareStats(), rangeFix };
+  const s = { fileVid, fileName: file?.name || '', surface: file ? 'file' : tset.displaySurface || '', sw: tset.width || 0, sh: tset.height || 0, slot, replayOnly, q, codec, track, camera, sound: wantSound && !soundErr, preview: track.clone(), watchers: 0, enc: null, w: 0, h: 0, wantKey: true, lastKey: -1e12, lastFrame: -1e12, queue: [], sending: false, dropUntilKey: false, st: newShareStats(), rangeFix, refused: picked.refused };
   if (slot === 'cam') camShare = s;
   else share = s;
   // A file that ends stays on its last picture (press play to go again); only Stop ends the share.
@@ -7419,6 +7436,7 @@ async function streamDetails(sharing) {
     const s = share, st = s.st;
     lines.push(`Sharing: ${s.q.label}, ${s.surface || '?'} (${s.track?.label || ''}), ${codecName(s.codec.codec)} ${s.codec.codec} ${s.codec.hw}, sending ${s.w}×${s.h}`);
     lines.push(`Capture settings: ${j(s.track?.getSettings?.())}`);
+    if (s.refused?.length) lines.push(`Encoders turned down: ${s.refused.join(', ')}`);
     lines.push(`Graphics card priority raised for ${s.gpuBoost ?? '?'} processes`);
     lines.push(`Frames in: ${j(st.input)}`);
     lines.push(`Encoder colors: ${j(st.vui)}; range check: ${s.rangeFix || 'fine'} (${rangeSeen})`);
