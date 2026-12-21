@@ -1817,5 +1817,9 @@
  "Your year": "Tu año",
  "YouTube couldn't play this video.": "YouTube no pudo reproducir este video.",
  "YouTube or Twitch link": "Enlace de YouTube o Twitch",
- "YouTube's player couldn't load (no internet?).": "El reproductor de YouTube no pudo cargar (¿sin internet?)."
+ "YouTube's player couldn't load (no internet?).": "El reproductor de YouTube no pudo cargar (¿sin internet?).",
+ "{0} Fast screen capture": "{0} Captura de pantalla rápida",
+ "Your next share is captured on the graphics card: smoother on big and fast screens.": "Tu próxima transmisión se captura en la tarjeta gráfica: más fluida en pantallas grandes y rápidas.",
+ "Your next share is captured the older way. Try this if people see a wrong or broken picture.": "Tu próxima transmisión se captura de la forma anterior. Prueba esto si los demás ven una imagen incorrecta o dañada.",
+ "Screen sharing stopped: {0}": "Se detuvo la pantalla compartida: {0}"
 }
