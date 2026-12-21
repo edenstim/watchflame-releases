@@ -6505,6 +6505,11 @@ function screenButton(e) {
     showCtx(e, [h('div', { class: 'menu-label' }, 'Replay buffer'), ctxBtn(`🎬  Save the last ${replaySecs()} seconds`, () => saveReplay()), ctxBtn('Share my screen instead…', () => { stopShare(share); screenButton(e); }), ctxBtn('Turn the replay buffer off', () => stopShare(share), 'danger')]);
     return;
   }
+  if (!navigator.mediaDevices?.getDisplayMedia) { // a phone: its camera, or a video from it
+    showCtx(e, [ctxBtn('🎞️  Stream a video file…', () => streamFile()),
+      !S.call && video2() ? ctxBtn(camShare ? '📷  Turn camera off' : '📷  Turn camera on', () => toggleCamera()) : null].filter(Boolean));
+    return;
+  }
   const plus = hasPlus();
   const items = [h('div', { class: 'menu-label' }, 'Share your screen')];
   for (const [k, q] of Object.entries(SCREEN_Q)) {
