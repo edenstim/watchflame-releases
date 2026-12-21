@@ -825,7 +825,8 @@ function renderSidebar() {
   si.innerHTML = '';
   if (S.conn) si.append(serverIconEl(S.conn.serverName, S.conn.serverId, S.serverIcon));
   if (!S.conn) {
-    box.append(h('div', { class: 'muted small', style: 'padding:12px' }, 'Join or host a server to see its channels.'));
+    box.append(h('div', { class: 'muted small', style: 'padding:12px' }, 'Join or host a server to see its channels.'),
+      h('button', { class: 'primary ph-home', onclick: () => $('#rail-home').click() }, 'Join or create a server'));
     for (const key of sidebarOrder()) {
       if (key === 'chats') chatsSection(box);
     }
