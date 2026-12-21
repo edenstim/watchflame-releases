@@ -1960,5 +1960,11 @@
  "Your Plus works in this app too.": "Tu Plus también funciona en esta app.",
  "Plus can't be bought in this app.": "Plus no se puede comprar en esta app.",
  "You don't have Plus.": "No tienes Plus.",
- "The Watchflame app for Android.": "La app de Watchflame para Android."
+ "The Watchflame app for Android.": "La app de Watchflame para Android.",
+ "Waiting in line…": "Esperando en la cola…",
+ "Watchflame is busy right now, so your camera is at lower quality for a few minutes. Voice stays clear.": "Watchflame está muy ocupado ahora mismo, así que tu cámara se ve con menor calidad durante unos minutos. La voz sigue clara.",
+ "Watchflame is busy right now, so your screen share is at lower quality for a few minutes. Voice stays clear.": "Watchflame está muy ocupado ahora mismo, así que tu pantalla compartida se ve con menor calidad durante unos minutos. La voz sigue clara.",
+ "Watchflame is full right now. You're number {0} in line.": "Watchflame está lleno ahora mismo. Eres el número {0} en la cola.",
+ "Watchflame is very busy right now, so new screen shares and cameras are off for a few minutes to keep voice clear. Please try again soon.": "Watchflame está muy ocupado ahora mismo, así que no se pueden iniciar pantallas compartidas ni cámaras nuevas durante unos minutos para que la voz siga clara. Vuelve a intentarlo pronto.",
+ "We let people in as room opens up, so it stays fast for everyone. Keep this open and your account is made as soon as it's your turn. You can also close it and come back later: your place is kept.": "Dejamos entrar a la gente a medida que hay sitio, para que siga siendo rápido para todos. Deja esto abierto y tu cuenta se creará en cuanto te toque. También puedes cerrarlo y volver más tarde: tu lugar se guarda."
 }
