@@ -484,6 +484,7 @@
       </div>
       <h4>Account</h4>
       <div class="row wrap"><span class="grow">Signed in as <b id="s-account"></b></span><button id="s-pass">Change password</button><button class="danger" id="s-signout">Sign out</button></div>
+      <div class="row wrap" id="s-delete-row"><span class="grow muted small">Delete your account and everything kept with it.</span><button class="danger" id="s-delete">Delete account…</button></div>
       <div class="web-only" id="s-passkeys"></div>
       <label>Display name <span class="val" id="s-name-status" style="color:var(--ok)"></span><input id="s-name" maxlength="32" /></label>
       <label>Your Watchflame ID <span class="muted small">(servers recognize you by this)</span>
@@ -595,6 +596,12 @@
           <div class="muted small">It's made by one person. A tip helps pay for the VPS and keeps updates coming. Totally optional, and thank you.</div>
         </div>
         <button class="primary" id="s-support">♥ Tip jar</button>
+      </div>
+      <div id="s-legal"></div>
+      <div id="s-reports-box" hidden>
+        <h4>Reports <span class="muted small" id="s-reports-n"></span></h4>
+        <p class="muted small">What people reported to the Watchflame team. Only the VPS admins see this.</p>
+        <div id="s-reports"></div>
       </div>
       <div id="s-usage-box" hidden>
         <h4>VPS usage <span class="muted small" id="s-usage-month"></span></h4>
