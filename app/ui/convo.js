@@ -52,7 +52,14 @@ function markRead(conv) {
 // ---------- connection ----------
 async function homeInit() {
   await listen('wf-home', (e) => onHome(e.payload));
-  await listen('wf-home-closed', () => { H.on = false; renderConvAll(); homeRetry(); });
+  await listen('wf-home-closed', () => {
+    // Only a connection that held a while starts the waits over.
+    if (H.upAt && Date.now() - H.upAt >= 30_000) H.retry = 0;
+    H.upAt = 0;
+    H.on = false;
+    renderConvAll();
+    homeRetry();
+  });
   await listen('wf-call-msg', (e) => onCallMsg(e.payload));
   await listen('wf-call-closed', (e) => { if (S.call && !H.callConnecting) callDropped(e.payload); });
   wireConvo();
@@ -64,7 +71,7 @@ async function homeConnect() {
   try {
     const host = await getCloudHost();
     await invoke('home_connect', { host: host.id });
-    H.retry = 0;
+    H.upAt = Date.now();
   } catch {
     homeRetry();
   } finally {
