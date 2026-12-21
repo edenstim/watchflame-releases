@@ -630,7 +630,8 @@ function renderConvList() {
   const list = $('#cv-list');
   if (!list) return;
   list.innerHTML = '';
-  if (!H.on) {
+  // A dropped connection keeps the chats in sight: it's usually back in a moment.
+  if (!H.on && !(H.convs.size && S.settings?.account)) {
     list.append(h('div', { class: 'muted small', style: 'padding:4px 10px' }, H.connecting ? 'Connecting…' : 'Not connected. Trying again shortly…'));
     for (const r of serverDmRows('')) list.append(r);
     return;
