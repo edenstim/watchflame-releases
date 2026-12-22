@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.128';
+export const VERSION = '0.1.129';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -130,8 +130,25 @@ async function vpsCreate({ host, name, region }) {
 }
 async function vpsDelete({ host, id }) {
   await vpsReq(host, { op: 'delete', id });
-  servers = servers.filter((s) => s.id !== id);
+  forget(id); // off the account's list too, or the next sync brings it back
   saveServers();
+}
+/// Takes a server off this browser's list, and off the account's with the next sync.
+function forget(id) {
+  const f = store.get('wf-forgotten', []).filter(([x]) => x !== id);
+  f.push([id, Date.now()]);
+  store.set('wf-forgotten', f);
+  servers = servers.filter((s) => s.id !== id);
+}
+/// Servers their owners deleted leave the list. Returns the ones that did.
+async function serversGone({ host, connected }) {
+  if (!servers.length) return [];
+  const r = await mgr(host, { op: 'gone', ids: servers.map((s) => s.id) });
+  if (r.t !== 'gone') return [];
+  const out = servers.filter((s) => r.ids.includes(s.id) && s.id !== connected);
+  for (const s of out) forget(s.id);
+  if (out.length) saveServers();
+  return out;
 }
 /// Wakes a server that went to sleep from not being used. True if it was asleep.
 async function vpsWake({ host, target }) {
@@ -500,7 +517,7 @@ async function recordStop() {
   const r = await p;
   if (!r) return null;
   if (!r.blob) { emit('wf-msg', { t: 'notice', text: 'Nothing was recorded: this browser couldn\'t record the sound.' }); return null; }
-  saveBlob(r.blob, `${recName || 'Watchflame recording'}.${/ogg/.test(r.blob.type) ? 'ogg' : 'webm'}`);
+  try { await saveBlob(r.blob, `${recName || 'Watchflame recording'}.${/ogg/.test(r.blob.type) ? 'ogg' : 'webm'}`); } catch (e) { emit('wf-msg', { t: 'notice', text: String(e) }); return null; }
   emit('wf-msg', { t: 'notice', text: r.error ? 'The recording stopped early because of a problem in this browser. What it had so far is in your downloads.' : 'Recording saved to your downloads.' });
   return null;
 }
@@ -511,6 +528,15 @@ let shellFile = 0;
 /// A file into the phone's Downloads, in pieces (a video wouldn't fit in one message).
 async function shellSave(blob, name) {
   const id = ++shellFile;
+  // The phone says how it went (apps from before 0.1.129 don't: those are taken at their word).
+  let answers = false;
+  const done = new Promise((ok, no) => {
+    saving.set(id, (state) => {
+      if (state === 'open') answers = true;
+      else { saving.delete(id); if (state === 'ok') ok(); else no("The file couldn't be saved. Is there room on your phone?"); }
+    });
+  });
+  done.catch(() => {});
   shell({ t: 'save_begin', id, name, mime: blob.type || '' });
   const STEP = 768 * 1024;
   for (let at = 0; at < blob.size; at += STEP) {
@@ -518,10 +544,14 @@ async function shellSave(blob, name) {
     shell({ t: 'save_part', id, data: url.slice(url.indexOf(',') + 1) });
   }
   shell({ t: 'save_end', id });
+  const late = new Promise((ok) => setTimeout(() => { if (!answers) { saving.delete(id); ok(); } }, 3000));
+  await Promise.race([done, late]);
 }
+const saving = new Map(); // id -> told how it's going
+window.wfSaved = (id, state) => saving.get(id)?.(state);
 /// Hands a file to the browser's downloads.
-function saveBlob(blob, name) {
-  if (window.WF_SHELL) { shellSave(blob, name); return; }
+async function saveBlob(blob, name) {
+  if (window.WF_SHELL) return shellSave(blob, name);
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = name;
@@ -1088,7 +1118,7 @@ async function saveTarget(name) {
 }
 async function saveDone(target, name) {
   if (target.w) { await target.w.close(); return; }
-  saveBlob(new Blob(target.parts), name);
+  await saveBlob(new Blob(target.parts), name);
 }
 async function saveAbort(target) {
   try { await target?.w?.abort(); } catch {}
@@ -1260,10 +1290,7 @@ const commands = {
   host_list: () => [],
   list_servers: () => servers,
   remove_server: ({ id }) => {
-    const f = store.get('wf-forgotten', []).filter(([x]) => x !== id);
-    f.push([id, Date.now()]);
-    store.set('wf-forgotten', f);
-    servers = servers.filter((s) => s.id !== id);
+    forget(id);
     saveServers();
     return servers;
   },
@@ -1407,6 +1434,7 @@ const commands = {
     return r.code;
   },
   vps_delete: vpsDelete,
+  servers_gone: serversGone,
   vps_health: vpsHealth,
   vps_regions: vpsRegions,
   vps_move_region: vpsMoveRegion,
@@ -1474,8 +1502,8 @@ const commands = {
   transcribe_ready: () => false,
   wrapped_others: () => [],
   wrapped_save: ({ data }) => { localStorage.setItem('wf-wrapped', data); },
-  save_text: ({ name, text }) => { saveBlob(new Blob([text]), name); return name; },
-  save_replay: (mp4, { headers }) => { const name = `${headers['x-name']}.mp4`; saveBlob(new Blob([mp4], { type: 'video/mp4' }), name); return name; },
+  save_text: async ({ name, text }) => { await saveBlob(new Blob([text]), name); return name; },
+  save_replay: async (mp4, { headers }) => { const name = `${headers['x-name']}.mp4`; await saveBlob(new Blob([mp4], { type: 'video/mp4' }), name); return name; },
   // A page can't read other sites, so links show without a preview.
   link_preview: () => null,
   steam_open: ({ user }) => {
