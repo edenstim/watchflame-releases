@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.126';
+export const VERSION = '0.1.128';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -123,8 +123,8 @@ async function vpsReq(host, req) {
   if (!settings.account) throw 'Sign in to your Watchflame account first.';
   return mgr(host, req);
 }
-async function vpsCreate({ host, name }) {
-  const r = await vpsReq(host, { op: 'create', name });
+async function vpsCreate({ host, name, region }) {
+  const r = await vpsReq(host, region ? { op: 'create_in', name, region } : { op: 'create', name });
   if (r.t !== 'created' || !/^[0-9a-f]{64}$/.test(r.server?.id || '')) throw 'Unexpected answer from the hosting server.';
   return { id: r.server.id, name: r.server.name, link: inviteFor(r.server.id) };
 }
@@ -145,6 +145,34 @@ async function vpsHealth({ host, id }) {
   const r = await vpsReq(host, { op: 'health', id });
   if (r.t !== 'health') throw 'The hosting server needs an update for this.';
   return { uptime: r.uptime ?? null, since: r.since ?? null, backups: r.backups || [] };
+}
+async function vpsRegions({ host, id }) {
+  const r = await vpsReq(host, id ? { op: 'regions', id } : { op: 'regions' });
+  if (r.t !== 'regions') throw 'The hosting server needs an update for this.';
+  return { regions: r.regions || [], current: r.current ?? null, moving: !!r.moving, next_move: r.next_move || 0 };
+}
+async function vpsMoveRegion({ host, id, region }) {
+  await vpsReq(host, { op: 'move_region', id, region });
+}
+/// How long each address takes to answer, the best of three (the browser can't read the
+/// answer from another site, but it can time it).
+async function regionPing({ urls }) {
+  return Promise.all(urls.map(async (url) => {
+    if (!/^https:\/\//.test(url)) return null;
+    let best = null;
+    for (let i = 0; i < 3; i++) {
+      const t = performance.now();
+      const stop = new AbortController();
+      const timer = setTimeout(() => stop.abort(), 4000);
+      try {
+        await fetch(`${url}?${Math.random()}`, { mode: 'no-cors', cache: 'no-store', signal: stop.signal });
+        const ms = Math.round(performance.now() - t);
+        best = best == null ? ms : Math.min(best, ms);
+      } catch { /* didn't answer */ }
+      clearTimeout(timer);
+    }
+    return best;
+  }));
 }
 async function vpsUsage({ host }) {
   const r = await vpsReq(host, { op: 'usage' });
@@ -1380,6 +1408,9 @@ const commands = {
   },
   vps_delete: vpsDelete,
   vps_health: vpsHealth,
+  vps_regions: vpsRegions,
+  vps_move_region: vpsMoveRegion,
+  region_ping: regionPing,
   vps_restore: ({ host, id, day }) => vpsReq(host, { op: 'restore', id, day }).then(() => null),
   vps_usage: vpsUsage,
   account_terms: async ({ host, accept }) => (await mgr(host, { op: 'terms', accept: accept ?? null })).accepted || 0,
