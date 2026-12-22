@@ -97,13 +97,16 @@ function homeRetry() {
 }
 /// Tells the account server while someone is looking at this app, so their phone stays quiet.
 let toldLooking = null;
-setInterval(() => {
+function tellLooking() {
   if (!H.on) { toldLooking = null; return; }
   const on = document.hasFocus() && !S.away;
   if (on === toldLooking) return;
   toldLooking = on;
   invoke('home_req', { req: { t: 'looking', on } }).catch(() => {});
-}, 1000);
+}
+setInterval(tellLooking, 1000);
+// At once when a phone locks: a moment later nothing gets out anymore.
+window.addEventListener('blur', tellLooking);
 const homeReq = (req) => invoke('home_req', { req }).catch((e) => toast(errText(e), true));
 
 // ---------- names and pictures ----------
