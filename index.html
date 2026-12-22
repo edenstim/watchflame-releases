@@ -248,9 +248,12 @@ fetch('https://api.github.com/repos/edenstim/watchflame-releases/releases?per_pa
   .catch(() => {});
 </script>
 <script>
-// Download clicks, counted by GoatCounter (no cookies).
+// Visits and download clicks, counted by GoatCounter (no cookies). Only a tiny picture is
+// asked for: its script isn't loaded, because the browser version shares this address.
+const tally = (q) => { if (!navigator.webdriver) new Image().src = `https://watchflame.goatcounter.com/count?${new URLSearchParams({ ...q, rnd: Math.random().toString(36).slice(2) })}`; };
+tally({ p: location.pathname, t: document.title, r: document.referrer, q: location.search, s: screen.width });
 document.querySelectorAll('[data-dl]').forEach((el) => el.addEventListener('click', () => {
-  window.goatcounter?.count?.({ path: 'download-click', title: 'Download clicked', event: true });
+  tally({ p: 'download-click', t: 'Download clicked', e: 'true' });
 }));
 </script>
 <script>
@@ -270,6 +273,6 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
   check();
 }
 </script>
-<script data-goatcounter="https://watchflame.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
+
 </body>
 </html>
