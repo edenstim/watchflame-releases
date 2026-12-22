@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.131';
+export const VERSION = '0.1.132';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -957,6 +957,22 @@ function homeEvent(ev) {
   return ev;
 }
 
+/// Asks a connection for a sign of life, and drops it when there's none.
+function stillThere(ws) {
+  let heard = false;
+  const on = () => { heard = true; };
+  ws.addEventListener('message', on);
+  try { ws.send(JSON.stringify({ t: 'ping', n: 0 })); } catch {}
+  setTimeout(() => {
+    ws.removeEventListener('message', on);
+    const gone = ws.onclose;
+    if (heard || !gone) return;
+    ws.onclose = null;
+    try { ws.close(); } catch {}
+    gone();
+  }, 4000);
+}
+
 function homeClose() {
   if (!home) return;
   clearInterval(home.timer);
@@ -1546,6 +1562,13 @@ export async function start() {
     shell({ t: 'ready' });
   }
   if (settings.ui_scale) applyScale(settings.ui_scale);
+  // Back after being away (a phone that was locked): connections may have died without
+  // a word. Whatever doesn't answer soon counts as dropped, so it reconnects now.
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (hiddenAt && Date.now() - hiddenAt > 5000) for (const c of [conn, home]) if (c?.ws) stillThere(c.ws);
+  });
   window.addEventListener('keydown', onHotkey);
   window.addEventListener('mousedown', onHotkey);
   window.__TAURI__ = { core: { invoke, Channel }, event: { listen } };
