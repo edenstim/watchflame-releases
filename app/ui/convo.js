@@ -830,9 +830,14 @@ function paintRequestBar(c) {
 // ---------- the conversation ----------
 function renderConvMain() {
   for (const id of ['home', 'chat', 'stage', 'lobby']) $(`#${id}`).hidden = true;
-  $('#members').hidden = true;
+  // Who's on the server you're on stays at the side (on a phone there's no room for it).
+  const phone = document.body.classList.contains('phone');
+  const members = !!S.conn && S.showMembers && !phone;
+  $('#members').hidden = !members;
   $('#thread').hidden = true;
-  $('#app').classList.remove('with-members', 'with-thread');
+  $('#app').classList.remove('with-thread');
+  $('#app').classList.toggle('with-members', members);
+  if (members) renderMembers();
   $('#main').classList.remove('split');
   $('#convo').hidden = false;
   const c = H.convs.get(H.open);
@@ -864,6 +869,11 @@ function renderConvMain() {
   if (!inCall(c.id)) {
     const blocked = !c.group && H.blocked.has(other);
     head.append(h('button', { class: `call-btn${call ? ' join' : ''}`, title: call ? 'Join the call' : 'Start a call', disabled: blocked, onclick: () => startCall(c.id) }, '📞 ', call ? 'Join call' : 'Call'));
+  }
+  if (S.conn && !phone) {
+    const who = h('button', { class: `icon-btn${S.showMembers ? ' on' : ''}`, title: `Show who's on ${S.conn.serverName}`, onclick: () => $('#btn-members').click() });
+    who.innerHTML = $('#btn-members').innerHTML;
+    head.append(who);
   }
   head.append(h('button', { class: 'icon-btn', title: 'More', onclick: (e) => convMenu(e, c) }, '⋯'));
   renderCallPanel(c);
@@ -1025,6 +1035,7 @@ function convSend() {
   const input = $('#cv-input');
   const text = input.value.trim();
   if (H.upload) return;
+  if (!H.on) return toast('Your chats are reconnecting. Your message is still here: send it in a moment.', true);
   if (c && H.file) {
     sendConvFile(c, H.file, text, H.reply?.id || null);
   } else {
@@ -1366,6 +1377,7 @@ function onCallMsg(m) {
       break;
     case 'screen_key':
       if (share) share.wantKey = true;
+      if (share?.native) invoke('native_share_key').catch(() => {});
       return;
     case 'screen_watchers':
       if (share) share.watchers = m.count;
