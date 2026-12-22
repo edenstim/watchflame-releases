@@ -2074,6 +2074,7 @@ async function tryReconnect() {
     }
     r.lastError = msg;
     scheduleReconnect();
+    checkGone();
   }
 }
 
@@ -2377,6 +2378,21 @@ async function joinSaved(s, keepView = false) {
     S.connectingId = null;
     renderAll();
   }
+}
+
+/// Servers whose owner deleted them leave the list, whether you were on them or not.
+let goneAt = 0;
+async function checkGone(now = false) {
+  if (!now && Date.now() - goneAt < 20_000) return;
+  goneAt = Date.now();
+  let gone;
+  try { gone = await invoke('servers_gone', { host: (await getCloudHost()).id, connected: S.conn && !S.reconnect ? S.conn.serverId : null }); } catch { return; /* offline: next time */ }
+  if (!gone?.length) return;
+  S.servers = await invoke('list_servers');
+  if (gone.some((s) => s.id === S.reconnect?.serverId)) cancelReconnect();
+  toast(gone.length === 1 ? `${gone[0].name} was deleted by its owner, so it's off your list.` : `${gone.length} servers were deleted by their owners, so they're off your list.`, false, 8000);
+  syncAccount(500);
+  renderAll();
 }
 
 async function forgetServer(s) {
@@ -5561,7 +5577,7 @@ async function openSettings() {
     }
     $('#s-delete-row', m).hidden = !S.settings.account;
     $('#s-delete', m).onclick = openDeleteAccount;
-    $('#s-signout', m).onclick = () => confirmAction('Sign out of this PC?', 'This PC forgets your account and the servers you joined. Servers hosted on this PC stay here. Watchflame restarts.', () => invoke('account_signout').catch((e) => toast(errText(e), true)));
+    $('#s-signout', m).onclick = () => confirmAction('Sign out of this PC?', 'This PC forgets your account and the servers you joined. Servers hosted on this PC stay here. Watchflame restarts.', () => signOut());
     // Plus
     const colorOn = $('#p-color-on', m);
     const color = $('#p-color', m);
@@ -5843,6 +5859,8 @@ function deleteLocal(x) {
       await refreshHosts();
       S.servers = await invoke('list_servers');
       renderAll();
+      checkGone(true); // tells the VPS, so it leaves its members' lists too
+      syncAccount(500);
     } catch (e) { toast(errText(e), true); }
   });
 }
@@ -5894,7 +5912,8 @@ function openAddVps() {
     // Regions: with only one there's nothing to pick; with more, the fastest for this
     // person (that has room) is picked for them.
     const regionSel = h('select', {});
-    let regionsOn = false;
+    let regionsOn = false, picked = false;
+    regionSel.onchange = () => { picked = true; };
     getCloudHost().then(async (x) => {
       where.textContent = `Location: ${x.name || 'VPS'}`;
       let r;
@@ -5902,9 +5921,10 @@ function openAddVps() {
       const list = r.regions || [];
       if (list.length < 2) { if (list[0] && list[0].name !== 'Main') where.textContent = `Region: ${list[0].name}`; return; }
       const fill = (best) => {
+        const mine = list.findIndex((g) => g.name === regionSel.value); // (what they chose stays)
         regionSel.replaceChildren(...list.map((g, i) => h('option', { value: g.name, disabled: g.full },
           g.full ? `${g.name} (full right now)` : i === best ? `${g.name} (closest to you)` : g.name)));
-        const pick = best >= 0 ? best : list.findIndex((g) => !g.full);
+        const pick = picked ? mine : best >= 0 ? best : list.findIndex((g) => !g.full);
         if (pick >= 0) regionSel.value = list[pick].name;
       };
       fill(-1);
@@ -6120,6 +6140,16 @@ function legalLinks() {
   const link = (text, page) => h('button', { class: 'link-btn', type: 'button', onclick: () => openUrl(`https://www.watchflame.net/${page}`) }, text);
   return h('div', { class: 'legal-links' }, link('Terms of use', 'terms.html'), link('Privacy policy', 'privacy.html'));
 }
+/// Forgets the account on this PC. What the interface kept for them goes too (open chats,
+/// saved messages…), so the next person at a shared PC doesn't find it; how things look stays.
+function signOut() {
+  if (!window.WF_WEB) { // (the browser version does this itself)
+    const keep = new Set(['wf-moved', 'wf-lang', 'wf-sidebar-order', 'wf-sp-mini', 'wf-sp-corner', 'wf-mem-w', 'wf-native-share', 'wf-lab-host']);
+    for (const k of Object.keys(localStorage)) if (k.startsWith('wf-') && !keep.has(k)) localStorage.removeItem(k);
+    sessionStorage.clear();
+  }
+  return invoke('account_signout').catch((e) => toast(errText(e), true));
+}
 async function agreeTerms(account) {
   await invoke('account_terms', { host: (await getCloudHost()).id, accept: TERMS_VERSION });
   localStorage.setItem('wf-terms', `${account}:${TERMS_VERSION}`);
@@ -6148,7 +6178,7 @@ async function checkTerms() {
     h('p', { class: 'muted small' }, 'Please agree to the terms to keep using Watchflame. In short: be 13 or older, treat people decently, and nothing illegal.'),
     h('p', { class: 'muted small' }, "By agreeing you confirm that you're 13 or older, and that you agree to the terms and the privacy policy."),
     legalLinks(), err, btn,
-    h('button', { class: 'wide', onclick: () => confirmAction('Sign out of this PC?', 'This PC forgets your account and the servers you joined. Servers hosted on this PC stay here. Watchflame restarts.', () => invoke('account_signout').catch((e) => toast(errText(e), true))) }, 'Sign out'),
+    h('button', { class: 'wide', onclick: () => confirmAction('Sign out of this PC?', 'This PC forgets your account and the servers you joined. Servers hosted on this PC stay here. Watchflame restarts.', () => signOut()) }, 'Sign out'),
   ));
   box.hidden = false;
 }
@@ -6174,16 +6204,20 @@ function openReport({ about, name, place, server = false, ref = null, conv = nul
     const block = h('input', { type: 'checkbox' });
     const err = h('div', { class: 'err' });
     const btn = h('button', { class: 'danger' }, 'Send report');
+    let modsGot = false;
     btn.onclick = async () => {
       if (!why.value) { err.textContent = "Choose what's wrong first."; return; }
       if (!(canMods && mods.checked) && !(signedIn && us.checked)) { err.textContent = 'Choose who gets the report.'; return; }
+      const toMods = canMods && mods.checked;
+      if (toMods && (S.reconnect || !S.conn)) { err.textContent = "You're not connected to this server right now, so its moderators can't get the report. Try again once you're back."; return; }
       btn.disabled = true;
       try {
+        // The moderators first: if that fails, nothing went out yet and trying again is safe.
+        if (toMods && !modsGot) { await invoke('send', { msg: { t: 'report', id: about, channel: ref?.channel ?? null, msg: ref?.id ?? null, reason: why.value, note: note.value.trim() } }); modsGot = true; }
         if (signedIn && us.checked) {
           const said = ref ? [{ name: ref.author, at: ref.ts || 0, text: ref.text || mediaLabel(ref) }] : [];
           await invoke('report_send', { host: (await getCloudHost()).id, report: { about: about || '', about_name: name, place, reason: why.value, note: note.value.trim(), messages: [...(ctx.checked ? before : []), ...said] } });
         }
-        if (canMods && mods.checked) send({ t: 'report', id: about, channel: ref?.channel ?? null, msg: ref?.id ?? null, reason: why.value, note: note.value.trim() });
         if (canBlock && block.checked) homeReq({ t: 'block', id: about, on: true });
         close();
         toast('Report sent. Thank you for speaking up.');
@@ -6272,7 +6306,7 @@ async function openDeleteAccount() {
       } catch (e) { err.textContent = errText(e); btn.disabled = false; btn.textContent = 'Delete my account'; return; }
       close();
       toast('Your account is deleted.');
-      setTimeout(() => invoke('account_signout').catch((e) => toast(errText(e), true)), 1500);
+      setTimeout(() => signOut(), 1500);
     };
     pass.addEventListener('keydown', (e) => e.key === 'Enter' && !btn.disabled && btn.onclick());
     m.append(
@@ -6413,7 +6447,7 @@ function openRegion(x) {
       body.replaceChildren(h('p', {}, 'It runs in ', h('b', {}, r.current || 'an unknown region'), '.'));
       if (r.moving) {
         body.append(h('p', { class: 'scale-note' }, 'Moving now. Everyone on it is disconnected for a moment and comes back by themselves.'));
-        setTimeout(() => m.isConnected && paint(), 3000);
+        setTimeout(() => body.isConnected && paint(), 3000);
         return;
       }
       const others = r.regions.filter((g) => g.name !== r.current);
@@ -6427,7 +6461,7 @@ function openRegion(x) {
           try {
             await invoke('vps_move_region', { host: (await getCloudHost()).id, id: x.id, region: g.name });
             toast(`Moving ${x.name} to ${g.name}…`);
-            paint();
+            openRegion(x); // (the question took this window's place)
           } catch (e) { toast(errText(e), true); }
         });
         body.append(h('div', { class: 'region-row' }, b));
@@ -6555,6 +6589,7 @@ function deleteVps(s) {
       await invoke('vps_delete', { host: host.id, id: s.id });
       S.servers = await invoke('list_servers');
       renderAll();
+      syncAccount(500);
       toast(`${s.name} was deleted.`);
     } catch (e) { toast(errText(e), true); }
   });
@@ -7154,6 +7189,8 @@ async function startNative(s, asked, tset) {
       s.track.stop(); // the browser's capture has done its part: the picker
       s.preview = cv.captureStream(15).getVideoTracks()[0];
       nativePreview(s);
+      // Asked to send less while it was starting.
+      if ((s.percent || 100) !== 100) invoke('native_share_percent', { percent: s.percent }).catch(() => {});
       return;
     } catch (e) {
       on = false;
@@ -8366,7 +8403,7 @@ function wire() {
     if (!text && !image && !up) return;
     if (up?.pending) return; // already waiting for the upload
     // Reconnecting: keep what was typed (and attached) for when the server is back.
-    if (S.dmWith == null && S.reconnect) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
+    if (S.reconnect) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
     let waiting = false;
     if (S.dmWith != null) invoke('send_dm', { to: S.dmWith, text, image }).catch((e) => toast(errText(e), true));
     else if (S.textChannel != null) {
@@ -8604,6 +8641,8 @@ async function main() {
     setTimeout(() => connect(orgInvite).catch((e) => toast(errText(e), true)), 1500);
   }
   setTimeout(() => checkForUpdate(), 4000);
+  setTimeout(() => checkGone(), 5000);
+  setInterval(() => checkGone(), 10 * 60_000);
   setInterval(overlayTick, 120);
 
   // Bring back what was running when the app closed. The last server shows at
