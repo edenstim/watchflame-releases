@@ -1079,6 +1079,7 @@ function renderMe() {
 }
 
 function renderMain() {
+  syncDraft();
   if (S.view === 'msgs') return renderConvMain();
   $('#convo').hidden = true;
   $('#home').hidden = !!S.conn;
@@ -2054,18 +2055,16 @@ async function tryReconnect() {
     const w = await connectInvoke({ target: r.serverId, password: null });
     S.connecting = false;
     // Opening the app: keep showing the saved messages until the fresh ones arrive.
-    const cached = r.starting && r.text != null ? S.messages.get(r.text) : null;
+    // (You may have opened another channel or chat since the drop.)
+    const at = { text: S.textChannel ?? r.text, dm: S.dmWith };
+    const cached = r.starting && at.text != null ? S.messages.get(at.text) : null;
     const images = r.starting ? S.images : null;
     lastBack = { serverId: r.serverId, attempt: r.attempt, at: Date.now() };
     endReconnect();
-    onWelcome(w);
+    onWelcome(w, at);
     if (images) for (const [k, v] of images) if (v) S.images.set(k, v);
     if (r.voice != null && S.conn.channels.some((c) => c.id === r.voice)) joinVoice(r.voice);
-    if (r.dm) openDm(r.dm);
-    else if (r.text != null && S.conn.channels.some((c) => c.id === r.text)) {
-      openText(r.text);
-      if (cached?.length && !S.messages.get(r.text)?.length) { S.messages.set(r.text, cached); renderMessages(); }
-    }
+    if (cached?.length && S.textChannel === at.text && !S.messages.get(at.text)?.length) { S.messages.set(at.text, cached); renderMain(); }
     if (!r.starting) toast(`Reconnected to ${S.conn.serverName}.`);
     renderAll();
   } catch (e) {
@@ -2100,6 +2099,7 @@ function cancelReconnect(goHome = true) {
     S.conn = null;
     S.textChannel = null;
     S.dmWith = null;
+    syncDraft();
     clearAttach();
   }
   renderAll();
@@ -2133,9 +2133,11 @@ async function connect(target, password = null, woke = false) {
   if (S.connecting) return;
   S.connecting = true;
   renderMe();
+  const from = S.view;
   try {
     const welcome = await connectInvoke({ target, password });
-    onWelcome(welcome);
+    // Went to your chats while it connected: you stay there.
+    onWelcome(welcome, S.view === 'msgs' && from !== 'msgs' ? {} : null);
   } catch (e) {
     const msg = errText(e);
     S.connecting = false;
@@ -2311,7 +2313,10 @@ async function connectInvoke(args) {
   }
 }
 
-function onWelcome(w) {
+/// `back`: reconnected by itself (or after you went to your chats meanwhile). You stay where
+/// you are, on the same channel, with what you were typing.
+function onWelcome(w, back = null) {
+  const same = S.conn?.serverId === w.server_id;
   S.conn = {
     serverId: w.server_id,
     session: w.session,
@@ -2338,15 +2343,21 @@ function onWelcome(w) {
   S.sounds = [];
   S.emojis = [];
   S.thread = null;
+  if (!same) { S.textChannel = null; syncDraft(); }
   recWas = false;
   voiceFlagsSent = '';
   if ((w.features || 0) & FEAT_RECORD && noRecord()) send({ t: 'set_no_record', on: true });
   $('#vb-sounds').hidden = !((w.features || 0) & FEAT_SOUNDS);
-  clearAttach();
+  // A picture waiting to be sent stays; an upload doesn't survive the drop.
+  if (!back || !same || S.upload) clearAttach();
   S.speaking.clear();
-  const firstText = w.channels.find((c) => c.kind === 'text');
+  const text = w.channels.find((c) => c.kind === 'text' && c.id === back?.text) || w.channels.find((c) => c.kind === 'text');
   S.textChannel = null;
-  if (firstText) openText(firstText.id);
+  if (back?.dm) openDm(back.dm, true);
+  if (text) {
+    if (back?.dm) S.textChannel = text.id;
+    else openText(text.id, !!back);
+  }
   refreshServers();
   saveSnapSoon();
   const early = S.preWelcome || [];
@@ -2415,6 +2426,7 @@ async function disconnect() {
   S.conn = null;
   S.textChannel = null;
   S.dmWith = null;
+  syncDraft();
   clearAttach();
   renderAll();
 }
@@ -2696,19 +2708,20 @@ function joinVoice(id) {
   send({ t: 'join_voice', channel: id });
 }
 
-function openDm(id) {
+/// `stay`: only what the server shows changes, not where you are (see onWelcome).
+function openDm(id, stay = false) {
   if (!S.conn || id === S.myId) return;
-  S.view = null;
+  if (!stay) S.view = null;
   S.dmWith = id;
-  S.unread.delete(id);
-  setReply(null);
+  if (S.view !== 'msgs') S.unread.delete(id);
+  if (!stay) setReply(null);
   if (!S.dms.has(id)) {
     S.dms.set(id, []);
     send({ t: 'dm_history', with: id });
   }
   renderSidebar();
   renderMain();
-  setTimeout(() => $('#composer-input').focus(), 0);
+  if (!stay) setTimeout(() => $('#composer-input').focus(), 0);
 }
 
 // ---------- "New messages": where you left off in a channel or chat ----------
@@ -2747,16 +2760,18 @@ function newMessagesLine(box, id, n, since, mark) {
   box.addEventListener('scroll', onScroll);
 }
 
-function openText(id) {
+/// `stay`: see openDm.
+function openText(id, stay = false) {
+  if (!stay) S.view = null;
+  const seen = S.view !== 'msgs';
   // Where you'd read up to: the line goes before the first message after that.
   const since = chReadMarks()[chReadKey(id)];
   S.newSince = since && id !== S.textChannel ? { ch: id, ts: since } : S.newSince?.ch === id ? S.newSince : null;
-  markChRead(id);
-  S.view = null;
+  if (seen) markChRead(id);
   S.dmWith = null;
   S.textChannel = id;
-  S.chUnread.delete(id);
-  setReply(null);
+  if (seen) S.chUnread.delete(id);
+  if (!stay) setReply(null);
   saveSnapSoon();
   if (!S.messages.has(id)) {
     S.messages.set(id, []);
@@ -2764,7 +2779,36 @@ function openText(id) {
   }
   renderSidebar();
   renderMain();
-  setTimeout(() => $('#composer-input').focus(), 0);
+  if (!stay) setTimeout(() => $('#composer-input').focus(), 0);
+}
+
+// ---------- what you were typing ----------
+// Each channel and chat keeps its own unsent text and picture (until Watchflame closes).
+const drafts = new Map(); // place -> { text, image }
+let draftAt = null;
+const chatPlace = () => (!S.conn ? null : S.dmWith != null ? S.conn.serverId + ':dm:' + S.dmWith : S.textChannel != null ? `${S.conn.serverId}:${S.textChannel}` : null);
+/// Puts away what's in the message box when you're somewhere else than before, and brings
+/// back what you had there. True if it changed.
+function syncDraft() {
+  const at = chatPlace();
+  if (at === draftAt) return false;
+  const input = $('#composer-input');
+  if (draftAt != null) {
+    // (While a file uploads, a picture saved here waits: see below.)
+    const image = S.attach || (S.upload && drafts.get(draftAt)?.image) || null;
+    if (input.value.trim() || image) drafts.set(draftAt, { text: input.value, image });
+    else drafts.delete(draftAt);
+  }
+  draftAt = at;
+  const d = drafts.get(at);
+  input.value = d?.text || '';
+  // (An upload belongs to its channel already, and goes on.)
+  if (S.attach) clearAttach();
+  if (d?.image && !S.upload) showAttach(d.image);
+  input.style.height = 'auto';
+  if (input.value) input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
+  $('#mention-pop').hidden = true;
+  return true;
 }
 
 function setSelf(muted, deafened) {
@@ -6611,20 +6655,26 @@ function clearAttach() {
 }
 async function setAttach(blob) {
   if (!S.conn || (S.textChannel == null && S.dmWith == null)) return;
+  const at = chatPlace();
   try {
     const data = await compressImage(blob);
-    S.upload = null;
-    S.attach = data;
-    $('#attach-img').hidden = false;
-    $('#attach-ico').hidden = true;
-    $('#attach-bar').hidden = true;
-    $('#attach-img').src = data;
-    $('#attach-info').textContent = document.body.classList.contains('phone') ? `🖼️ ${Math.round((data.length * 0.75) / 1024)} KB` : `Image ready · ${Math.round((data.length * 0.75) / 1024)} KB · press Enter to send`;
-    $('#attach').hidden = false;
+    // Went elsewhere meanwhile: it waits there.
+    if (chatPlace() !== at) return void drafts.set(at, { text: drafts.get(at)?.text || '', image: data });
+    showAttach(data);
     $('#composer-input').focus();
   } catch (e) {
     toast(errText(e), true);
   }
+}
+function showAttach(data) {
+  S.upload = null;
+  S.attach = data;
+  $('#attach-img').hidden = false;
+  $('#attach-ico').hidden = true;
+  $('#attach-bar').hidden = true;
+  $('#attach-img').src = data;
+  $('#attach-info').textContent = document.body.classList.contains('phone') ? `🖼️ ${Math.round((data.length * 0.75) / 1024)} KB` : `Image ready · ${Math.round((data.length * 0.75) / 1024)} KB · press Enter to send`;
+  $('#attach').hidden = false;
 }
 
 // Pictures go inline; anything else is shared as a file.
@@ -8470,6 +8520,7 @@ function wire() {
 
   $('#composer').onsubmit = (e) => {
     e.preventDefault();
+    if (syncDraft()) return; // the box was for somewhere else
     const input = $('#composer-input');
     const text = input.value.trim();
     const image = S.attach;
@@ -8664,6 +8715,7 @@ async function main() {
     S.conn = null;
     S.textChannel = null;
     S.dmWith = null;
+    syncDraft();
     clearAttach();
     toast(reason, true);
     renderAll();
