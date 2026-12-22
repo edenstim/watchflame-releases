@@ -182,7 +182,9 @@ export class Voice {
       });
     } catch (e) {
       this.micError = e?.name === 'NotAllowedError'
-        ? 'Allow the microphone for this site to talk (the icon in the address bar). You can still hear everyone.'
+        ? (window.WF_SHELL
+          ? "Allow the microphone for Watchflame in your phone's settings to talk. You can still hear everyone."
+          : 'Allow the microphone for this site to talk (the icon in the address bar). You can still hear everyone.')
         : `Could not open your microphone: ${e?.message || e}. You can still hear everyone.`;
     }
     // Voice was turned off while the browser asked about the microphone: let it go at once.
