@@ -44,6 +44,8 @@ const READ_KEY = 'wf-conv-read';
 function readMarks() { try { return JSON.parse(localStorage.getItem(READ_KEY) || 'null'); } catch { return null; } }
 /// Read up to now. Your other devices are told (`elsewhere`: they told us), so a message
 /// read on the phone isn't still new on the PC.
+/// The open chat is on the screen (on a phone it can be open behind the list).
+const convShown = () => S.view === 'msgs' && !(document.body.classList.contains('phone') && document.body.dataset.pane === 'nav');
 function markRead(conv, elsewhere) {
   const r = readMarks() || {};
   r[conv] = Math.max(Date.now(), r[conv] || 0);
@@ -66,11 +68,13 @@ async function homeInit() {
     if (H.upAt && Date.now() - H.upAt >= 30_000) H.retry = 0;
     H.upAt = 0;
     H.on = false;
+    // Sent into a connection that had died: looked for once it's back.
+    for (const e of convSent) if (!e.refused && Date.now() - e.at < 90_000) e.lost = true;
     renderConvAll();
     homeRetry();
   });
   await listen('wf-call-msg', (e) => onCallMsg(e.payload));
-  await listen('wf-call-closed', (e) => { if (S.call && !H.callConnecting) callDropped(e.payload); });
+  await listen('wf-call-closed', (e) => { if (S.callPre) S.callPre.push({ t: 'kicked', reason: e.payload }); else if (S.call) callDropped(e.payload); });
   wireConvo();
   if (S.settings?.account) homeConnect();
 }
@@ -83,13 +87,25 @@ async function homeConnect() {
     H.upAt = Date.now();
   } catch (e) {
     // Suspended: say so once instead of only looking disconnected.
+    if (signedOutElsewhere(errText(e))) return;
     if (/is suspended/.test(errText(e)) && !H.toldSuspended) { H.toldSuspended = true; toast(errText(e), true); }
     homeRetry();
   } finally {
     H.connecting = false;
   }
 }
+/// This device was signed out from another one: it forgets the account, once.
+function signedOutElsewhere(why) {
+  if (!/signed out of this device/i.test(why || '')) return false;
+  if (!H.goneOut) {
+    H.goneOut = true;
+    toast('You were signed out of this device from another one.', true);
+    setTimeout(signOut, 4000);
+  }
+  return true;
+}
 function homeRetry() {
+  if (H.goneOut) return;
   clearTimeout(H.retryTimer);
   if (!S.settings?.account) return;
   const wait = [3, 5, 10, 20, 30, 60][Math.min(H.retry++, 5)];
@@ -205,6 +221,8 @@ function onHome(ev) {
       H.loading.clear();
       if (H.open && H.convs.has(H.open)) loadHistory(H.open);
       else if (H.open) H.open = null;
+      // What may have been lost with the connection: whatever isn't there goes out again.
+      for (const e of convSent) if (e.lost && H.convs.has(e.conv)) loadHistory(e.conv);
       break;
     }
     case 'conv': {
@@ -241,6 +259,7 @@ function onHome(ev) {
       return;
     case 'history': {
       H.loading.delete(ev.conv);
+      convSentCheck(ev.conv, ev.msgs);
       const have = H.msgs.get(ev.conv) || [];
       const ids = new Set(have.map((m) => m.id));
       H.msgs.set(ev.conv, [...ev.msgs.filter((m) => !ids.has(m.id)), ...have]);
@@ -255,17 +274,17 @@ function onHome(ev) {
       const c = H.convs.get(m.conv);
       if (c) c.last = m.ts;
       H.typing.get(m.conv)?.delete(m.from);
-      const looking = H.open === m.conv && S.view === 'msgs' && document.hasFocus();
+      const looking = H.open === m.conv && convShown() && document.hasFocus();
       if (m.from && m.from !== S.myId) {
         if (!looking) {
           H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
           // Message requests come in quietly.
           if (c && !isRequest(m.conv)) alertUser(c.group ? `${person(m.from).name} in ${convTitle(c)}` : person(m.from).name, m.bad ? 'New message' : m.text || (m.image?.startsWith('data:audio/') ? 'Sent a voice message' : m.image ? 'Sent a picture' : m.file ? `Sent ${m.file.name}` : 'New message'), m.conv);
         } else markRead(m.conv);
-      } else if (m.from === S.myId) markRead(m.conv);
+      } else if (m.from === S.myId) { gotConvSent(m); markRead(m.conv); }
       // A call you weren't in: a missed call when nobody picked up.
       const call = m.sys?.k === 'call' && m.sys;
-      if (call && call.by !== S.myId && !(call.joined || []).includes(S.myId) && !looking && !isRequest(m.conv)) {
+      if (call && call.by !== S.myId && !(call.declined || []).includes(S.myId) && !(call.joined || []).includes(S.myId) && !looking && !isRequest(m.conv)) {
         H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
         if (!(call.joined || []).some((x) => x !== call.by)) alertUser('Missed call', `${person(call.by).name}${c?.group ? ` in ${convTitle(c)}` : ''}`, m.conv);
       }
@@ -327,7 +346,11 @@ function onHome(ev) {
       else joinCall(ev);
       return;
     case 'call_state':
-      if (ev.call) H.calls.set(ev.conv, ev.call);
+      if (ev.call) {
+        H.calls.set(ev.conv, ev.call);
+        // Answered on another of your devices: it stops ringing here.
+        if (H.ring?.conv === ev.conv && ev.call.people.includes(S.myId)) hideRing();
+      }
       else {
         H.calls.delete(ev.conv);
         if (H.ring?.conv === ev.conv) hideRing();
@@ -351,6 +374,8 @@ function onHome(ev) {
         return;
       }
       H.pendingDm = null;
+      if (signedOutElsewhere(ev.message)) return;
+      convRefused();
       toast(ev.message, true);
       return;
     default:
@@ -390,7 +415,7 @@ function openMessages(conv) {
     H.newSince = since && H.unread.has(conv) ? { conv, ts: since } : null;
   }
   if (conv) H.open = conv;
-  if (H.open) { markRead(H.open); if (!H.msgs.has(H.open)) loadHistory(H.open); }
+  if (H.open) { if (conv || convShown()) markRead(H.open); if (!H.msgs.has(H.open)) loadHistory(H.open); }
   if (!H.on) homeConnect();
   renderAll();
   setTimeout(() => $('#cv-input')?.focus(), 0);
@@ -405,20 +430,27 @@ function openConv(id) {
 /// Each chat keeps its own unsent text, picture and file, like channels do (see syncDraft).
 const convDrafts = new Map(); // conversation -> { text, image, file }
 let convDraftAt = null;
+/// Files on their way, one per chat. `H.upload`: the one in the chat whose message box shows.
+const convUps = new Map();
+Object.defineProperty(H, 'upload', { get: () => convUps.get(convDraftAt) || null });
 function syncConvDraft() {
   const at = H.open || null;
   if (at === convDraftAt) return false;
   const input = $('#cv-input');
   if (convDraftAt) {
-    const file = H.upload?.conv === convDraftAt ? null : H.file; // (one on its way isn't a draft)
+    const file = H.upload ? null : H.file; // (one on its way isn't a draft)
     if (input.value.trim() || H.attach || file) convDrafts.set(convDraftAt, { text: input.value, image: H.attach, file });
     else convDrafts.delete(convDraftAt);
   }
   convDraftAt = at;
+  // A reply or an edit belongs to the chat it was started in.
+  H.reply = null;
+  H.editing = null;
+  paintConvReply();
   const d = convDrafts.get(at);
   input.value = d?.text || '';
   clearConvAttach();
-  if (H.upload && H.upload.conv === at) { H.file = H.upload.file; paintConvFile(0); }
+  if (H.upload) { H.file = H.upload.file; paintConvFile(0); }
   else if (d?.image) showConvAttach(d.image);
   else if (d?.file) { H.file = d.file; paintConvFile(); }
   input.style.height = '';
@@ -820,7 +852,7 @@ function convMsgRef(c, m) {
 function sendConvVoice(data) {
   const c = H.convs.get(H.open);
   if (!c) return;
-  invoke('home_send', { conv: c.id, text: '', image: data, replyTo: H.reply?.id || null }).catch((e) => toast(errText(e), true));
+  convPost(c.id, '', data, H.reply?.id || null);
   H.reply = null;
   paintConvReply();
 }
@@ -856,7 +888,7 @@ function paintRequestBar(c) {
 // ---------- the conversation ----------
 function renderConvMain() {
   syncConvDraft();
-  for (const id of ['home', 'chat', 'stage', 'lobby']) $(`#${id}`).hidden = true;
+  for (const id of ['home', 'chat', 'stage', 'together', 'lobby']) $(`#${id}`).hidden = true;
   // Who's on the server you're on stays at the side (on a phone there's no room for it).
   const phone = document.body.classList.contains('phone');
   const members = !!S.conn && S.showMembers && !phone;
@@ -921,6 +953,7 @@ function renderConvMsgs(scroll = 'auto') {
   const fromBottom = box.scrollHeight - box.scrollTop;
   const list = H.msgs.get(c.id);
   if (!list) loadHistory(c.id);
+  keepEdit(box);
   box.innerHTML = '';
   if (H.more.get(c.id)) {
     box.append(h('button', { class: 'cv-more', onclick: () => loadHistory(c.id, (H.msgs.get(c.id) || [])[0]?.ts) }, H.loading.has(c.id) ? 'Loading…' : 'Load older messages'));
@@ -933,7 +966,7 @@ function renderConvMsgs(scroll = 'auto') {
   let lastDay = '';
   for (const m of list || []) {
     const day = new Date(m.ts).toDateString();
-    if (day !== lastDay) { box.append(h('div', { class: 'cv-day' }, h('span', {}, day === new Date().toDateString() ? 'Today' : new Date(m.ts).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })))); lastDay = day; prev = null; }
+    if (day !== lastDay) { box.append(dayLine(m.ts)); lastDay = day; prev = null; }
     if (m.sys) { box.append(sysRow(m)); prev = null; continue; }
     const cont = prev && prev.from === m.from && m.ts - prev.ts < 5 * 60_000 && !m.reply_to;
     const mine = m.from === S.myId;
@@ -993,7 +1026,9 @@ function sysRow(m) {
     const others = (s.joined || []).filter((x) => x !== s.by);
     const mins = Math.max(1, Math.round((s.dur || 0) / 60000));
     if (others.length) text = `📞 ${n(s.by)} started a call · ${mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`}`;
+    else if (s.by === S.myId && s.declined?.length) text = `📞 You called. ${s.declined.map(n).join(', ')} declined.`;
     else if (s.by === S.myId) text = '📞 You called. No one answered.';
+    else if (s.declined?.includes(S.myId)) text = `📞 You declined a call from ${n(s.by)}.`;
     else return h('div', { class: 'cv-sys missed' }, `📞 Missed call from ${n(s.by)}`, h('span', { class: 'muted' }, ` · ${fmtTime(m.ts)}`),
       h('button', { class: 'small', onclick: () => startCall(m.conv) }, 'Call back'));
   } else text = 'Something changed.';
@@ -1027,18 +1062,19 @@ function convReactionsEl(m) {
 
 function convEditBox(m) {
   const ta = h('textarea', { class: 'edit-input', rows: 1, maxlength: 4000 });
-  ta.value = m.text || '';
   const done = (save) => {
     const text = ta.value.trim();
+    if (save && text && text !== m.text && !H.on) return toast('Your chats are reconnecting. Your change is still here: save it in a moment.', true);
     H.editing = null;
     if (save && text && text !== m.text) invoke('home_edit', { conv: m.conv, id: m.id, text }).catch((e) => toast(errText(e), true));
     renderConvMsgs('keep');
+    editKept = null;
   };
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); done(true); }
     if (e.key === 'Escape') done(false);
   });
-  setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
+  editText(ta, m.id, m.text || '');
   return h('div', { class: 'edit-box' }, ta, h('div', { class: 'muted small' }, 'Enter to save · Esc to cancel'));
 }
 
@@ -1057,20 +1093,69 @@ function paintConvReply() {
 }
 
 // ---------- sending ----------
+// As on servers (see sentBox): what the host hasn't shown back yet.
+const convSent = []; // { conv, text, image, replyTo, after, at, lost, refused, back }
+function convPost(conv, text, image, replyTo, after = 0) {
+  while (convSent.length && !convSent[0].lost && Date.now() - convSent[0].at > 120_000) convSent.shift();
+  const e = { conv, text, image, replyTo, after: (H.msgs.get(conv) || []).reduce((a, x) => Math.max(a, x.ts), after), at: Date.now() };
+  convSent.push(e);
+  invoke('home_send', { conv, text, image, replyTo }).catch((err) => {
+    convSent.splice(convSent.indexOf(e), 1);
+    convPutBack(e);
+    toast(errText(err), true);
+  });
+}
+const isConvSent = (e, m) => m.from === S.myId && !m.file && (m.text || '') === e.text && !!m.image === !!e.image && m.ts > e.after;
+function gotConvSent(m) {
+  const i = convSent.findIndex((e) => e.conv === m.conv && isConvSent(e, m));
+  if (i < 0) return;
+  const [e] = convSent.splice(i, 1);
+  if (e.back && $('#cv-input').value === e.text) { $('#cv-input').value = ''; clearConvAttach(); }
+}
+function convRefused() {
+  const e = convSent.findLast((x) => !x.refused && Date.now() - x.at < 5000);
+  if (!e) return;
+  e.refused = true; // yours to send again
+  e.back = convPutBack(e);
+}
+function convSentCheck(conv, msgs) {
+  const have = [...msgs];
+  const newest = msgs.reduce((a, x) => Math.max(a, x.ts), 0);
+  for (const e of convSent.filter((x) => x.lost && x.conv === conv)) {
+    convSent.splice(convSent.indexOf(e), 1);
+    const i = have.findIndex((m) => isConvSent(e, m));
+    if (i >= 0) have.splice(i, 1);
+    else if (Date.now() - e.at > LOST_STALE) convPutBack(e);
+    else convPost(conv, e.text, e.image, e.replyTo, newest);
+  }
+}
+/// Back where you typed it. True if that's on the screen.
+function convPutBack({ conv, text, image }) {
+  const pic = image && !image.startsWith('data:audio/') ? image : null;
+  if (convDraftAt !== conv) {
+    if (!convDrafts.has(conv)) convDrafts.set(conv, { text, image: pic });
+    return false;
+  }
+  const input = $('#cv-input');
+  if (input.value.trim() || H.attach || H.file) return false;
+  input.value = text;
+  if (pic) showConvAttach(pic);
+  return true;
+}
 function convSend() {
   if (syncConvDraft()) return; // the box was for another chat
   const c = H.convs.get(H.open);
   const input = $('#cv-input');
   const text = input.value.trim();
-  if (H.upload && (H.upload.conv === H.open || H.file)) return; // one file at a time
+  if (H.upload) return; // one file at a time
   if (!H.on) return toast('Your chats are reconnecting. Your message is still here: send it in a moment.', true);
   if (c && H.file) {
     sendConvFile(c, H.file, text, H.reply?.id || null);
   } else {
     if (!c || (!text && !H.attach)) return;
-    invoke('home_send', { conv: c.id, text, image: H.attach || null, replyTo: H.reply?.id || null }).catch((e) => toast(errText(e), true));
+    convPost(c.id, text, H.attach || null, H.reply?.id || null);
   }
-  if (H.upload?.conv === c.id) return markRead(c.id);
+  if (H.upload) return markRead(c.id);
   input.value = '';
   input.style.height = '';
   H.reply = null;
@@ -1127,13 +1212,13 @@ function paintConvFile(pct = null) {
   box.hidden = false;
 }
 function cancelConvFile() {
-  if (H.upload) { invoke('home_upload_cancel', { token: H.upload.token }).catch(() => {}); H.upload.cancelled = true; H.upload = null; }
+  if (H.upload) { invoke('home_upload_cancel', { token: H.upload.token }).catch(() => {}); H.upload.cancelled = true; convUps.delete(convDraftAt); }
   clearConvAttach();
 }
 /// Uploads (sealed for the members) and sends.
 async function sendConvFile(c, file, text, replyTo) {
   const up = { tag: `cvup:${Date.now()}`, token: null, cancelled: false, conv: c.id, file };
-  H.upload = up;
+  convUps.set(c.id, up);
   paintConvFile(0);
   const input = $('#cv-input');
   try {
@@ -1145,8 +1230,8 @@ async function sendConvFile(c, file, text, replyTo) {
     }
     if (up.cancelled) return;
     await invoke('home_upload_finish', { token: up.token, conv: c.id, name: file.name, text, replyTo });
-    if (H.upload === up) {
-      H.upload = null;
+    if (convUps.get(c.id) === up) {
+      convUps.delete(c.id);
       // Its text went with it; in another chat, what you're typing there stays.
       if (convDraftAt !== c.id) convDrafts.delete(c.id);
       else {
@@ -1158,8 +1243,8 @@ async function sendConvFile(c, file, text, replyTo) {
       }
     }
   } catch (e) {
-    if (H.upload === up) {
-      H.upload = null;
+    if (convUps.get(c.id) === up) {
+      convUps.delete(c.id);
       if (convDraftAt === c.id) paintConvFile();
       else convDrafts.set(c.id, { text: convDrafts.get(c.id)?.text || '', file });
     }
@@ -1205,7 +1290,7 @@ function wireConvo() {
     const f = [...(e.dataTransfer?.files || [])][0];
     if (f) { e.preventDefault(); if (!H.upload) attachToConv(f); }
   });
-  window.addEventListener('focus', () => { if (S.view === 'msgs' && H.open && H.unread.has(H.open)) { markRead(H.open); renderConvList(); } });
+  window.addEventListener('focus', () => { if (convShown() && H.open && H.unread.has(H.open)) { markRead(H.open); renderConvList(); } });
 }
 
 // ---------- menus: people, groups ----------
@@ -1355,7 +1440,7 @@ function groupPeople(c) {
 // ---------- calls ----------
 function startCall(conv) {
   if (!H.on) return toast('Messages are connecting. Try again in a moment.', true);
-  if (S.call && S.call.conv !== conv) return confirmAction('Leave your call?', 'You can only be in one call at a time.', async () => { await hangUp(); homeReq({ t: 'call_start', conv }); });
+  if ((S.call && S.call.conv !== conv) || (H.callConnecting && H.callConnecting !== conv)) return confirmAction('Leave your call?', 'You can only be in one call at a time.', async () => { await hangUp(); homeReq({ t: 'call_start', conv }); });
   if (H.callConnecting === conv) return;
   homeReq({ t: 'call_start', conv });
 }
@@ -1364,25 +1449,34 @@ async function joinCall(ev) {
   // Already in it, or getting in (a second "join" would knock the first one out).
   if (S.call?.conv === ev.conv || H.callConnecting === ev.conv) return;
   hideRing();
-  if (S.call) await hangUp();
+  if (S.call || H.callConnecting) await hangUp();
+  const mine = H.callTry = {}; // (this attempt: hanging up or another call replaces it)
   stopCallVideo();
   if (share || camShare) stopShare();
   if (watch) stopWatch();
   // The server stays connected for text; its voice channel is left (the call has the mic).
   if (S.conn && me()?.voice != null) send({ t: 'leave_voice' });
+  // So is what the channel was watching together.
+  S.tgOpen = false;
+  syncTogether(null);
   S.view = 'msgs';
   H.open = ev.conv;
   H.spot = null;
+  syncConvDraft();
   H.callConnecting = ev.conv;
   renderAll();
   S.callPre = [];
   try {
     const w = await invoke('call_connect', { target: ev.invite, password: ev.password });
+    if (H.callTry !== mine) return;
     S.call = { conv: ev.conv, by: ev.by, session: w.session, features: w.features || 0, users: new Map(w.users.map((u) => [u.session, u])) };
     const early = S.callPre || [];
     S.callPre = null;
+    H.callConnecting = false;
     for (const m of early) onCallMsg(m);
-    callSend({ t: 'join_voice', channel: 1 });
+    if (!S.call) return; // dropped right away
+    // Without the call's voice there's no call (a browser that can't do it, say): out, and why.
+    invoke('call_send', { msg: { t: 'join_voice', channel: 1 } }).catch((e) => { if (H.callTry === mine && S.call) { toast(errText(e), true); hangUp(); } });
     const c = H.convs.get(ev.conv);
     clearTimeout(H.noAnswer);
     if (ev.by === S.myId && c && !c.group) {
@@ -1392,6 +1486,7 @@ async function joinCall(ev) {
       }, 45000);
     }
   } catch (e) {
+    if (H.callTry !== mine) return;
     S.callPre = null;
     toast(errText(e), true);
   }
@@ -1446,7 +1541,10 @@ function onCallMsg(m) {
 
 /// Leaves the call. The server you're on was connected all along.
 async function hangUp() {
-  if (!S.call) return;
+  if (!S.call && !H.callConnecting) return;
+  H.callTry = null;
+  H.callConnecting = false;
+  S.callPre = null;
   clearTimeout(H.noAnswer);
   stopCallVideo();
   if (share || camShare) stopShare();
@@ -1458,6 +1556,8 @@ async function hangUp() {
 function callDropped(reason) {
   const conv = S.call?.conv;
   if (!conv) return;
+  H.callTry = null;
+  clearTimeout(H.noAnswer);
   stopCallVideo();
   if (share || camShare) stopShare();
   S.call = null;
@@ -1485,16 +1585,17 @@ function showRing(ev) {
   ringOnce();
   H.ringTimer = setInterval(ringOnce, 2500);
   H.ringEnd = setTimeout(() => { if (H.ring === ev) hideRing(); }, 45000);
-  if (!document.hasFocus()) invoke('notify', { title: c.group ? convTitle(c) : person(ev.by).name, body: c.group ? `${person(ev.by).name} started a call` : 'Calling you…', tag: ev.conv, call: true }).catch(() => {});
+  if (!document.hasFocus()) popUp({ title: c.group ? convTitle(c) : person(ev.by).name, body: c.group ? `${person(ev.by).name} started a call` : 'Calling you…', tag: ev.conv, call: true });
 }
 function answerRing() {
   const ev = H.ring;
   if (!ev) return;
   const go = () => joinCall(ev);
-  if (S.call && S.call.conv !== ev.conv) { hideRing(); confirmAction('Leave your call?', 'Answering ends the call you are in.', async () => { await hangUp(); go(); }); return; }
+  if ((S.call && S.call.conv !== ev.conv) || (H.callConnecting && H.callConnecting !== ev.conv)) { hideRing(); confirmAction('Leave your call?', 'Answering ends the call you are in.', async () => { await hangUp(); go(); }); return; }
   go();
 }
 function hideRing() {
+  if (H.ring && window.WF_SHELL) window.WfNative.postMessage(JSON.stringify({ t: 'unring', tag: H.ring.conv }));
   H.ring = null;
   clearInterval(H.ringTimer);
   clearTimeout(H.ringEnd);
