@@ -942,6 +942,7 @@ function paintVoiceBar() {
     mv.textContent = here ? 'Move to the VPS…' : 'Move to this PC…';
     if (here ? S.policy?.no_cloud_servers : S.policy?.no_hosting) mv.hidden = true;
     $('#srv-health').hidden = S.conn.role !== 'owner' || !onVps;
+    $('#srv-region').hidden = S.conn.role !== 'owner' || !onVps;
     // Export: a server on this PC (a VPS one comes here first, then exports).
     $('#srv-export').hidden = S.conn.role !== 'owner' || !here;
     $$('.submenu', $('#server-menu')).forEach((g) => (g.hidden = !$$('.sub > button', g).some((b) => !b.hidden)));
@@ -5889,8 +5890,31 @@ function openAddVps() {
   openModal((m, close) => {
     const nameIn = h('input', { placeholder: 'e.g. DTL', maxlength: 64 });
     const btn = h('button', { class: 'primary' }, 'Create');
-    const where = h('p', { class: 'muted small' }, '');
-    getCloudHost().then((x) => (where.textContent = `Location: ${x.name || 'VPS'}`)).catch(() => {});
+    const where = h('div', { class: 'muted small vps-region' }, '');
+    // Regions: with only one there's nothing to pick; with more, the fastest for this
+    // person (that has room) is picked for them.
+    const regionSel = h('select', {});
+    let regionsOn = false;
+    getCloudHost().then(async (x) => {
+      where.textContent = `Location: ${x.name || 'VPS'}`;
+      let r;
+      try { r = await invoke('vps_regions', { host: x.id }); } catch { return; /* an older VPS */ }
+      const list = r.regions || [];
+      if (list.length < 2) { if (list[0] && list[0].name !== 'Main') where.textContent = `Region: ${list[0].name}`; return; }
+      const fill = (best) => {
+        regionSel.replaceChildren(...list.map((g, i) => h('option', { value: g.name, disabled: g.full },
+          g.full ? `${g.name} (full right now)` : i === best ? `${g.name} (closest to you)` : g.name)));
+        const pick = best >= 0 ? best : list.findIndex((g) => !g.full);
+        if (pick >= 0) regionSel.value = list[pick].name;
+      };
+      fill(-1);
+      regionsOn = true;
+      where.replaceChildren(h('label', {}, 'Region', regionSel), 'Pick the one closest to most of your group. You can move it later.');
+      const ms = await invoke('region_ping', { urls: list.map((g) => g.ping || '') }).catch(() => []);
+      let best = -1;
+      list.forEach((g, i) => { if (!g.full && ms[i] != null && (best < 0 || ms[i] < ms[best])) best = i; });
+      if (best >= 0) fill(best);
+    }).catch(() => {});
     // Busy or nearly full: say so up front, and that more room is coming.
     const scaling = h('p', { class: 'scale-note', hidden: true });
     getCloudHost().then((x) => invoke('signup_status', { host: x.id })).then((st) => {
@@ -5910,7 +5934,7 @@ function openAddVps() {
       btn.textContent = 'Creating…';
       try {
         const host = await getCloudHost();
-        const made = await invoke('vps_create', { host: host.id, name });
+        const made = await invoke('vps_create', { host: host.id, name, region: regionsOn ? regionSel.value : null });
         close();
         await connect(made.link);
         toast(`${made.name} is ready on the VPS. Use Invite people to bring your friends.`);
@@ -6370,6 +6394,46 @@ function openServerSnaps(x) {
       list,
       h('div', { class: 'modal-actions' }, now, h('button', { class: 'primary', 'data-close': true }, 'Done')),
     );
+  });
+}
+
+/// Where a VPS server runs, and moving it to another region (its owner).
+function openRegion(x) {
+  openModal((m) => {
+    const body = h('div', {}, 'Loading…');
+    m.append(
+      h('div', { class: 'modal-head' }, h('h2', {}, `Server region · ${x.name}`), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
+      body,
+      h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Close')),
+    );
+    const paint = async () => {
+      let r;
+      try { r = await invoke('vps_regions', { host: (await getCloudHost()).id, id: x.id }); }
+      catch (e) { body.textContent = errText(e); return; }
+      body.replaceChildren(h('p', {}, 'It runs in ', h('b', {}, r.current || 'an unknown region'), '.'));
+      if (r.moving) {
+        body.append(h('p', { class: 'scale-note' }, 'Moving now. Everyone on it is disconnected for a moment and comes back by themselves.'));
+        setTimeout(() => m.isConnected && paint(), 3000);
+        return;
+      }
+      const others = r.regions.filter((g) => g.name !== r.current);
+      if (!others.length) { body.append(h('p', { class: 'muted' }, 'Watchflame has one region right now. When there are more, you can move your server to one of them here.')); return; }
+      const wait = r.next_move > Date.now();
+      body.append(h('p', { class: 'muted small' }, 'Moving takes a few seconds to a minute. Everyone on the server is disconnected for a moment and reconnects by themselves, and invites keep working. Webhooks and bots get a new address (see Integrations). A server can change region once a day.'));
+      if (wait) body.append(h('p', { class: 'muted small' }, `It can change region again ${new Date(r.next_move).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}.`));
+      for (const g of others) {
+        const b = h('button', { disabled: g.full || wait }, g.full ? `${g.name} (full right now)` : `Move to ${g.name}`);
+        b.onclick = () => confirmAction(`Move ${x.name} to ${g.name}?`, 'Everyone on it is disconnected for a moment and reconnects by themselves.', async () => {
+          try {
+            await invoke('vps_move_region', { host: (await getCloudHost()).id, id: x.id, region: g.name });
+            toast(`Moving ${x.name} to ${g.name}…`);
+            paint();
+          } catch (e) { toast(errText(e), true); }
+        });
+        body.append(h('div', { class: 'region-row' }, b));
+      }
+    };
+    paint();
   });
 }
 
@@ -8275,6 +8339,7 @@ function wire() {
     }
     if (act === 'export') { const here = localById(S.conn.serverId); if (here) exportServer(here); }
     if (act === 'health') { const v = myVpsServers().find((x) => x.id === S.conn.serverId); if (v) openHealth(v); }
+    if (act === 'region') { const v = myVpsServers().find((x) => x.id === S.conn.serverId); if (v) openRegion(v); }
     if (act === 'rules') showRules(true);
     if (act === 'disconnect') disconnect();
   };
