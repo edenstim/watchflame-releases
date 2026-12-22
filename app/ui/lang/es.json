@@ -2013,5 +2013,7 @@
  "Jitter buffer, at least": "Búfer de jitter, al menos",
  "Your connection is having trouble, so the video you're watching updates less often for now. That leaves room for voice.": "Tu conexión tiene problemas, así que el video que estás viendo se actualiza con menos frecuencia por ahora. Así queda espacio para la voz.",
  "Your connection is having trouble, so your camera is at lower quality for now. That leaves room for your voice.": "Tu conexión tiene problemas, así que tu cámara va con menos calidad por ahora. Así queda espacio para tu voz.",
- "Your connection is having trouble, so your screen share is at lower quality for now. That leaves room for your voice.": "Tu conexión tiene problemas, así que tu pantalla compartida va con menos calidad por ahora. Así queda espacio para tu voz."
+ "Your connection is having trouble, so your screen share is at lower quality for now. That leaves room for your voice.": "Tu conexión tiene problemas, así que tu pantalla compartida va con menos calidad por ahora. Así queda espacio para tu voz.",
+ "You're connected, but your microphone or speakers didn't open. Watchflame keeps trying. ({0})": "Estás conectado, pero no se pudo abrir tu micrófono o tus altavoces. Watchflame lo sigue intentando. ({0})",
+ "Your microphone and speakers are working again.": "Tu micrófono y tus altavoces vuelven a funcionar."
 }
