@@ -92,7 +92,8 @@ function serverAvatar(userId) {
   if (!pid) pid = S.roster?.find((m) => m.id === userId)?.avatar;
   if (!pid) return null;
   if (avatarCache.has(pid)) return avatarCache.get(pid);
-  if (!avatarAsked.has(pid) && S.conn.features & 4) {
+  // (While reconnecting nothing is sent: it's asked for once you're back.)
+  if (!avatarAsked.has(pid) && !S.reconnect && S.conn.features & 4) {
     avatarAsked.add(pid);
     send({ t: 'get_avatar', id: pid });
   }
@@ -158,6 +159,14 @@ const me = () => S.conn?.users.get(S.conn.session);
 const isAdmin = () => ['admin', 'owner'].includes(S.conn?.role);
 // Moderators: invites, kicks and bans of members, removing posts (FEAT_ROLES).
 const isMod = () => isAdmin() || !!me()?.moderator;
+/// What your roles on this server add (see PERMS); admins can do all of it.
+const hasPerm = (bit) => {
+  if (isAdmin()) return true;
+  const mine = S.roster?.find((x) => x.id === S.myId)?.roles || [];
+  return (S.conn?.roles || []).some((r) => mine.includes(r.id) && r.perms & bit);
+};
+const canChannels = () => hasPerm(2);
+const canInvite = () => isMod() || hasPerm(4);
 const fmtTime = (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 // Time, with the date when it isn't today.
 const fmtWhen = (ts) => (new Date(ts).toDateString() === new Date().toDateString() ? fmtTime(ts) : `${new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short', year: new Date(ts).getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })} ${fmtTime(ts)}`);
@@ -275,7 +284,7 @@ function openMemberRoles(id, name) {
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, `Roles for ${name}`), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
       list,
-      h('div', { class: 'modal-actions' }, h('button', { onclick: () => { $('#modal-root').hidden = true; openRoles(); } }, 'Edit roles…'), h('button', { class: 'primary', 'data-close': true }, 'Done')),
+      h('div', { class: 'modal-actions' }, h('button', { onclick: () => { closeModal(); openRoles(); } }, 'Edit roles…'), h('button', { class: 'primary', 'data-close': true }, 'Done')),
     );
   }, true);
 }
@@ -286,9 +295,11 @@ function openRoles() {
     let sel = S.conn.roles?.[0]?.id ?? null;
     const left = h('div', { class: 'roles-left' });
     const right = h('div', { class: 'roles-right' });
+    let dirty = false; // changes on the right that aren't saved yet
+    right.addEventListener('input', (e) => { if (!e.target.closest('.role-people')) dirty = true; });
     const count = (rid) => (S.roster || []).filter((x) => (x.roles || []).includes(rid)).length;
-    const paint = () => {
-      const roles = S.conn.roles || [];
+    const paint = (keep = false) => {
+      const roles = S.conn?.roles || [];
       if (sel !== 'new' && !roles.some((r) => r.id === sel)) sel = roles[0]?.id ?? null;
       left.replaceChildren(
         ...roles.map((r, i) => {
@@ -301,6 +312,9 @@ function openRoles() {
         h('button', { class: 'role-new', onclick: () => { sel = 'new'; paint(); } }, '+ New role'),
         h('p', { class: 'muted small' }, 'Higher roles come first: someone\'s name takes the color of their highest role that has one.'),
       );
+      // Someone else changed a role, or yours arrived: what you're filling in stays.
+      if (keep && dirty && (sel === 'new' || roles.some((x) => x.id === sel))) return;
+      dirty = false;
       const r = sel === 'new' ? { id: 0, name: '', color: '#5c7cfa', perms: 0, hoist: false } : roles.find((x) => x.id === sel);
       if (!r) { right.replaceChildren(h('div', { class: 'muted', style: 'padding:20px' }, 'No roles yet. Make one: for example Officer, Raid Leader or Guest, with its own color and powers.'), h('button', { class: 'primary', onclick: () => { sel = 'new'; paint(); } }, '+ New role')); return; }
       const name = h('input', { value: r.name, maxlength: 32, placeholder: 'e.g. Officer' });
@@ -313,6 +327,8 @@ function openRoles() {
       const save = h('button', { class: 'primary' }, r.id ? 'Save' : 'Make role');
       save.onclick = () => {
         if (!name.value.trim()) return name.focus();
+        if (S.reconnect) return toast(OFFLINE, true);
+        dirty = false;
         const bits = perms.reduce((a, [cb]) => a | (cb.checked ? Number(cb.dataset.bit) : 0), 0);
         send({ t: 'save_role', role: { id: r.id, name: name.value.trim(), color: useColor.checked ? color.value : null, perms: bits, hoist: hoist.checked } });
         if (!r.id) { const before = new Set((S.conn.roles || []).map((x) => x.id)); const wait = () => { const n = (S.conn.roles || []).find((x) => !before.has(x.id)); if (n) { sel = n.id; paint(); } }; setTimeout(wait, 400); }
@@ -337,7 +353,7 @@ function openRoles() {
       pick.onchange = () => { const x = S.roster.find((y) => y.id === pick.value); if (x) send({ t: 'set_member_roles', id: x.id, roles: [...(x.roles || []), r.id] }); };
       return pick;
     };
-    const on = () => paint();
+    const on = () => paint(true);
     window.addEventListener('wf-roles', on);
     m.onclose = () => window.removeEventListener('wf-roles', on);
     m.append(
@@ -445,6 +461,9 @@ const VM_MAX_SECS = 120;
 let vmRec = null;
 /// The little player for a voice message: play/pause, its waveform, how long it is.
 function voiceEl(data) {
+  // Playing (or paused partway): the same player stays when the messages are drawn again.
+  const now = voiceEl.live.get(data);
+  if (now) return now;
   const params = Object.fromEntries(data.slice(5, data.indexOf(',')).split(';').slice(1).map((p) => p.split('=')).filter((p) => p.length === 2));
   const dur = Number(params.dur) || 0;
   const peaks = (params.peaks || '').split('').map((c) => (c.charCodeAt(0) - 97) / 15);
@@ -461,7 +480,7 @@ function voiceEl(data) {
     time.textContent = fmtDur(audio.paused && !audio.currentTime ? d : audio.currentTime);
   };
   audio.ontimeupdate = paint;
-  audio.onended = () => { btn.textContent = '▶'; audio.currentTime = 0; paint(); };
+  audio.onended = () => { voiceEl.live.delete(data); btn.textContent = '▶'; audio.currentTime = 0; paint(); };
   audio.onpause = () => { btn.textContent = '▶'; };
   audio.onplay = () => { btn.textContent = '❚❚'; };
   btn.onclick = () => {
@@ -469,6 +488,8 @@ function voiceEl(data) {
     // One at a time.
     for (const a of voiceEl.playing) if (a !== audio) a.pause();
     voiceEl.playing.add(audio);
+    for (const [d, x] of voiceEl.live) if (x !== el && !x.isConnected) voiceEl.live.delete(d);
+    voiceEl.live.set(data, el);
     if (audio.paused) audio.play().catch((e) => toast(`Couldn't play it: ${e.message}`, true)); else audio.pause();
   };
   wave.onclick = (e) => {
@@ -481,6 +502,7 @@ function voiceEl(data) {
   return el;
 }
 voiceEl.playing = new Set();
+voiceEl.live = new Map(); // voice message -> its player, once started
 const fmtDur = (s) => { s = Math.max(0, Math.round(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
 /// Hold-to-record on a mic button. `send(dataUrl)` gets the clip.
@@ -600,15 +622,30 @@ function serverIconEl(name, id, icon) {
 }
 
 // ---------- modals ----------
+let modalN = 0;
+function modalOver() {
+  const f = $('#modal').onclose;
+  $('#modal').onclose = null;
+  f?.();
+}
+function closeModal() {
+  $('#modal-root').hidden = true;
+  $('#modal').innerHTML = '';
+  $('#modal').dataset.n = '';
+  modalOver();
+}
 function openModal(build, small = false) {
   const root = $('#modal-root');
   const modal = $('#modal');
+  // Another window was open: this one takes its place, so it's over (its timers, its microphone test).
+  modalOver();
+  const n = modal.dataset.n = String(++modalN);
   modal.className = `modal${small ? ' small' : ''}`;
   modal.innerHTML = '';
   // Optional parts are often null or false: leave them out instead of showing "null".
   modal.append = (...xs) => Element.prototype.append.apply(modal, xs.filter((x) => x != null && x !== false));
   root.hidden = false;
-  const close = () => { root.hidden = true; modal.innerHTML = ''; modal.onclose?.(); modal.onclose = null; };
+  const close = () => { if (modal.dataset.n === n) closeModal(); };
   build(modal, close);
   $$('[data-close]', modal).forEach((b) => (b.onclick = close));
   $('.modal-backdrop', root).onclick = close;
@@ -761,7 +798,7 @@ function voicePans() {
 }
 let lastPans = '';
 function syncPans(force = false) {
-  if (!S.conn) return;
+  if (!S.conn || S.call) return;
   const pans = stereoOn() ? voicePans() : new Map();
   const list = [...S.conn.users.values()].filter((u) => u.session !== S.conn.session).map((u) => [u.session, Math.round((pans.get(u.session) || 0) * 100) / 100]);
   const key = JSON.stringify(list);
@@ -819,6 +856,13 @@ function openSeating() {
 }
 
 function renderSidebar() {
+  // Drawn again while you type in its search: you stay in it.
+  const was = document.activeElement?.classList?.contains('cv-search') ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+  drawSidebar();
+  const s = was && $('.cv-search');
+  if (s) { s.focus({ preventScroll: true }); s.setSelectionRange(...was); }
+}
+function drawSidebar() {
   syncPans();
   const box = $('#channels');
   box.innerHTML = '';
@@ -844,7 +888,7 @@ function renderSidebar() {
   const users = [...S.conn.users.values()];
   if (S.conn.features & FEAT_EVENTS) box.append(eventsRow());
   const section = (title, kind) => {
-    const add = isAdmin() ? h('button', { title: `Add ${kind} channel`, onclick: (e) => { e.stopPropagation(); addChannel(kind); } }, '+') : null;
+    const add = canChannels() ? h('button', { title: `Add ${kind} channel`, onclick: (e) => { e.stopPropagation(); addChannel(kind); } }, '+') : null;
     const inVoice = users.filter((u) => u.voice != null).length;
     const unreadCh = S.conn.channels.filter((c) => c.kind === 'text' && S.chUnread.get(c.id)?.n && !isMutedCh(c.id)).length;
     const chip = kind === 'voice' ? (inVoice ? `${inVoice} in voice` : null) : unreadCh ? `${unreadCh} unread` : null;
@@ -926,6 +970,8 @@ function paintVoiceBar() {
   if (S.conn) {
     $$('.admin-only', $('#server-menu')).forEach((b) => (b.hidden = !isAdmin()));
     $$('.mod-only', $('#server-menu')).forEach((b) => (b.hidden = !isMod()));
+    $$('.chan-only', $('#server-menu')).forEach((b) => (b.hidden = !canChannels()));
+    $$('.invite-only', $('#server-menu')).forEach((b) => (b.hidden = !canInvite()));
     $$('.emoji-only', $('#server-menu')).forEach((b) => (b.hidden = !(S.conn.features & FEAT_EMOJI)));
     $$('.owner-only', $('#server-menu')).forEach((b) => (b.hidden = S.conn.role !== 'owner'));
     $$('.modtools-only', $('#server-menu')).forEach((b) => { if (!(S.conn.features & FEAT_MODTOOLS)) b.hidden = true; });
@@ -953,6 +999,7 @@ function paintVoiceBar() {
   }
   if (S.call) {
     // In a call: the bar is the call's (the server stays connected for text).
+    voiceOver();
     const cv = H.convs.get(S.call.conv);
     $('#voice-bar').hidden = false;
     $('#rec-bar').hidden = true;
@@ -969,7 +1016,7 @@ function paintVoiceBar() {
   if (!S.conn) {
     $('#voice-bar').hidden = true;
     $('#rec-bar').hidden = true;
-    if (S.listenOnly) { S.listenOnly = false; invoke('set_listen_only', { on: false }).catch(() => {}); }
+    voiceOver();
     paintWhisper();
     return;
   }
@@ -1078,9 +1125,26 @@ function renderMe() {
   $('#btn-deafen').classList.toggle('engaged', S.deafened);
 }
 
+/// Is the server's chat what's on screen? Not while you're in your chats, nor (on a phone)
+/// on the list of channels.
+const chatShown = () => S.view !== 'msgs' && !(document.body.classList.contains('phone') && document.body.dataset.pane === 'nav');
+/// Back at the channel (or private messages) you had open: what came in meanwhile is read
+/// now, with the "new messages" line before it. True if there was any.
+function seeOpenChat() {
+  if (!S.conn || !chatShown()) return false;
+  if (S.dmWith != null) return S.unread.delete(S.dmWith);
+  const id = S.textChannel;
+  if (id == null || !S.chUnread.get(id)) return false;
+  S.newSince = { ch: id, ts: chReadMarks()[chReadKey(id)] || 0 };
+  S.chUnread.delete(id);
+  markChRead(id);
+  return true;
+}
+
 function renderMain() {
   syncDraft();
   if (S.view === 'msgs') return renderConvMain();
+  if (seeOpenChat()) renderSidebar();
   $('#convo').hidden = true;
   $('#home').hidden = !!S.conn;
   const showStage = !!S.conn && !!watch;
@@ -1129,6 +1193,7 @@ function renderMessages() {
   $('#composer-input').placeholder = dm ? `Message @${title}` : `Message #${title}${slow ? ` · slow mode ${fmtSlow(slow)}${isMod() ? ' (not for you)' : ''}` : ''}`;
   const box = $('#messages');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  keepEdit(box);
   box.innerHTML = '';
   $('#e2e-badge').hidden = !dm;
   $('#btn-pins').hidden = dm || !(S.conn.features & FEAT_PINS);
@@ -1149,13 +1214,24 @@ function renderMessages() {
   for (const img of $$('img.img', box)) img.addEventListener('load', () => { if (box.scrollHeight - box.scrollTop - box.clientHeight < 400) box.scrollTop = box.scrollHeight; }, { once: true });
 }
 
+function dayLine(ts) {
+  const d = new Date(ts), now = new Date();
+  const text = d.toDateString() === now.toDateString() ? 'Today' : d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+  return h('div', { class: 'cv-day' }, h('span', {}, text));
+}
+
 // Message rows (the channel, or a thread) into a box.
 function msgRows(list, box, { dm = false, canEdit = false, chat2 = false, all = list, inThread = false } = {}) {
   const threads = !dm && (S.conn.features & FEAT_THREADS) !== 0;
   let prev = null;
+  let lastDay = '';
   for (const m of list) {
+    // A line at each new day (a thread is short: its replies say the date themselves).
+    const day = new Date(m.ts).toDateString();
+    if (!inThread && day !== lastDay) { box.append(dayLine(m.ts)); prev = null; }
+    lastDay = day;
     const cont = prev && prev.author_id === m.author_id && m.ts - prev.ts < 5 * 60_000 && !m.reply_to && !m.pinned;
-    const body = h('div', {}, h('div', { class: 'meta' }, dm ? h('b', {}, m.author_name) : nameEl('b', '', m.author_name, m.author_id), fmtTime(m.ts), m.pinned ? h('span', { class: 'pin-mark', title: `Pinned by ${m.pinned.by}` }, ' 📌') : null));
+    const body = h('div', {}, h('div', { class: 'meta' }, dm ? h('b', {}, m.author_name) : nameEl('b', '', m.author_name, m.author_id), inThread ? fmtWhen(m.ts) : fmtTime(m.ts), m.pinned ? h('span', { class: 'pin-mark', title: `Pinned by ${m.pinned.by}` }, ' 📌') : null));
     const mine = m.author_id === S.myId;
     if (canEdit && S.editing === m.id) {
       body.append(editBox(m));
@@ -1235,15 +1311,24 @@ const FEAT2_CHANOWNER = 1024;
 const ownsChannel = (id) => !!S.myId && chanOf(id)?.owner === S.myId;
 function canPin(channel) {
   if (!((S.conn.features2 || 0) & FEAT2_CHANOWNER) || isMod() || ownsChannel(channel)) return true;
-  const mine = S.roster?.find((x) => x.id === S.myId)?.roles || [];
-  return (S.conn.roles || []).some((r) => mine.includes(r.id) && r.perms & 32);
+  return hasPerm(32);
 }
 /// On a stage only admins, moderators and people invited up are heard.
 const canSpeak = (u) => !chanOf(u?.voice)?.stage || u.role === 'admin' || u.role === 'owner' || u.moderator || u.speaker;
 
 // ---------- threads ----------
 // A side conversation off one message, in a panel on the right.
+const threadDrafts = new Map(); // thread -> what you were typing in it
+let threadAt = null;
 function openThread(m) {
+  const at = `${S.conn.serverId}:${m.id}`;
+  if (threadAt !== at) {
+    const ta = $('#thread-input');
+    if (threadAt && ta.value.trim()) threadDrafts.set(threadAt, ta.value);
+    else threadDrafts.delete(threadAt);
+    ta.value = threadDrafts.get(at) || '';
+    threadAt = at;
+  }
   S.thread = { channel: m.channel, id: m.id };
   send({ t: 'thread', channel: m.channel, id: m.id });
   renderMain();
@@ -1264,6 +1349,7 @@ function renderThread() {
   const replies = all.filter((x) => x.thread === t.id).sort((a, b) => a.ts - b.ts);
   const box = $('#thread-msgs');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  keepEdit(box);
   box.innerHTML = '';
   const opts = { canEdit: (S.conn.features & FEAT_EDIT) !== 0, chat2: (S.conn.features & FEAT_CHAT2) !== 0, all, inThread: true };
   msgRows([root], box, opts);
@@ -1624,7 +1710,13 @@ function openNotifySettings() {
 
 // Notifications: a short chime and, when Watchflame isn't in front, a Windows pop-up.
 let audioCtx = null;
+const dnd = () => S.settings?.status === 'dnd';
+/// A Windows notification, unless you're on Do Not Disturb.
+function popUp(n) {
+  if (!dnd()) invoke('notify', n).catch(() => {});
+}
 function chime() {
+  if (dnd()) return;
   try {
     audioCtx ||= new AudioContext();
     const t = audioCtx.currentTime;
@@ -1768,14 +1860,38 @@ function presClass(u) {
   return u.status === 'idle' ? 'idle' : u.status === 'dnd' ? 'dnd' : 'on';
 }
 
+/// The messages are drawn anew when something comes in: what's being typed in an edit box
+/// (`where` it's in) is put away before that, and `editText` puts it back.
+let editKept = null;
+function keepEdit(where) {
+  const ta = where?.querySelector('textarea[data-edit]');
+  // (One that was only just drawn hasn't got its focus back yet: as it was before that.)
+  if (ta) editKept = ta.kept || { id: ta.dataset.edit, text: ta.value, from: ta.selectionStart, to: ta.selectionEnd, focus: document.activeElement === ta };
+}
+function editText(ta, id, text) {
+  const k = editKept?.id === id ? editKept : null;
+  editKept = null;
+  ta.dataset.edit = id;
+  ta.value = k ? k.text : text;
+  ta.kept = k || { id, text, from: text.length, to: text.length, focus: true };
+  setTimeout(() => {
+    ta.kept = null;
+    if (!ta.isConnected) return;
+    ta.dispatchEvent(new Event('input'));
+    if (k && !k.focus) return; // you were typing somewhere else
+    ta.focus({ preventScroll: !!k });
+    ta.setSelectionRange(k ? k.from : ta.value.length, k ? k.to : ta.value.length);
+  }, 0);
+}
+
 function editBox(m) {
   const ta = h('textarea', { class: 'edit-box', rows: 1 }, m.text);
-  ta.value = m.text;
-  const done = () => { S.editing = null; renderMessages(); };
+  const done = () => { S.editing = null; renderMessages(); editKept = null; };
   const save = () => {
     const text = ta.value.trim();
     if (text === m.text) return done();
     if (!text && !m.image) return deleteMessage(m, true);
+    if (S.reconnect) return toast("You're not connected to this server right now. Your change is still here: save it once you're back.", true);
     send({ t: 'edit_text', channel: m.channel, id: m.id, text });
     done();
   };
@@ -1785,7 +1901,7 @@ function editBox(m) {
   };
   const fit = () => { ta.style.height = 'auto'; ta.style.height = `${ta.scrollHeight}px`; };
   ta.oninput = fit;
-  setTimeout(() => { fit(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
+  editText(ta, m.id, m.text);
   return h('div', {}, ta, h('div', { class: 'muted small' }, 'Enter to save · Esc to cancel'));
 }
 
@@ -1850,7 +1966,7 @@ function playingNow() {
         h('div', { class: 'np-name', title: g.name }, `🎮 ${g.name}`),
         ...[...rooms].map(([v, ppl]) => {
           const ch = v >= 0 ? c.channels.find((x) => x.id === v) : null;
-          const join = ch && v !== myVoice ? h('button', { class: 'small', title: `Join ${ch.name}`, onclick: (e) => { e.stopPropagation(); send({ t: 'join_voice', channel: v }); } }, 'Join') : null;
+          const join = ch && v !== myVoice ? h('button', { class: 'small', title: `Join ${ch.name}`, onclick: (e) => { e.stopPropagation(); joinVoice(v); } }, 'Join') : null;
           return h('div', { class: 'np-room' },
             h('span', { class: 'np-where muted small' }, ch ? `🔊 ${ch.name}` : 'Not in voice'),
             h('span', { class: 'np-ppl' }, ...ppl.map((u) => h('span', { title: u.name }, avatar(u.name, u.id)))),
@@ -2011,6 +2127,7 @@ const STEADY_MS = 30_000;
 let lastBack = null; // { serverId, attempt, at }: the last time it got back in
 
 function startReconnect(reason) {
+  sentLost();
   endScreens();
   const c = S.conn;
   const again = lastBack && lastBack.serverId === c.serverId && Date.now() - lastBack.at < STEADY_MS;
@@ -2067,7 +2184,8 @@ async function tryReconnect() {
     endReconnect();
     onWelcome(w, at);
     if (images) for (const [k, v] of images) if (v) S.images.set(k, v);
-    if (r.voice != null && S.conn.channels.some((c) => c.id === r.voice)) joinVoice(r.voice);
+    askLost();
+    if (r.voice != null && !S.call && !H.callConnecting && S.conn.channels.some((c) => c.id === r.voice)) joinVoice(r.voice);
     if (cached?.length && S.textChannel === at.text && !S.messages.get(at.text)?.length) { S.messages.set(at.text, cached); renderMain(); }
     if (!r.starting) toast(`Reconnected to ${S.conn.serverName}.`);
     renderAll();
@@ -2109,6 +2227,7 @@ function cancelReconnect(goHome = true) {
     S.textChannel = null;
     S.dmWith = null;
     syncDraft();
+    dropUploads();
     clearAttach();
   }
   renderAll();
@@ -2143,6 +2262,7 @@ async function connect(target, password = null, woke = false) {
   const mine = S.connecting = {}; // (this attempt, to tell it from a later one)
   renderMe();
   const from = S.view;
+  endScreens(); // the server you leave takes its shares and videos with it
   try {
     const welcome = await connectInvoke({ target, password });
     // Went to your chats while it connected: you stay there.
@@ -2356,9 +2476,18 @@ function onWelcome(w, back = null) {
   };
   S.messages = new Map();
   S.dms = new Map();
-  S.unread = new Map();
   S.images = new Map();
   S.dmWith = null;
+  S.together = new Map();
+  S.typing = new Map();
+  if (!same) {
+    // Channel ids are each server's own: nothing about another server's carries over.
+    S.unread = new Map();
+    S.chUnread = new Map();
+    S.newSince = null;
+    S.editing = null;
+    S.tgOpen = false;
+  }
   S.roster = w.members || [];
   S.serverIcon = w.icon || null;
   S.net = new Map();
@@ -2367,12 +2496,15 @@ function onWelcome(w, back = null) {
   S.emojis = [];
   S.thread = null;
   if (!same) { S.textChannel = null; syncDraft(); }
-  recWas = false;
+  finishRecording();
   voiceFlagsSent = '';
+  lastPans = '';
   if ((w.features || 0) & FEAT_RECORD && noRecord()) send({ t: 'set_no_record', on: true });
   $('#vb-sounds').hidden = !((w.features || 0) & FEAT_SOUNDS);
   // A picture waiting to be sent stays; an upload doesn't survive the drop.
-  if (!back || !same || S.upload) clearAttach();
+  const wasFile = !!S.upload; // (in this channel; one going up in another doesn't matter here)
+  dropUploads();
+  if (wasFile || !back || !same) clearAttach();
   S.speaking.clear();
   const text = w.channels.find((c) => c.kind === 'text' && c.id === back?.text) || w.channels.find((c) => c.kind === 'text');
   S.textChannel = null;
@@ -2450,6 +2582,7 @@ async function disconnect() {
   S.textChannel = null;
   S.dmWith = null;
   syncDraft();
+  dropUploads();
   clearAttach();
   renderAll();
 }
@@ -2458,7 +2591,81 @@ async function disconnect() {
 const ASKED_AGAIN = new Set(['history', 'typing', 'get_image', 'get_avatar', 'get_sound', 'pins', 'thread', 'list_members', 'list_invites', 'get_audit', 'get_ai', 'get_admin_info', 'get_integrations', 'file_text', 'join_voice', 'leave_voice']);
 const OFFLINE = "You're not connected to this server right now, so that didn't go through. Try again once you're back.";
 let offlineSaid = 0;
-function send(msg) {
+// Messages the server hasn't shown back yet. A connection can be dead for a while before
+// anyone notices, and what you send then is lost: once you're back, whatever didn't arrive
+// goes out again. One the server refuses goes back in the message box.
+const sentBox = []; // { serverId, msg, after, at, lost, refused, back }
+/// Lost longer ago than this, it isn't sent by itself any more: you get it back to look at.
+const LOST_STALE = 10 * 60_000;
+/// `after`: what's there up to then is older than it.
+function noteSent(msg, after = 0) {
+  const now = Date.now();
+  while (sentBox.length && !sentBox[0].lost && now - sentBox[0].at > 120_000) sentBox.shift();
+  const arr = S.messages.get(msg.channel) || [];
+  sentBox.push({ serverId: S.conn?.serverId, msg, after: arr.reduce((a, x) => Math.max(a, x.ts), after), at: now });
+}
+const isSent = (e, x) => x.author_id === S.myId && (x.text || '') === (e.msg.text || '').trim() && x.ts > e.after && (x.thread || null) === (e.msg.thread || null) && !!x.image === !!e.msg.image;
+/// One of yours showed up: it arrived.
+function gotSent(x) {
+  const i = sentBox.findIndex((e) => e.serverId === S.conn?.serverId && e.msg.channel === x.channel && isSent(e, x));
+  if (i < 0) return;
+  const [e] = sentBox.splice(i, 1);
+  // (An error about something else had put it back.)
+  if (e.back && e.back.value === e.msg.text) { e.back.value = ''; e.back.dispatchEvent(new Event('input')); }
+}
+/// The server said no right after you sent something: your text isn't lost.
+function sentRefused() {
+  const e = sentBox.findLast((x) => x.serverId === S.conn?.serverId && !x.refused && Date.now() - x.at < 5000);
+  if (!e) return;
+  e.refused = true; // yours to send again
+  e.back = putBack(`${e.serverId}:${e.msg.channel}`, e.msg);
+}
+/// Puts a message that didn't go out back where you typed it. Returns the box, if it's on screen.
+function putBack(place, msg) {
+  if (msg.thread) {
+    const at = `${place.split(':')[0]}:${msg.thread}`;
+    const ta = $('#thread-input');
+    if (threadAt !== at) { if (!threadDrafts.has(at)) threadDrafts.set(at, msg.text); return null; }
+    if (ta.value.trim()) return null;
+    ta.value = msg.text;
+    return ta;
+  }
+  if (chatPlace() !== place || draftAt !== place) {
+    if (!drafts.has(place)) drafts.set(place, { text: msg.text || '', image: msg.image && !msg.image.startsWith('data:audio/') ? msg.image : null });
+    return null;
+  }
+  const box = $('#composer-input');
+  if (box.value.trim() || S.attach) return null;
+  box.value = msg.text || '';
+  if (msg.image && !msg.image.startsWith('data:audio/') && !msg.file) showAttach(msg.image);
+  box.dispatchEvent(new Event('input'));
+  return box;
+}
+/// The connection dropped: what hadn't shown up may not have arrived.
+function sentLost() {
+  for (const e of sentBox) if (e.serverId === S.conn?.serverId && !e.refused && Date.now() - e.at < 90_000) e.lost = true;
+}
+/// Back on: looks at what did arrive (the answers come to `sentCheck`).
+function askLost() {
+  const lost = sentBox.filter((e) => e.lost && e.serverId === S.conn?.serverId);
+  for (const ch of new Set(lost.filter((e) => !e.msg.thread).map((e) => e.msg.channel))) send({ t: 'history', channel: ch });
+  for (const id of new Set(lost.filter((e) => e.msg.thread).map((e) => e.msg.thread))) send({ t: 'thread', channel: lost.find((e) => e.msg.thread === id).msg.channel, id });
+}
+function sentCheck(channel, thread, msgs) {
+  const mine = sentBox.filter((e) => e.lost && e.serverId === S.conn?.serverId && e.msg.channel === channel && (e.msg.thread || null) === thread);
+  if (!mine.length) return;
+  const have = [...msgs];
+  const newest = msgs.reduce((a, x) => Math.max(a, x.ts), 0);
+  for (const e of mine) {
+    sentBox.splice(sentBox.indexOf(e), 1);
+    const i = have.findIndex((x) => isSent(e, x));
+    if (i >= 0) have.splice(i, 1);
+    else if (Date.now() - e.at > LOST_STALE) putBack(`${e.serverId}:${channel}`, e.msg);
+    else send(e.msg, newest);
+  }
+}
+
+function send(msg, after) {
   if (S.reconnect) {
     if (!ASKED_AGAIN.has(msg.t) && Date.now() - offlineSaid > 3000) {
       offlineSaid = Date.now();
@@ -2466,7 +2673,7 @@ function send(msg) {
     }
     return Promise.resolve();
   }
-  if (msg.t === 'send_text') wrBump('messages');
+  if (msg.t === 'send_text') { wrBump('messages'); noteSent(msg, after); }
   return invoke('send', { msg }).catch((e) => toast(errText(e), true));
 }
 
@@ -2488,7 +2695,11 @@ function voiceTrack() {
     VS = null;
     done.end = done.left;
     wrNight(done);
-    if (recapOn() && done.end - done.start >= 5 * 60000 && done.people.size) showRecap(done);
+    if (recapOn() && done.end - done.start >= 5 * 60000 && done.people.size) {
+      // Not over something you have open.
+      if ($('#modal-root').hidden) showRecap(done);
+      else toastAction('Your voice recap is ready.', 'Show', () => showRecap(done), 15000);
+    }
   }
   if (here == null) return;
   if (VS) VS.left = null;
@@ -2577,10 +2788,10 @@ async function clipThumb(blob) {
 async function postClip(clip, channel, text) {
   if (!S.conn) return toast('Connect to the server first.', true);
   openText(channel);
+  const server = S.conn.serverId;
   const thumb = await clipThumb(clip.blob);
-  const p = startUpload(new File([clip.blob], clip.name, { type: 'video/mp4' }));
-  if (S.upload) S.upload.pending = { t: 'send_text', channel, text, image: thumb };
-  await p;
+  if (S.conn?.serverId !== server) return;
+  await startUpload(new File([clip.blob], clip.name, { type: 'video/mp4' }), channel, { t: 'send_text', channel, text, image: thumb });
 }
 /// Where a clip goes: the text channel you have open, else #clips, else the first one.
 function clipChannel() {
@@ -2619,7 +2830,7 @@ function showRecap(v) {
         : v.games.size ? h('div', { class: 'recap-games' }, ...[...v.games].map((g) => h('span', { class: 'recap-game' }, `🎮 ${g}`))) : '',
       ...(() => {
         const hl = recapHighlights(v);
-        return hl.length ? [h('h4', {}, 'Highlights'), ...hl.map(([ico, what, much, m]) => h('div', { class: `recap-hl${m ? ' link' : ''}`, onclick: m ? () => { $('#modal-root').hidden = true; jumpTo(m.channel, m.id); } : null },
+        return hl.length ? [h('h4', {}, 'Highlights'), ...hl.map(([ico, what, much, m]) => h('div', { class: `recap-hl${m ? ' link' : ''}`, onclick: m ? () => { closeModal(); jumpTo(m.channel, m.id); } : null },
           h('span', { class: 'recap-hl-ico' }, ico), h('span', { class: 'grow' }, what), h('span', { class: 'muted small' }, much)))] : [];
       })(),
       ...(clips.length ? [h('h4', {}, 'Clips you saved')] : []),
@@ -2650,7 +2861,7 @@ function openClips() {
       const q = find.value.trim().toLowerCase();
       const rows = msgs.filter((x) => !q || `${x.file.name} ${x.author_name} ${chName(x.channel)} ${x.text}`.toLowerCase().includes(q));
       grid.replaceChildren(...(rows.length ? rows.map((x) => h('div', { class: 'clip-card' },
-        h('div', { class: `clip-thumb${x.image ? ' pic' : ''}`, title: 'Go to the message', onclick: () => { $('#modal-root').hidden = true; jumpTo(x.channel, x.id); } }, x.image && !x.image.startsWith('data:audio/') ? imageEl(x.image) : '🎬'),
+        h('div', { class: `clip-thumb${x.image ? ' pic' : ''}`, title: 'Go to the message', onclick: () => { closeModal(); jumpTo(x.channel, x.id); } }, x.image && !x.image.startsWith('data:audio/') ? imageEl(x.image) : '🎬'),
         h('div', { class: 'clip-name', title: x.file.name }, x.file.name.replace(/\.[^.]+$/, '')),
         h('div', { class: 'muted small' }, `${x.author_name} · #${chName(x.channel)} · ${fmtAgo(x.ts)}`),
         x.text ? h('div', { class: 'clip-text small' }, x.text) : null,
@@ -2720,6 +2931,7 @@ function onSquadRoom(m) {
   SQUAD.room = { channel: m.channel, game: want.game, back: want.from };
   SQUAD.goneAt = 0;
   joinVoice(m.channel);
+  if (S.call) return; // (it asks first)
   const ch = c.channels.find((x) => x.id === m.channel);
   toast(`Joined ${ch?.name || 'the game room'}. ${squadBackOn() ? "When your game closes you'll go back to where you were." : ''}`, false, 5000);
 }
@@ -2727,7 +2939,7 @@ function onSquadRoom(m) {
 function joinVoice(id) {
   if (me()?.voice === id) return;
   // The mic is the call's while you're in one.
-  if (S.call) return confirmAction('Leave your call?', 'Joining a voice channel hangs up your call.', async () => { await hangUp(); send({ t: 'join_voice', channel: id }); });
+  if (S.call || H.callConnecting) return confirmAction('Leave your call?', 'Joining a voice channel hangs up your call.', async () => { await hangUp(); send({ t: 'join_voice', channel: id }); });
   send({ t: 'join_voice', channel: id });
 }
 
@@ -2736,7 +2948,7 @@ function openDm(id, stay = false) {
   if (!S.conn || id === S.myId) return;
   if (!stay) S.view = null;
   S.dmWith = id;
-  if (S.view !== 'msgs') S.unread.delete(id);
+  if (chatShown()) S.unread.delete(id);
   if (!stay) setReply(null);
   if (!S.dms.has(id)) {
     S.dms.set(id, []);
@@ -2786,7 +2998,7 @@ function newMessagesLine(box, id, n, since, mark) {
 /// `stay`: see openDm.
 function openText(id, stay = false) {
   if (!stay) S.view = null;
-  const seen = S.view !== 'msgs';
+  const seen = chatShown();
   // Where you'd read up to: the line goes before the first message after that.
   const since = chReadMarks()[chReadKey(id)];
   S.newSince = since && id !== S.textChannel ? { ch: id, ts: since } : S.newSince?.ch === id ? S.newSince : null;
@@ -2817,17 +3029,19 @@ function syncDraft() {
   if (at === draftAt) return false;
   const input = $('#composer-input');
   if (draftAt != null) {
-    // (While a file uploads, a picture saved here waits: see below.)
-    const image = S.attach || (S.upload && drafts.get(draftAt)?.image) || null;
+    const image = S.attach;
     if (input.value.trim() || image) drafts.set(draftAt, { text: input.value, image });
     else drafts.delete(draftAt);
   }
   draftAt = at;
   const d = drafts.get(at);
   input.value = d?.text || '';
-  // (An upload belongs to its channel already, and goes on.)
-  if (S.attach) clearAttach();
-  if (d?.image && !S.upload) showAttach(d.image);
+  // (An upload belongs to its channel, and goes on while you're elsewhere.)
+  S.attach = null;
+  S.upload = uploads.get(at) || null;
+  $('#attach').hidden = true;
+  if (S.upload) paintUpload();
+  else if (d?.image) showAttach(d.image);
   input.style.height = 'auto';
   if (input.value) input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
   $('#mention-pop').hidden = true;
@@ -2881,15 +3095,23 @@ function onServerMsgInner(m) {
         else if (isMod()) {
           const body = `${m.user.name} is waiting to join 🔊 ${room}.`;
           toastAction(body, 'Let in', () => send({ t: 'admit', session: m.user.session, allow: true }), 30000);
-          invoke('notify', { title: c.serverName, body }).catch(() => {});
+          popUp({ title: c.serverName, body });
           uiSound('join');
         }
       }
       c.users.set(m.user.session, m.user);
+      // During a call the shares and videos are the call's (whose session numbers are its own).
+      if (S.call) {
+        // Moved into voice here meanwhile: you're not listening, so you're not in it.
+        if (m.user.session === c.session && m.user.voice != null) send({ t: 'leave_voice' });
+      } else {
       if (watch?.sharer === m.user.session && (!m.user.screen || m.user.voice !== me()?.voice)) stopWatch(`${m.user.name} stopped sharing.`);
       if (watch?.sharer === (m.user.session | CAM_BIT) && (!m.user.cam || m.user.voice !== me()?.voice)) stopWatch(`${m.user.name} turned their camera off.`);
       if (m.user.session === c.session && m.user.voice == null) { if (camShare) stopShare(camShare); if (share && !share.replayOnly) stopShare(share); }
       if (m.user.session === c.session && watch && m.user.voice !== c.users.get(watch.sharer & ~CAM_BIT)?.voice) stopWatch();
+      }
+      // Out of the channel: its video together stops here too, whatever is on the screen.
+      if (m.user.session === c.session && was?.voice !== m.user.voice && !S.together?.get(m.user.voice)) syncTogether(null);
       if (m.user.session === c.session) c.role = m.user.role;
       if (m.user.game !== was?.game) setTimeout(squadCheck, 50);
       if (m.user.session === c.session || m.user.voice === me()?.voice || was?.voice === me()?.voice) setTimeout(voiceTrack, 0);
@@ -2900,7 +3122,7 @@ function onServerMsgInner(m) {
     }
     case 'user_left':
       if (me()?.voice != null && c.users.get(m.session)?.voice === me()?.voice && m.session !== c.session) uiSound('leave');
-      if (watch && (watch.sharer & ~CAM_BIT) === m.session) stopWatch(`${c.users.get(m.session)?.name || 'They'} left.`);
+      if (!S.call && watch && (watch.sharer & ~CAM_BIT) === m.session) stopWatch(`${c.users.get(m.session)?.name || 'They'} left.`);
       c.users.delete(m.session);
       S.speaking.delete(m.session);
       renderSidebar();
@@ -2938,13 +3160,16 @@ function onServerMsgInner(m) {
     }
     case 'dm': {
       const other = m.msg.from_id === S.myId ? m.msg.to_id : m.msg.from_id;
+      // Someone you blocked: nothing of theirs shows, here either.
+      if (H.blocked.has(other) && m.msg.from_id !== S.myId) break;
       if (!S.dms.has(other)) S.dms.set(other, []);
       S.dms.get(other).push(m.msg);
-      if (S.dmWith === other && document.hasFocus()) renderMessages();
+      if (S.dmWith === other && chatShown() && document.hasFocus()) renderMessages();
       else if (m.msg.from_id !== S.myId) {
-        if (S.dmWith === other) renderMessages();
+        const open = S.dmWith === other && chatShown();
+        if (open) renderMessages();
         else S.unread.set(other, (S.unread.get(other) || 0) + 1);
-        if (S.dmWith !== other) toast(`New message from ${m.msg.from_name}`);
+        if (!open) toast(`New message from ${m.msg.from_name}`);
         alertUser(`Private message from ${m.msg.from_name}`, 'Open Watchflame to read it.', noteTag());
       }
       renderSidebar();
@@ -2952,6 +3177,7 @@ function onServerMsgInner(m) {
       break;
     }
     case 'dm_history': {
+      if (H.blocked.has(m.with)) m.msgs = m.msgs.filter((x) => x.from_id === S.myId);
       const pending = (S.dms.get(m.with) || []).filter((x) => !m.msgs.some((y) => y.ts === x.ts && y.from_id === x.from_id));
       S.dms.set(m.with, [...m.msgs, ...pending]);
       if (S.dmWith === m.with) renderMessages();
@@ -2968,6 +3194,7 @@ function onServerMsgInner(m) {
       saveSnapSoon();
       const arr = S.messages.get(m.msg.channel);
       if (arr) arr.push(m.msg);
+      if (m.msg.author_id === S.myId) gotSent(m.msg);
       if (m.msg.thread && c.features & FEAT_THREADS) {
         // A thread reply: shown in the thread, and only a mention or a reply in your own thread alerts you.
         if (S.thread?.id === m.msg.thread) renderThread();
@@ -2979,7 +3206,7 @@ function onServerMsgInner(m) {
         break;
       }
       S.typing.get(m.msg.channel)?.forEach((_, sess) => { if (c.users.get(sess)?.id === m.msg.author_id) S.typing.get(m.msg.channel).delete(sess); });
-      const viewing = m.msg.channel === S.textChannel && S.dmWith == null;
+      const viewing = m.msg.channel === S.textChannel && S.dmWith == null && chatShown();
       if (viewing) { markChRead(m.msg.channel, m.msg.ts); renderMessages(); }
       if (m.msg.author_id !== S.myId) {
         const mention = mentionsMe(m.msg, arr);
@@ -3031,7 +3258,7 @@ function onServerMsgInner(m) {
       break;
     case 'admitted':
       // Let in from the waiting room: join now.
-      send({ t: 'join_voice', channel: m.channel });
+      joinVoice(m.channel);
       break;
     case 'admin_info':
       window.dispatchEvent(new CustomEvent('wf-admin', { detail: m }));
@@ -3166,6 +3393,7 @@ function onServerMsgInner(m) {
       break;
     }
     case 'thread': {
+      sentCheck(m.channel, m.id, m.msgs);
       const arr = S.messages.get(m.channel);
       if (arr) {
         const have = new Set(arr.map((x) => x.id));
@@ -3182,6 +3410,7 @@ function onServerMsgInner(m) {
     }
     case 'history':
       saveSnapSoon();
+      sentCheck(m.channel, null, m.msgs);
       // Keep thread replies already loaded (history leaves them out).
       if (c.features & FEAT_THREADS) for (const x of S.messages.get(m.channel) || []) if (x.thread) m.msgs.push(x);
       S.messages.set(m.channel, m.msgs);
@@ -3211,6 +3440,7 @@ function onServerMsgInner(m) {
       window.dispatchEvent(new CustomEvent('wf-members', { detail: m.members }));
       break;
     case 'error':
+      sentRefused();
       toast(m.message, true);
       break;
     case 'kicked':
@@ -3308,7 +3538,7 @@ function eventForm(e = null) {
     const title = h('input', { type: 'text', maxlength: 80, value: e?.title || '', placeholder: 'Game night' });
     const when = h('input', { type: 'datetime-local', value: local(start) });
     const chan = h('select', {}, h('option', { value: '' }, 'No voice channel'), ...S.conn.channels.filter((c) => c.kind === 'voice').map((c) => h('option', { value: c.id }, c.name)));
-    chan.value = e?.channel != null ? String(e.channel) : String(S.conn.channels.find((c) => c.kind === 'voice')?.id ?? '');
+    chan.value = e?.channel != null ? String(e.channel) : e ? '' : String(S.conn.channels.find((c) => c.kind === 'voice')?.id ?? '');
     const note = h('textarea', { maxlength: 500, rows: 3, placeholder: 'What are we playing? (optional)' }, e?.note || '');
     const weekly = h('input', { type: 'checkbox' });
     weekly.checked = !!e?.weekly;
@@ -3319,7 +3549,7 @@ function eventForm(e = null) {
       const t = new Date(when.value).getTime();
       if (!title.value.trim()) return title.focus();
       if (!t) return when.focus();
-      send({ t: 'event_save', id: e?.id || null, title: title.value.trim(), when: t, note: note.value.trim(), channel: chan.value === '' ? null : Number(chan.value), weekly: weekly.checked, minutes: Number(length.value) });
+      send({ t: 'event_save', id: e?.id || null, title: title.value.trim(), when: t, note: note.value.trim(), channel: chan.value === '' ? null : Number(chan.value), weekly: weekly.checked, minutes: Number(length.value), clock: weekly.checked ? clockChanges(t) : [] });
       close();
       openEvents();
     };
@@ -3330,6 +3560,22 @@ function eventForm(e = null) {
       h('div', { class: 'modal-actions' }, h('button', { 'data-close': '' }, 'Cancel'), h('button', { class: 'primary', onclick: save }, e ? 'Save' : 'Create')));
     setTimeout(() => title.focus(), 0);
   }, true);
+}
+
+/// When the clocks here change from `from` on, as [ms, minutes]: a weekly event stays at
+/// the same time of day through them.
+function clockChanges(from, years = 10) {
+  const off = (ms) => -new Date(ms).getTimezoneOffset();
+  const out = [];
+  for (let a = from, end = from + years * 366 * 86400_000; a < end; a += 86400_000) {
+    const was = off(a), now = off(a + 86400_000);
+    if (was === now) continue;
+    let lo = a, hi = a + 86400_000;
+    while (hi - lo > 60_000) { const mid = Math.floor((lo + hi) / 2); if (off(mid) === was) lo = mid; else hi = mid; }
+    out.push([Math.floor(hi / 60_000) * 60_000, now - was]);
+    if (out.length >= 40) break;
+  }
+  return out;
 }
 
 // ---------- calendar invites ----------
@@ -3346,6 +3592,23 @@ function eventCalendar(e) {
 function icsText(e) {
   const { start, end, where, details } = eventCalendar(e);
   const z = (d) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  // Every week at the same time of day here: with this zone and when its clocks change.
+  const zone = e.weekly ? Intl.DateTimeFormat().resolvedOptions().timeZone : null;
+  const at = (ms, min) => z(new Date(ms + min * 60_000)).replace('Z', '');
+  const hm = (min) => `${min < 0 ? '-' : '+'}${String(Math.floor(Math.abs(min) / 60)).padStart(2, '0')}${String(Math.abs(min) % 60).padStart(2, '0')}`;
+  const zoneLines = [];
+  if (zone) {
+    const begin = e.when - 366 * 86400_000;
+    let off = -new Date(begin).getTimezoneOffset();
+    zoneLines.push('BEGIN:VTIMEZONE', `TZID:${zone}`, 'BEGIN:STANDARD', `DTSTART:${at(begin, off)}`, `TZOFFSETFROM:${hm(off)}`, `TZOFFSETTO:${hm(off)}`, 'END:STANDARD');
+    for (const [ms, by] of clockChanges(begin)) {
+      const part = by > 0 ? 'DAYLIGHT' : 'STANDARD';
+      zoneLines.push(`BEGIN:${part}`, `DTSTART:${at(ms, off)}`, `TZOFFSETFROM:${hm(off)}`, `TZOFFSETTO:${hm(off + by)}`, `END:${part}`);
+      off += by;
+    }
+    zoneLines.push('END:VTIMEZONE');
+  }
+  const when = (d) => (zone ? `;TZID=${zone}:${at(d.getTime(), -d.getTimezoneOffset())}` : `:${z(d)}`);
   const esc = (t) => String(t).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
   // Lines longer than 75 bytes fold onto the next line, which starts with a space.
   const fold = (line) => {
@@ -3360,11 +3623,12 @@ function icsText(e) {
   };
   return [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Watchflame//Events//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+    ...zoneLines,
     'BEGIN:VEVENT',
     `UID:${e.id}@watchflame.net`,
     `DTSTAMP:${z(new Date())}`,
-    `DTSTART:${z(start)}`,
-    `DTEND:${z(end)}`,
+    `DTSTART${when(start)}`,
+    `DTEND${when(end)}`,
     `SUMMARY:${esc(e.title)}`,
     `LOCATION:${esc(where)}`,
     `DESCRIPTION:${esc(details)}`,
@@ -3380,7 +3644,7 @@ function calendarMenu(ev, e) {
   const iso = (d) => d.toISOString().replace(/\.\d+/, '');
   const q = (o) => Object.entries(o).filter(([, v]) => v != null).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
   const open = (url) => invoke('open_link', { url }).catch((er) => toast(errText(er), true));
-  const google = `https://calendar.google.com/calendar/render?${q({ action: 'TEMPLATE', text: e.title, dates: `${z(start)}/${z(end)}`, details, location: where, recur: e.weekly ? 'RRULE:FREQ=WEEKLY' : null })}`;
+  const google = `https://calendar.google.com/calendar/render?${q({ action: 'TEMPLATE', text: e.title, dates: `${z(start)}/${z(end)}`, details, location: where, recur: e.weekly ? 'RRULE:FREQ=WEEKLY' : null, ctz: e.weekly ? Intl.DateTimeFormat().resolvedOptions().timeZone : null })}`;
   const outlook = (host) => `https://${host}/calendar/0/deeplink/compose?${q({ path: '/calendar/action/compose', rru: 'addevent', subject: e.title, startdt: iso(start), enddt: iso(end), body: details, location: where })}`;
   const saveIcs = async () => {
     const safe = e.title.replace(/[^\w\- ]+/g, '').trim() || 'event';
@@ -3423,7 +3687,7 @@ function checkEventReminders() {
         const ch = e.channel != null ? S.conn.channels.find((c) => c.id === e.channel) : null;
         const there = ch ? [...S.conn.users.values()].filter((u) => u.voice === ch.id && u.session !== S.conn.session).map((u) => u.name) : [];
         const body = `${e.title} ${label}${ch ? ` in 🔊 ${ch.name}` : ''}.${there.length ? (there.length === 1 ? ` ${nameList(there)} is already there.` : ` ${nameList(there)} are already there.`) : ''}`;
-        invoke('notify', { title: S.conn.serverName, body, tag: noteTag() }).catch(() => {});
+        popUp({ title: S.conn.serverName, body, tag: noteTag() });
         // It already says who's there: no second "they're here" note for this one.
         if (there.length) done[`${e.id}:${e.when}:here`] = now;
         if (ch && me()?.voice !== ch.id) toastAction(body, 'Join voice', () => joinVoice(ch.id), 15000);
@@ -3446,7 +3710,7 @@ function checkEventReminders() {
     changed = true;
     const body = (there.length === 1 ? `${e.title}: ${nameList(there.map((u) => u.name))} is in 🔊 ${ch.name}.` : `${e.title}: ${nameList(there.map((u) => u.name))} are in 🔊 ${ch.name}.`);
     chime();
-    if (!document.hasFocus()) invoke('notify', { title: S.conn.serverName, body }).catch(() => {});
+    if (!document.hasFocus()) popUp({ title: S.conn.serverName, body });
     toastAction(body, 'Join voice', () => joinVoice(ch.id), 15000);
   }
   if (changed) {
@@ -3509,8 +3773,9 @@ function addSound() {
     if (f.size > 30 * 1024 * 1024) return toast('That file is too big. Pick a short sound clip.', true);
     const maxS = hasPlus() ? 15 : 5;
     let pcm;
+    const ctx = new AudioContext();
     try {
-      const buf = await new AudioContext().decodeAudioData(await f.arrayBuffer());
+      const buf = await ctx.decodeAudioData(await f.arrayBuffer());
       const secs = Math.min(buf.duration, maxS);
       const off = new OfflineAudioContext(1, Math.ceil(secs * 48000), 48000);
       const src = off.createBufferSource();
@@ -3522,7 +3787,7 @@ function addSound() {
       if (buf.duration > maxS) for (let i = 0; i < 2400; i++) pcm[pcm.length - 1 - i] *= i / 2400;
     } catch {
       return toast("That file couldn't be read as sound.", true);
-    }
+    } finally { ctx.close().catch(() => {}); }
     const base = f.name.replace(/\.[^.]+$/, '').slice(0, 32);
     const name = await prompt2({ title: 'Add a sound', label: 'Name', value: base, ok: 'Add', note: `${(pcm.length / 48000).toFixed(1)} seconds${pcm.length / 48000 >= maxS ? ` (cut to ${maxS} s)` : ''}. Tip: start the name with an emoji, like "📯 airhorn".` });
     if (!name?.trim()) return;
@@ -3543,9 +3808,26 @@ function addSound() {
 // channel talks, and leaves people who opted out out of recordings.
 let voiceFlagsSent = '';
 let recWas = false;
+let recServer = null; // where it's being recorded: its notes go nowhere else
 let trackNamesSent = '';
 let recSeen = '';
 const noRecord = () => localStorage.getItem('wf-no-record') === '1';
+/// You're out of the server's voice (a call, or no server): its stage no longer keeps your
+/// mic off, and a recording that was going is finished and shown.
+function voiceOver() {
+  if (S.listenOnly) { S.listenOnly = false; invoke('set_listen_only', { on: false }).catch(() => {}); }
+  voiceFlagsSent = '';
+  lastPans = '';
+  finishRecording();
+}
+function finishRecording() {
+  if (!recWas) return;
+  recWas = false;
+  trackNamesSent = '';
+  clearTimeout(recLimit.warn); clearTimeout(recLimit.stop);
+  const server = recServer;
+  invoke('record_stop').then((r) => { if (r) recordingSaved({ ...r, server }); }).catch(() => {});
+}
 function syncVoiceExtras() {
   const c = S.conn;
   if (!c) return;
@@ -3561,8 +3843,10 @@ function syncVoiceExtras() {
   // My own recording follows what the server says, so it only runs while everyone can see it.
   const rec = !!me()?.recording;
   if (rec !== recWas) {
-    recWas = rec;
-    if (rec) {
+    if (!rec) finishRecording();
+    else {
+      recWas = true;
+      recServer = c.serverId;
       const ch = c.channels.find((x) => x.id === v)?.name || 'voice';
       const d = new Date();
       const pad = (n) => String(n).padStart(2, '0');
@@ -3578,9 +3862,6 @@ function syncVoiceExtras() {
           }
         })
         .catch((e) => { toast(errText(e), true); send({ t: 'set_recording', on: false }); });
-    } else {
-      clearTimeout(recLimit.warn); clearTimeout(recLimit.stop);
-      invoke('record_stop').then((r) => { if (r) recordingSaved(r); }).catch(() => {});
     }
   }
   // Multi-track: keep the engine told who's who, for the track file names.
@@ -3708,6 +3989,9 @@ function openIntegrations() {
         const n = name.value.trim();
         if (!n) return toast('Give it a name.', true);
         const msg = { name: n, channel: kind === 'webhook' ? Number(ch.value) : null, channels: kind === 'bot' ? picks.map((l) => l.firstChild).filter((x) => x.checked).map((x) => Number(x.value)) : [], events_url: kind === 'bot' ? ev.value.trim() : '' };
+        // Its channels were all deleted: "none picked" would now mean every channel.
+        const gone = (it?.channels || []).length && !it.channels.some((c) => texts().some((x) => x.id === c));
+        if (gone && !msg.channels.length && !confirm('The channels it could use were deleted. Let it use every channel everyone can see?')) return;
         if (!it) made = { kind, name: n };
         send(it ? { t: 'edit_integration', id: it.id, ...msg } : { t: 'make_integration', kind, ...msg });
         box.remove();
@@ -3765,7 +4049,7 @@ const AI_PROVIDERS = [
 
 function notesOffer(r) {
   const c = S.conn;
-  if (!c || !((c.features2 || 0) & FEAT2_AI) || !isMod()) return '';
+  if (!c || c.serverId !== r.server || !((c.features2 || 0) & FEAT2_AI) || !isMod()) return '';
   if (!c.ai) send({ t: 'get_ai' });
   const st = h('p', { class: 'muted small' });
   const go = h('button', { class: 'primary' }, '📝 Make meeting notes');
@@ -3786,6 +4070,7 @@ function notesOffer(r) {
       const text = await invoke('transcribe_recording', { path: r.path, tracks: r.tracks || null });
       off(); off = null;
       if (!text.trim()) { st.textContent = 'Nobody could be heard in this recording.'; busy(false); return; }
+      if (S.conn?.serverId !== r.server || S.reconnect) { st.textContent = "You're not on the server this was recorded on right now, so nothing was sent. Go back to it and try again."; busy(false); return; }
       st.textContent = 'Writing the notes…';
       const done = (ev) => {
         window.removeEventListener('wf-ai-done', done);
@@ -4269,7 +4554,9 @@ function channelMenu(e, c) {
   const muteBtn = c.kind === 'text' ? ctxBtn(isMutedCh(c.id) ? 'Unmute channel' : 'Mute channel', () => { setMutedCh(c.id, !isMutedCh(c.id)); renderSidebar(); }) : null;
   const whisper = c.kind === 'voice' && c.id !== me()?.voice ? whisperItems({ channel: c.id, name: c.name }) : [];
   const seatBtn = c.kind === 'voice' && c.id === me()?.voice ? ctxBtn('🎧 Arrange voices (stereo)…', openSeating) : null;
-  if (!isAdmin()) { if (muteBtn || whisper.length || seatBtn) showCtx(e, [h('div', { class: 'menu-label' }, c.name), muteBtn, seatBtn, ...whisper].filter(Boolean)); return; }
+  // A role that manages channels: these three are what it's for. The rest is for admins.
+  const admin = isAdmin();
+  if (!canChannels()) { if (muteBtn || whisper.length || seatBtn) showCtx(e, [h('div', { class: 'menu-label' }, c.name), muteBtn, seatBtn, ...whisper].filter(Boolean)); return; }
   showCtx(e, [
     h('div', { class: 'menu-label' }, c.name),
     muteBtn,
@@ -4279,12 +4566,12 @@ function channelMenu(e, c) {
       const name = await prompt2({ title: 'Rename channel', label: 'Channel name', value: c.name });
       if (name) send({ t: 'rename_channel', id: c.id, name });
     }),
-    c.kind === 'voice' && (S.conn.features & FEAT_BITRATE) ? ctxBtn('Voice quality…', () => openChannelBitrate(c)) : null,
-    c.kind === 'voice' && (S.conn.features & FEAT_STAGE) ? ctxBtn(c.stage ? 'Turn stage off' : 'Make it a stage', () => send({ t: 'set_stage', id: c.id, on: !c.stage })) : null,
-    c.kind === 'voice' && ((S.conn.features2 || 0) & FEAT2_MEETINGS) ? ctxBtn(c.waiting ? 'Turn waiting room off' : 'Add a waiting room', () => send({ t: 'set_waiting_room', id: c.id, on: !c.waiting })) : null,
+    admin && c.kind === 'voice' && (S.conn.features & FEAT_BITRATE) ? ctxBtn('Voice quality…', () => openChannelBitrate(c)) : null,
+    admin && c.kind === 'voice' && (S.conn.features & FEAT_STAGE) ? ctxBtn(c.stage ? 'Turn stage off' : 'Make it a stage', () => send({ t: 'set_stage', id: c.id, on: !c.stage })) : null,
+    admin && c.kind === 'voice' && ((S.conn.features2 || 0) & FEAT2_MEETINGS) ? ctxBtn(c.waiting ? 'Turn waiting room off' : 'Add a waiting room', () => send({ t: 'set_waiting_room', id: c.id, on: !c.waiting })) : null,
     c.kind === 'text' && (S.conn.features & FEAT_MODTOOLS) ? ctxBtn(c.slow ? `Slow mode: ${fmtSlow(c.slow)}…` : 'Slow mode…', () => openSlowMode(c)) : null,
-    c.kind === 'text' && ((S.conn.features2 || 0) & FEAT2_CHANOWNER) ? ctxBtn('Channel owner…', () => openChannelOwner(c)) : null,
-    S.conn.features & FEAT_ROLES ? ctxBtn(c.private ? 'Who can see it…' : 'Make private…', () => openChannelAccess(c)) : null,
+    admin && c.kind === 'text' && ((S.conn.features2 || 0) & FEAT2_CHANOWNER) ? ctxBtn('Channel owner…', () => openChannelOwner(c)) : null,
+    admin && S.conn.features & FEAT_ROLES ? ctxBtn(c.private ? 'Who can see it…' : 'Make private…', () => openChannelAccess(c)) : null,
     ctxBtn('Delete channel', () => confirmAction(`Delete ${c.name}?`, 'This cannot be undone.', () => send({ t: 'delete_channel', id: c.id })), 'danger'),
   ].filter(Boolean));
 }
@@ -4295,7 +4582,10 @@ function savedMsgs() {
   try { const v = JSON.parse(localStorage.getItem('wf-saved') || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
 }
 function storeSaved(list) {
-  localStorage.setItem('wf-saved', JSON.stringify(list.slice(-500)));
+  // The oldest go past 500, but never one you still want to be reminded of.
+  let over = list.length - 500;
+  if (over > 0) list = list.filter((x) => (x.remind && !x.fired) || over-- <= 0);
+  localStorage.setItem('wf-saved', JSON.stringify(list));
   paintSavedRail();
   savedView?.paint();
 }
@@ -4373,7 +4663,7 @@ function checkReminders() {
   const x = due[0];
   const what = x.text ? x.text.replace(/\s+/g, ' ').slice(0, 80) : mediaLabel(x);
   const late = Date.now() - x.remind > 5 * 60000 ? ' (while you were away)' : '';
-  if (S.settings?.notify !== false) { chime(); if (!document.hasFocus()) invoke('notify', { title: `⏰ Reminder${late}`, body: `${x.author}: ${what}` }).catch(() => {}); }
+  if (S.settings?.notify !== false) { chime(); if (!document.hasFocus()) popUp({ title: `⏰ Reminder${late}`, body: `${x.author}: ${what}` }); }
   toastAction(due.length > 1 ? `⏰ ${due.length} reminders are due${late}.` : `⏰ Reminder${late}: ${x.author}: ${what}`, due.length > 1 ? 'See them' : 'Open', () => (due.length > 1 ? openSaved() : openSavedItem(x)), 15000);
 }
 /// Takes you to a saved message (connecting to its server first if needed).
@@ -4686,8 +4976,8 @@ function openAdminConsole() {
           owner && !me ? null : d.blocked
             ? h('button', { onclick: () => send({ t: 'unblock_device', device: d.id }) }, 'Let back in')
             : h('div', { class: 'row' },
-              d.online_since ? h('button', { onclick: () => act({ member: x.id, device: d.id }, 'Sign out this device?', `${x.name} is signed out on this device. They can connect again right away; use "Sign out and block" for a lost or stolen PC.`) }, 'Sign out') : null,
-              h('button', { class: 'danger', onclick: () => act({ member: x.id, device: d.id, block: true }, 'Sign out and block?', `This device of ${x.name} is signed out and can't connect to this server until you let it back in. Their other devices still work.`) }, 'Sign out and block'))));
+              d.online_since ? h('button', { onclick: () => act({ member: x.id, device: d.id }, 'Sign out this device?', `${x.name} is signed out on this device. They can connect again right away; use "Sign out and block" for a lost or stolen PC. A browser or phone gets a new number each time it connects, so blocking one doesn't keep it out: ban the person, or have them sign that device out in their own Settings.`) }, 'Sign out') : null,
+              h('button', { class: 'danger', onclick: () => act({ member: x.id, device: d.id, block: true }, 'Sign out and block?', `This device of ${x.name} is signed out and can't connect to this server until you let it back in. Their other devices still work. This works for the Windows app: a browser or phone gets a new number each time it connects.`) }, 'Sign out and block'))));
         const all = owner || me || x.devices.length < 2 ? null : h('div', { class: 'row adm-all' },
           h('button', { onclick: () => act({ member: x.id }, 'Sign out everywhere?', `${x.name} is signed out on every device. They can connect again; to keep a device out, block it instead.`) }, 'Sign out everywhere'));
         return h('div', { class: 'adm-open' }, head, h('div', { class: 'adm-devs' }, ...(devs.length ? devs : [h('div', { class: 'muted small' }, 'No devices seen yet (they last connected before this was kept).')]), all));
@@ -4741,7 +5031,7 @@ function openRetention() {
       sel.onchange = () => send({ t: 'set_retention', id: x.id, days: Number(sel.value) || null });
       return h('div', { class: 'ret-row' }, h('span', {}, `# ${x.name}`), sel);
     });
-    const day = (d) => d.toISOString().slice(0, 10);
+    const day = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; // (here, not in UTC)
     const from = h('input', { type: 'date' });
     const to = h('input', { type: 'date', value: day(new Date()) });
     const which = h('select', {}, h('option', { value: '' }, 'All text channels'), ...texts.map((x) => h('option', { value: x.id }, `# ${x.name}`)));
@@ -5197,6 +5487,11 @@ function openDiscordImport() {
         const t = await r.json();
         plan = discordPlan(t.serialized_source_guild || {}, { channels: c.channels || [], roles: rolesOn() ? c.roles || [] : [] });
         if (!rolesOn()) plan.roles = [];
+        // A server holds 40 roles and 300 channels.
+        const asked = plan.roles.length + plan.channels.length;
+        plan.roles.length = Math.min(plan.roles.length, Math.max(0, 40 - (c.roles || []).length));
+        plan.channels.length = Math.min(plan.channels.length, Math.max(0, 300 - (c.channels || []).length));
+        const short = asked - plan.roles.length - plan.channels.length;
         const text = plan.channels.filter((x) => x.kind === 'text'), voice = plan.channels.filter((x) => x.kind === 'voice');
         const list = (title, items, fmt) => items.length ? h('div', {}, h('h4', {}, title), h('div', { class: 'muted small', 'data-no-tr': '' }, items.map(fmt).join(', '))) : null;
         out.replaceChildren(
@@ -5204,7 +5499,8 @@ function openDiscordImport() {
           list('Text channels', text, (x) => `#${x.name}`),
           list('Voice channels', voice, (x) => x.name),
           list('Roles', plan.roles, (x) => x.name),
-          !plan.channels.length && !plan.roles.length ? h('p', { class: 'muted' }, 'Everything in it is already here.') : '',
+          short ? h('p', { class: 'muted' }, `A server can have up to 40 roles and 300 channels, so ${short} of them don't fit and are left out.`)
+            : !plan.channels.length && !plan.roles.length ? h('p', { class: 'muted' }, 'Everything in it is already here.') : '',
           h('p', { class: 'muted small' }, "Channels and roles that are already here (same name) are skipped. Discord's categories, topics and per-channel permissions don't carry over."),
         );
         go.textContent = 'Import';
@@ -5236,7 +5532,7 @@ function openMyData() {
   const c = S.conn;
   if (!c) return;
   openModal((m, close) => {
-    const day = (d) => d.toISOString().slice(0, 10);
+    const day = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; // (here, not in UTC)
     const from = h('input', { type: 'date' });
     const to = h('input', { type: 'date', value: day(new Date()) });
     const texts = (c.channels || []).filter((x) => x.kind === 'text');
@@ -5609,8 +5905,10 @@ async function openSettings() {
       const p2 = await prompt2({ title: 'Change password', label: 'Type the new password again', type: 'password', ok: 'Change password' });
       if (p2 === null) return;
       if (p1 !== p2) return toast("The passwords don't match.", true);
-      try { await invoke('account_change_password', { host: (await getCloudHost()).id, password: p1 }); toast('Password changed. Use it on all your PCs.'); }
-      catch (e) { toast(errText(e), true); }
+      try { await invoke('account_change_password', { host: (await getCloudHost()).id, password: p1 }); }
+      catch (e) { return toast(errText(e), true); }
+      toast('Password changed.');
+      askOthersOut();
     };
     // Invite-only for a while (the VPS nearly full): codes for friends.
     const invRow = $('#s-invite-row', m);
@@ -5619,6 +5917,20 @@ async function openSettings() {
       try { showInviteCode(await invoke('account_invite', { host: (await getCloudHost()).id })); }
       catch (e) { toast(errText(e), true); }
     };
+    // Where the account is signed in, and signing a lost phone or PC out.
+    const devBox = $('#s-devices', m);
+    if (devBox && S.settings.account) {
+      const paint = (items) => {
+        const list = items.map((d) => h('div', { class: 'row' },
+          h('span', { class: 'grow' }, h('b', { 'data-no-tr': '' }, d.name || 'Device'), h('span', { class: 'muted small' }, ' · '), h('span', { class: 'muted small' }, d.here ? 'This device' : `last used ${new Date(d.seen).toLocaleDateString()}`)),
+          d.here ? '' : h('button', { onclick: () => confirmAction(`Sign out ${d.name || 'that device'}?`, 'It forgets your account the next time it connects. If someone else may have it, change your password too.', async () => {
+            try { paint(await deviceCall(d.id)); } catch (e) { toast(errText(e), true); }
+          }) }, 'Sign out')));
+        devBox.replaceChildren(h('h4', {}, 'Signed-in devices'), ...list,
+          items.some((d) => !d.here) ? h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => askOthersOut(paint) }, 'Sign out everywhere else')) : '');
+      };
+      deviceCall().then(paint).catch(() => {});
+    }
     // Passkeys (C4): in the browser for now; the app will sign in through the browser.
     const pkBox = $('#s-passkeys', m);
     if (pkBox && window.WF_WEB && S.settings.account && window.PublicKeyCredential) {
@@ -6195,8 +6507,10 @@ function showAuth(mode) {
     const btn = h('button', { class: 'primary wide' }, 'Set new password');
     const go = () => run(btn, 'Working…', async () => {
       if (pass.value !== pass2.value) throw new Error("The passwords don't match.");
-      const restarting = await invoke('account_recover', { host: await host(), username: user.value, code: code.value, password: pass.value });
-      if (!restarting) { await authDone(); toast('Password changed.'); }
+      // (Asked at the next start, where setting it starts Watchflame again.)
+      localStorage.setItem('wf-ask-out', '1');
+      const restarting = await invoke('account_recover', { host: await host(), username: user.value, code: code.value, password: pass.value }).catch((e) => { localStorage.removeItem('wf-ask-out'); throw e; });
+      if (!restarting) { localStorage.removeItem('wf-ask-out'); await authDone(); toast('Password changed.'); askOthersOut(); }
     });
     btn.onclick = go;
     card.append(
@@ -6216,6 +6530,13 @@ const openUrl = (url) => invoke('open_link', { url }).catch((e) => toast(errText
 function legalLinks() {
   const link = (text, page) => h('button', { class: 'link-btn', type: 'button', onclick: () => openUrl(`https://www.watchflame.net/${page}`) }, text);
   return h('div', { class: 'legal-links' }, link('Terms of use', 'terms.html'), link('Privacy policy', 'privacy.html'));
+}
+const deviceCall = async (out = null) => invoke('account_devices', { host: (await getCloudHost()).id, out });
+/// After a new password (or from the settings): whoever has your old phone or PC is still signed in.
+function askOthersOut(done) {
+  confirmAction('Sign out everywhere else?', 'Your other phones, PCs and browsers have to sign in again. Do this if one of them is lost or someone else knew your password.', async () => {
+    try { const l = await deviceCall('all'); done?.(l); toast('Signed out everywhere else.'); } catch (e) { toast(errText(e), true); }
+  });
 }
 /// Forgets the account on this PC. What the interface kept for them goes too (open chats,
 /// saved messages…), so the next person at a shared PC doesn't find it; how things look stays.
@@ -6673,9 +6994,23 @@ function deleteVps(s) {
 }
 
 // ---------- attachments ----------
+const uploads = new Map(); // chatPlace() -> a file on its way there (S.upload: the one here)
+function dropUpload(up) {
+  up.off = true;
+  if (uploads.get(up.place) === up) uploads.delete(up.place);
+  if (S.upload === up) S.upload = null;
+  // It had a message waiting for it: you get that back.
+  if (up.pending?.text) putBack(up.place, { ...up.pending, image: null });
+}
+/// All of them: they go with the connection. True if there were any.
+function dropUploads() {
+  const had = uploads.size > 0;
+  for (const up of [...uploads.values()]) dropUpload(up);
+  return had;
+}
 function clearAttach() {
   S.attach = null;
-  S.upload = null;
+  if (S.upload) dropUpload(S.upload);
   const a = $('#attach');
   if (a) a.hidden = true;
 }
@@ -6693,7 +7028,7 @@ async function setAttach(blob) {
   }
 }
 function showAttach(data) {
-  S.upload = null;
+  if (S.upload) dropUpload(S.upload);
   S.attach = data;
   $('#attach-img').hidden = false;
   $('#attach-ico').hidden = true;
@@ -6831,7 +7166,9 @@ function openDocPreview(f) {
     const find = h('input', { placeholder: 'Find in this file', spellcheck: 'false', class: 'doc-find' });
     const count = h('span', { class: 'muted small' });
     const copy = h('button', { class: 'small', onclick: () => { if (text) navigator.clipboard.writeText(text).then(() => toast('Copied the text')); } }, 'Copy text');
-    const tabs = kind === 'pdf' ? h('div', { class: 'seg' }) : null;
+    // Android's web view (and some phone browsers) can't show a PDF's pages: its text, or a download.
+    const pages = kind === 'pdf' && !window.WF_SHELL && navigator.pdfViewerEnabled !== false;
+    const tabs = pages ? h('div', { class: 'seg' }) : null;
     const showText = async () => {
       find.hidden = false; copy.hidden = false;
       if (text === undefined) {
@@ -6839,7 +7176,7 @@ function openDocPreview(f) {
         text = await fetchFileText(f.id);
       }
       if (text === undefined) return view.replaceChildren(h('div', { class: 'muted' }, "The server didn't answer. Try again in a moment."));
-      if (!text) return view.replaceChildren(h('div', { class: 'muted' }, kind === 'pdf' ? 'No words could be read from this PDF (it may be scanned pages). Try Pages.' : 'No words could be read from this file. Download it to open it.'));
+      if (!text) return view.replaceChildren(h('div', { class: 'muted' }, pages ? 'No words could be read from this PDF (it may be scanned pages). Try Pages.' : 'No words could be read from this file. Download it to open it.'));
       view.replaceChildren(...docBody(kind, text));
       paintFind();
     };
@@ -6878,7 +7215,7 @@ function openDocPreview(f) {
       h('div', { class: 'row wrap doc-bar' }, tabs, find, count, h('span', { class: 'grow' }), h('span', { class: 'muted small' }, fmtSize(f.size)), copy, h('button', { class: 'small', onclick: () => downloadOrShow(f) }, 'Download')),
       view);
     m.onclose = () => { if (blobUrl) URL.revokeObjectURL(blobUrl); fileTextWait.delete(f.id); };
-    if (kind === 'pdf') showPages(); else showText();
+    if (pages) showPages(); else showText();
   });
 }
 function onXfer({ tag, done, total }) {
@@ -6891,50 +7228,64 @@ function onXfer({ tag, done, total }) {
     if (!d?.busy) return;
     Object.assign(d, { done, total });
     for (const i of $$(`.file-card[data-file="${CSS.escape(tag.slice(3))}"] .xbar i`)) i.style.width = pct;
-  } else if (S.upload?.tag === tag) {
-    $('#attach-bar i').style.width = pct;
+  } else if (tag.startsWith('up:') && [...uploads.values()].some((u) => u.tag === tag && (u.pct = pct))) {
+    if (S.upload?.tag === tag) $('#attach-bar i').style.width = pct;
   } else if (H.upload?.tag === tag) {
     const i = $('#cv-attach .xbar i');
     if (i) i.style.width = pct;
   }
 }
-async function startUpload(file) {
-  if (!S.conn || (S.textChannel == null && S.dmWith == null)) return;
-  if (S.dmWith != null) return toast('Only pictures can be sent in private messages.', true);
+/// The bar over the message box, for the file on its way here.
+function paintUpload() {
+  const up = S.upload;
+  const about = `${up.name} · ${fmtSize(up.size)}`;
+  $('#attach-img').hidden = true;
+  $('#attach-ico').hidden = false;
+  $('#attach-ico').textContent = fileIcon(up.name);
+  $('#attach-info').textContent = up.id ? (document.body.classList.contains('phone') ? about : `${about} · ready, press Enter to send`)
+    : up.pending ? `${about} · sending when the upload finishes…` : `${about} · uploading…`;
+  $('#attach-bar').hidden = !!up.id;
+  $('#attach-bar i').style.width = up.pct;
+  $('#attach').hidden = false;
+}
+/// `channel`: where it goes (the one that's open); `pending`: sent by itself once it's up.
+async function startUpload(file, channel = S.textChannel, pending = null) {
+  if (!S.conn || (channel == null && S.dmWith == null)) return;
+  if (S.dmWith != null && !pending) return toast('Only pictures can be sent in private messages.', true);
   if (!(S.conn.features & FEAT_FILES)) return toast("This server can't take files yet: it needs updating to Watchflame 0.1.31 or newer.", true);
   if (!file.size) return toast('That file is empty.', true);
   // With Plus the server says how big it takes (on someone's PC: as big as its disk allows).
   if (!hasPlus() && file.size > FREE_FILE) {
     return toast(`That file is ${fmtSize(file.size)}. Files can be up to 25 MB, or much bigger with Watchflame Plus.`, true);
   }
-  clearAttach();
-  const up = { tag: `up:${Math.random().toString(36).slice(2)}`, name: file.name, size: file.size, id: null, channel: S.textChannel, pending: null };
-  S.upload = up;
-  $('#attach-img').hidden = true;
-  $('#attach-ico').hidden = false;
-  $('#attach-ico').textContent = fileIcon(file.name);
-  $('#attach-info').textContent = `${file.name} · ${fmtSize(file.size)} · uploading…`;
-  $('#attach-bar').hidden = false;
-  $('#attach-bar i').style.width = '0%';
-  $('#attach').hidden = false;
-  $('#composer-input').focus();
+  const place = `${S.conn.serverId}:${channel}`;
+  const here = () => chatPlace() === place;
+  if (here()) clearAttach();
+  else if (uploads.has(place)) dropUpload(uploads.get(place));
+  const up = { tag: `up:${Math.random().toString(36).slice(2)}`, name: file.name, size: file.size, id: null, place, pending, pct: '0%', off: false };
+  uploads.set(place, up);
+  if (here()) { S.upload = up; paintUpload(); $('#composer-input').focus(); }
   let token = null;
   try {
     token = await invoke('upload_begin', { name: file.name, size: file.size, tag: up.tag });
     // A piece at a time, so a big file never sits in memory whole.
     for (let at = 0; at < file.size; at += UPLOAD_PIECE) {
-      if (S.upload !== up) { invoke('upload_cancel', { token }); return; }
+      if (up.off) { invoke('upload_cancel', { token }); return; }
       const piece = new Uint8Array(await file.slice(at, at + UPLOAD_PIECE).arrayBuffer());
       await invoke('upload_chunk', piece, { headers: { 'x-token': token } });
     }
     const id = await invoke('upload_finish', { token });
-    if (S.upload !== up) return;
+    if (up.off) return;
     up.id = id;
-    if (up.pending) { send({ ...up.pending, file: id }); clearAttach(); return; }
-    $('#attach-info').textContent = document.body.classList.contains('phone') ? `${file.name} · ${fmtSize(file.size)}` : `${file.name} · ${fmtSize(file.size)} · ready, press Enter to send`;
-    $('#attach-bar').hidden = true;
+    if (up.pending) {
+      if (S.reconnect || `${S.conn?.serverId}:${channel}` !== place) throw 'The file reached the server, but the connection dropped before your message did. Send it again.';
+      send({ ...up.pending, file: id });
+      up.pending = null;
+      if (S.upload === up) clearAttach(); else dropUpload(up);
+    } else if (S.upload === up) paintUpload();
   } catch (e) {
-    if (S.upload === up) clearAttach();
+    if (up.off) return; // (dropped with its connection, which put its text back)
+    if (S.upload === up) clearAttach(); else dropUpload(up);
     toast(errText(e), true);
   }
 }
@@ -7481,6 +7832,7 @@ async function watchScreen(session) {
   stopWatch();
   const { Channel } = window.__TAURI__.core;
   const ch = new Channel();
+  S.view = null; // (asked for from your chats: the video is on the server's side)
   const w = { sharer: session, dec: null, cfg: '', waitKey: true, asked: 0, frames: 0, st: { t0: performance.now(), got: 0, shown: 0, bytes: 0 } };
   watch = w;
   ch.onmessage = (buf) => onScreenFrame(w, buf);
@@ -7606,6 +7958,8 @@ function setDrawMode(on) {
 }
 function drawAdd(key, color, pts, name, end) {
   let st = DRAW.strokes.get(key);
+  // More than a hand draws: left out.
+  if (st ? st.pts.length > 10_000 : DRAW.strokes.size >= 200) return;
   if (!st) { st = { pts: [], color: DRAW_PALETTE[color % DRAW_PALETTE.length], name }; DRAW.strokes.set(key, st); }
   st.pts.push(...pts);
   st.t = performance.now();
@@ -7711,7 +8065,10 @@ function onDraw(m) {
     const go = () => invoke('draw_overlay_send', { payload: { ...m, name } }).catch(() => {});
     if (!share.drawOverlay) {
       share.drawOverlay = invoke('draw_overlay', { on: true, width: Math.round(share.sw) || 1920, height: Math.round(share.sh) || 1080, hwnd, thumb: hwnd ? null : share.thumb || null, monitor: Number.isNaN(monitor) ? null : monitor })
-        .catch((e) => { toast(`Couldn't show drawings on your screen: ${errText(e)}`, true); return false; });
+        .catch((e) => {
+          share && (share.drawOverlay = null); // (a minimized window: tried again with the next stroke)
+          if (share && !share.drawFailed) { share.drawFailed = true; toast(`Couldn't show drawings on your screen: ${errText(e)}`, true); }
+        });
       if (!share.drawTold) { share.drawTold = true; toast(`✏️ ${name || 'Someone'} is drawing on your screen. Their marks fade after a few seconds.`, false, 4000); }
     }
     // Straight on (no timer: behind a game this window's timers can wait a minute);
@@ -8256,7 +8613,9 @@ function wireSharePreview() {
   });
 }
 
+/// The server's shares and videos end with its connection. During a call they're the call's.
 function endScreens() {
+  if (S.call) return;
   stopShare();
   stopWatch();
   stopCallVideo();
@@ -8296,7 +8655,7 @@ function highlight(el, words) {
 }
 // Opens a channel and scrolls to a message (once its history has arrived).
 function jumpTo(channel, id) {
-  if (S.textChannel !== channel || S.dmWith != null) openText(channel);
+  if (S.textChannel !== channel || S.dmWith != null || S.view === 'msgs') openText(channel);
   let tries = 30;
   const go = () => {
     const row = $(`#messages .msg[data-id="${CSS.escape(id)}"]`);
@@ -8404,7 +8763,7 @@ function restartWouldHurt() {
   syncDraft();
   syncConvDraft();
   const typed = $('#composer-input').value.trim() || $('#cv-input').value.trim() || $('.msg textarea') || drafts.size || convDrafts.size;
-  return !!(me()?.voice != null || S.call || S.connecting || typed || S.attach || S.upload || H.attach || !$('#modal-root').hidden || othersHere() > 0);
+  return !!(me()?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0);
 }
 const othersHere = () => runningHosts().reduce((n, x) => n + Math.max(0, x.status.users - (S.conn?.serverId === x.id ? 1 : 0)), 0);
 /// Installs a waiting update when it bothers nobody: you're away from the PC, or have only
@@ -8441,6 +8800,7 @@ async function autoUpdate() {
     }
     $('#ub-progress').hidden = true;
     showUpdateBar();
+    backToServer(); // it leaves the server just before installing
   }
 }
 async function installUpdate() {
@@ -8459,6 +8819,7 @@ async function installUpdate() {
       $('#ub-btn').textContent = 'Update & restart';
       $('#ub-progress').hidden = true;
       toast(errText(e), true);
+      backToServer();
     }
   };
   const others = othersHere();
@@ -8598,7 +8959,7 @@ function wire() {
     const input = $('#composer-input');
     const text = input.value.trim();
     const image = S.attach;
-    const up = S.upload?.channel === S.textChannel && S.dmWith == null ? S.upload : null;
+    const up = S.dmWith == null ? S.upload : null;
     if (!text && !image && !up) return;
     if (up?.pending) return; // already waiting for the upload
     // Reconnecting: keep what was typed (and attached) for when the server is back.
@@ -8618,7 +8979,7 @@ function wire() {
         // Sent as soon as the upload finishes.
         up.pending = msg;
         waiting = true;
-        $('#attach-info').textContent = `${up.name} · ${fmtSize(up.size)} · sending when the upload finishes…`;
+        paintUpload();
       } else {
         if (up) msg.file = up.id;
         send(msg);
@@ -8780,6 +9141,7 @@ async function main() {
     S.textChannel = null;
     S.dmWith = null;
     syncDraft();
+    dropUploads();
     clearAttach();
     toast(reason, true);
     renderAll();
@@ -8830,6 +9192,10 @@ async function main() {
   renderAll();
   if (!S.settings.account) showAuth((S.servers.length || S.hosts.length) && !window.WF_WEB ? 'signup' : 'signin');
   else { syncAccount(2000); setTimeout(checkTerms, 1000); setTimeout(nudgeReports, 8000); setInterval(nudgeReports, 30 * 60000); }
+  if (localStorage.getItem('wf-ask-out')) {
+    localStorage.removeItem('wf-ask-out');
+    if (S.settings.account) setTimeout(() => { toast('Password changed.'); askOthersOut(); }, 1500);
+  }
   const orgInvite = S.policy?.default_invite;
   if (orgInvite && localStorage.getItem('wf-org-invite') !== orgInvite && S.settings.account) {
     localStorage.setItem('wf-org-invite', orgInvite);
