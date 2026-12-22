@@ -1997,5 +1997,17 @@
  "Region: {0}": "Region: {0}",
  "Server region · {0}": "Serverregion · {0}",
  "Server region…": "Serverregion…",
- "Watchflame has one region right now. When there are more, you can move your server to one of them here.": "Watchflame hat gerade eine Region. Sobald es mehr gibt, kannst du deinen Server hier in eine davon verschieben."
+ "Watchflame has one region right now. When there are more, you can move your server to one of them here.": "Watchflame hat gerade eine Region. Sobald es mehr gibt, kannst du deinen Server hier in eine davon verschieben.",
+ "{0} servers were deleted by their owners, so they're off your list.": "{0} Server wurden von ihren Besitzern gelöscht und sind daher nicht mehr in deiner Liste.",
+ "{0} was deleted by its owner, so it's off your list.": "{0} wurde vom Besitzer gelöscht und ist daher nicht mehr in deiner Liste.",
+ "Show who's on {0}": "Zeigen, wer auf {0} ist",
+ "That's 1 GB of files today, the most for one day. Try again tomorrow.": "Das ist heute 1 GB an Dateien, mehr geht nicht pro Tag. Versuch es morgen wieder.",
+ "That's a lot of files at once. Wait a few seconds and try again.": "Das sind viele Dateien auf einmal. Warte ein paar Sekunden und versuch es noch einmal.",
+ "That's a lot of new chats for one day. Try again tomorrow.": "Das sind viele neue Chats für einen Tag. Versuch es morgen wieder.",
+ "That's a lot of pictures for one day. Text still works; try pictures again tomorrow.": "Das sind viele Bilder für einen Tag. Text geht weiterhin; versuch es mit Bildern morgen wieder.",
+ "The file couldn't be saved. Is there room on your phone?": "Die Datei konnte nicht gespeichert werden. Ist auf deinem Handy noch Platz?",
+ "Watchflame is out of room for pictures right now. Text still works.": "Watchflame hat gerade keinen Platz für Bilder. Text geht weiterhin.",
+ "You're not connected to this server right now, so its moderators can't get the report. Try again once you're back.": "Du bist gerade nicht mit diesem Server verbunden, deshalb können seine Moderatoren die Meldung nicht bekommen. Versuch es noch einmal, sobald du wieder da bist.",
+ "You've sent this server's moderators a lot of reports today. Try again tomorrow.": "Du hast den Moderatoren dieses Servers heute viele Meldungen geschickt. Versuch es morgen wieder.",
+ "Your chats are reconnecting. Your message is still here: send it in a moment.": "Deine Chats verbinden sich gerade neu. Deine Nachricht ist noch da: Sende sie gleich."
 }
