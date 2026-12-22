@@ -1997,5 +1997,17 @@
  "Region: {0}": "Región: {0}",
  "Server region · {0}": "Región del servidor · {0}",
  "Server region…": "Región del servidor…",
- "Watchflame has one region right now. When there are more, you can move your server to one of them here.": "Watchflame tiene una región por ahora. Cuando haya más, podrás mover tu servidor a una de ellas aquí."
+ "Watchflame has one region right now. When there are more, you can move your server to one of them here.": "Watchflame tiene una región por ahora. Cuando haya más, podrás mover tu servidor a una de ellas aquí.",
+ "{0} servers were deleted by their owners, so they're off your list.": "Sus dueños eliminaron {0} servidores, así que ya no están en tu lista.",
+ "{0} was deleted by its owner, so it's off your list.": "El dueño de {0} lo eliminó, así que ya no está en tu lista.",
+ "Show who's on {0}": "Mostrar quién está en {0}",
+ "That's 1 GB of files today, the most for one day. Try again tomorrow.": "Ya llevas 1 GB de archivos hoy, el máximo por día. Inténtalo de nuevo mañana.",
+ "That's a lot of files at once. Wait a few seconds and try again.": "Son muchos archivos a la vez. Espera unos segundos e inténtalo de nuevo.",
+ "That's a lot of new chats for one day. Try again tomorrow.": "Son muchos chats nuevos para un día. Inténtalo de nuevo mañana.",
+ "That's a lot of pictures for one day. Text still works; try pictures again tomorrow.": "Son muchas imágenes para un día. El texto sigue funcionando; prueba con imágenes mañana.",
+ "The file couldn't be saved. Is there room on your phone?": "No se pudo guardar el archivo. ¿Hay espacio en tu teléfono?",
+ "Watchflame is out of room for pictures right now. Text still works.": "Watchflame no tiene espacio para imágenes en este momento. El texto sigue funcionando.",
+ "You're not connected to this server right now, so its moderators can't get the report. Try again once you're back.": "Ahora mismo no estás conectado a este servidor, así que sus moderadores no pueden recibir el reporte. Inténtalo de nuevo cuando vuelvas.",
+ "You've sent this server's moderators a lot of reports today. Try again tomorrow.": "Hoy enviaste muchos reportes a los moderadores de este servidor. Inténtalo de nuevo mañana.",
+ "Your chats are reconnecting. Your message is still here: send it in a moment.": "Tus chats se están reconectando. Tu mensaje sigue aquí: envíalo en un momento."
 }
