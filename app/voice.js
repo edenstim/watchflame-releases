@@ -170,16 +170,7 @@ export class Voice {
     this.play.port.onmessage = (e) => { if (e.data.speaking) this.speaking = e.data.speaking; };
     this.play.port.postMessage({ deafened: this.deafened });
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: st.echo_cancellation !== false,
-          noiseSuppression: st.noise !== 'off',
-          autoGainControl: st.auto_gain !== false,
-          channelCount: 1,
-          sampleRate: RATE,
-          ...(await deviceId('audioinput', st.input_device).then((id) => (id ? { deviceId: { exact: id } } : {}))),
-        },
-      });
+      this.stream = await this.openMic();
     } catch (e) {
       this.micError = e?.name === 'NotAllowedError'
         ? (window.WF_SHELL
@@ -196,13 +187,16 @@ export class Voice {
         error: (e) => console.warn('[voice] encoder', e),
       });
       this.encoder.configure(encoderConfig(st.bitrate_kbps || 64));
-      const src = this.ctx.createMediaStreamSource(this.stream);
       this.inGain = this.ctx.createGain();
       this.cap = new AudioWorkletNode(this.ctx, 'wf-capture', { numberOfOutputs: 0 });
       this.cap.port.onmessage = (e) => this.onFrame(e.data.pcm, e.data.rms);
-      src.connect(this.inGain);
       this.inGain.connect(this.cap);
+      this.useMic(this.stream);
     }
+    // Plugged in or out: the speakers you chose, or the usual ones while they're gone.
+    this.sink = out && this.ctx.setSinkId ? out : '';
+    this.onDevices = () => this.devicesChanged();
+    navigator.mediaDevices.addEventListener?.('devicechange', this.onDevices);
     this.applySettings();
     this.onKey = (e) => this.key(e, e.type === 'keydown');
     this.onMouse = (e) => this.mouse(e, e.type === 'mousedown');
@@ -210,6 +204,64 @@ export class Voice {
     for (const t of ['mousedown', 'mouseup']) window.addEventListener(t, this.onMouse, true);
     this.onBlur = () => { this.setPtt(false); };
     window.addEventListener('blur', this.onBlur);
+    if (this.ctx.state === 'suspended') await this.ctx.resume().catch(() => {});
+  }
+
+  async openMic() {
+    const st = this.getSettings();
+    const id = await deviceId('audioinput', st.input_device);
+    return navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: st.echo_cancellation !== false,
+        noiseSuppression: st.noise !== 'off',
+        autoGainControl: st.auto_gain !== false,
+        channelCount: 1,
+        sampleRate: RATE,
+        ...(id ? { deviceId: { exact: id } } : {}),
+      },
+    });
+  }
+
+  useMic(stream) {
+    this.src?.disconnect();
+    this.stream = stream;
+    this.src = this.ctx.createMediaStreamSource(stream);
+    this.src.connect(this.inGain);
+    // (Only fires when the microphone goes away, not when Watchflame stops it.)
+    for (const t of stream.getTracks()) t.onended = () => { if (this.stream === stream) this.micLost(); };
+  }
+
+  /// The microphone went away (unplugged): use another as soon as there is one.
+  async micLost() {
+    if (this.closed || this.reopening) return;
+    this.reopening = true;
+    let said = false;
+    try {
+      for (let n = 0; !this.closed; n++) {
+        try {
+          const s = await this.openMic();
+          if (this.closed) { s.getTracks().forEach((t) => t.stop()); return; }
+          this.useMic(s);
+          this.onSound?.(null);
+          return;
+        } catch (e) {
+          if (!said) { said = true; this.onSound?.(e?.message || String(e)); }
+          await new Promise((r) => setTimeout(r, Math.min(15, 1 + n * 2) * 1000));
+        }
+      }
+    } finally {
+      this.reopening = false;
+      // It went away again in the moment it was opened.
+      if (!this.closed && this.stream?.getTracks().every((t) => t.readyState === 'ended')) this.micLost();
+    }
+  }
+
+  async devicesChanged() {
+    if (this.closed || !this.ctx.setSinkId) return;
+    const want = (await deviceId('audiooutput', this.getSettings().output_device)) || '';
+    if (this.closed || want === this.sink) return;
+    this.sink = want;
+    await this.ctx.setSinkId(want).catch((e) => console.warn('[voice] speakers', e));
     if (this.ctx.state === 'suspended') await this.ctx.resume().catch(() => {});
   }
 
@@ -225,6 +277,7 @@ export class Voice {
     for (const t of ['keydown', 'keyup']) window.removeEventListener(t, this.onKey, true);
     for (const t of ['mousedown', 'mouseup']) window.removeEventListener(t, this.onMouse, true);
     window.removeEventListener('blur', this.onBlur);
+    navigator.mediaDevices.removeEventListener?.('devicechange', this.onDevices);
     this.stream?.getTracks().forEach((t) => t.stop());
     try { this.encoder?.close(); } catch {}
     for (const d of this.decoders.values()) { try { d.close(); } catch {} }
