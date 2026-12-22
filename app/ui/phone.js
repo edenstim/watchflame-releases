@@ -296,11 +296,8 @@
   }
   // The phone app keeps voice going in the background while it knows you're in it.
   let told = null;
-  let stay = null;
   function tellShell() {
     if (!window.WF_SHELL || !S.settings) return;
-    const signedIn = !!(S.conn || S.settings?.account); // messages should arrive with the phone locked
-    if (signedIn !== stay) { stay = signedIn; window.WfNative.postMessage(JSON.stringify({ t: 'stay', on: stay })); }
     const v = me()?.voice;
     const label = S.call ? 'Call' : S.conn && v != null ? `${chanOf(v)?.name || ''} · ${S.conn.serverName}` : null;
     const now = JSON.stringify({ t: 'voice', label, muted: !!(S.muted || S.deafened) });
@@ -316,19 +313,47 @@
   let given = null;
   window.wfPush = (token, key) => { phone = { token, key }; };
   window.wfPushAsk = () => { asked = false; };
+  // Servers tell the account server about mentions, for the notifications. Each hears what
+  // this phone wants, and the account server which servers may notify it.
+  const FEAT2_PHONE = 8192;
+  let toldServer = null;
+  const wantsFrom = (id) => S.settings?.notify !== false && notifyPrefs(id).level !== 'none';
+  function tellServer() {
+    const c = S.conn;
+    if (!c || !phone || !S.settings?.account || !((c.features2 || 0) & FEAT2_PHONE)) { toldServer = null; return; }
+    const p = notifyPrefs(c.serverId);
+    const muted = c.channels.filter((x) => isMutedCh(x.id)).map((x) => x.id);
+    const msg = { t: 'phone_notes', on: wantsFrom(c.serverId), all: p.level === 'all', everyone: !!p.everyone, muted };
+    const now = `${c.serverId}|${c.session}|${JSON.stringify(msg)}`;
+    if (now === toldServer) return;
+    toldServer = now;
+    send(msg);
+  }
   let toOpen = null;
   window.wfOpenConv = (id) => { toOpen = { id, until: Date.now() + 30_000 }; };
   if (window.WF_SHELL) {
     setInterval(() => {
+      if (given) tellServer(); // (after the account server knows: it turns down servers it wasn't told about)
       if (!H.on || !S.settings?.account) { given = null; return; }
       if (!asked) { asked = true; window.WfNative.postMessage(JSON.stringify({ t: 'push' })); }
       if (phone) {
-        const req = { t: 'push', ...phone, quiet: S.settings.notify === false || S.settings.status === 'dnd' };
+        const req = { t: 'push', ...phone, quiet: S.settings.notify === false || S.settings.status === 'dnd', servers: S.servers.map((s) => s.id).filter(wantsFrom).sort() };
         const now = JSON.stringify(req);
         if (now !== given) { given = now; invoke('home_req', { req }).catch(() => { given = null; }); }
       }
       // The chat of a notification that was tapped, once it's here.
-      if (toOpen && (H.convs.has(toOpen.id) || Date.now() > toOpen.until)) {
+      if (toOpen?.id.startsWith('s:')) {
+        // "s:server:channel" (no channel: an event, or a private message there).
+        const [, server, ch] = toOpen.id.split(':');
+        const there = S.conn?.serverId === server && !S.reconnect;
+        if (there) {
+          if (S.view === 'msgs') { S.view = null; renderAll(); }
+          if (ch && S.conn.channels.some((c) => String(c.id) === ch)) { openText(Number(ch)); setPane('main'); } else setPane('nav');
+        }
+        const s = S.servers.find((x) => x.id === server);
+        if (there || Date.now() > toOpen.until || (S.servers.length && !s)) toOpen = null;
+        else if (s && !S.connecting && !toOpen.going) { toOpen.going = true; joinSaved(s); }
+      } else if (toOpen && (H.convs.has(toOpen.id) || Date.now() > toOpen.until)) {
         if (H.convs.has(toOpen.id)) { openConv(toOpen.id); setPane('main'); }
         toOpen = null;
       }
