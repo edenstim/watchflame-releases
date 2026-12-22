@@ -762,7 +762,6 @@
  "It stops for everyone, and its channels and chat history are removed. This cannot be undone from the app.": "Se detiene para todos, y sus canales e historial de chat se eliminan. Esto no se puede deshacer desde la app.",
  "It's made by one person. A tip helps pay for the VPS and keeps updates coming. Totally optional, and thank you.": "Lo hace una sola persona. Una propina ayuda a pagar el VPS y a que sigan llegando actualizaciones. Totalmente opcional, y gracias.",
  "January": "Enero",
- "Jitter buffer": "Búfer de jitter",
  "Join": "Unirse",
  "Join {0}": "Unirse a {0}",
  "Join {0} (opens Steam)": "Unirse a {0} (abre Steam)",
@@ -2009,5 +2008,10 @@
  "Watchflame is out of room for pictures right now. Text still works.": "Watchflame no tiene espacio para imágenes en este momento. El texto sigue funcionando.",
  "You're not connected to this server right now, so its moderators can't get the report. Try again once you're back.": "Ahora mismo no estás conectado a este servidor, así que sus moderadores no pueden recibir el reporte. Inténtalo de nuevo cuando vuelvas.",
  "You've sent this server's moderators a lot of reports today. Try again tomorrow.": "Hoy enviaste muchos reportes a los moderadores de este servidor. Inténtalo de nuevo mañana.",
- "Your chats are reconnecting. Your message is still here: send it in a moment.": "Tus chats se están reconectando. Tu mensaje sigue aquí: envíalo en un momento."
+ "Your chats are reconnecting. Your message is still here: send it in a moment.": "Tus chats se están reconectando. Tu mensaje sigue aquí: envíalo en un momento.",
+ "How long voices are held so uneven connections still sound smooth. It holds longer by itself for anyone who needs it.": "Cuánto se retienen las voces para que las conexiones irregulares suenen fluidas. Se alarga solo para quien lo necesite.",
+ "Jitter buffer, at least": "Búfer de jitter, al menos",
+ "Your connection is having trouble, so the video you're watching updates less often for now. That leaves room for voice.": "Tu conexión tiene problemas, así que el video que estás viendo se actualiza con menos frecuencia por ahora. Así queda espacio para la voz.",
+ "Your connection is having trouble, so your camera is at lower quality for now. That leaves room for your voice.": "Tu conexión tiene problemas, así que tu cámara va con menos calidad por ahora. Así queda espacio para tu voz.",
+ "Your connection is having trouble, so your screen share is at lower quality for now. That leaves room for your voice.": "Tu conexión tiene problemas, así que tu pantalla compartida va con menos calidad por ahora. Así queda espacio para tu voz."
 }
