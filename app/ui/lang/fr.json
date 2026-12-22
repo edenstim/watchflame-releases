@@ -1980,5 +1980,22 @@
  "Watchflame is growing fast.": "Watchflame grandit vite.",
  "Watchflame is invite-only for a little while. Make a code so a friend can join.": "Watchflame est sur invitation pendant quelque temps. Créez un code pour qu'un ami puisse rejoindre.",
  "Watchflame is scaling up.": "Watchflame s'agrandit.",
- "Watchflame's VPS is very busy right now, so new servers are paused for a few minutes to keep voice clear. Please try again shortly.": "Le VPS de Watchflame est très chargé en ce moment, donc les nouveaux serveurs sont en pause quelques minutes pour garder la voix claire. Réessayez dans un instant."
+ "Watchflame's VPS is very busy right now, so new servers are paused for a few minutes to keep voice clear. Please try again shortly.": "Le VPS de Watchflame est très chargé en ce moment, donc les nouveaux serveurs sont en pause quelques minutes pour garder la voix claire. Réessayez dans un instant.",
+ "{0} (closest to you)": "{0} (la plus proche de toi)",
+ "{0} (full right now)": "{0} (pleine pour le moment)",
+ "an unknown region": "une région inconnue",
+ "Everyone on it is disconnected for a moment and reconnects by themselves.": "Tout le monde dessus est déconnecté un instant et se reconnecte tout seul.",
+ "It can change region again {0}.": "Il pourra changer de région à nouveau : {0}.",
+ "It runs in": "Il tourne à",
+ "Move {0} to {1}?": "Déplacer {0} vers {1} ?",
+ "Move to {0}": "Déplacer vers {0}",
+ "Moving {0} to {1}…": "Déplacement de {0} vers {1}…",
+ "Moving now. Everyone on it is disconnected for a moment and comes back by themselves.": "Déplacement en cours. Tout le monde dessus est déconnecté un instant et revient tout seul.",
+ "Moving takes a few seconds to a minute. Everyone on the server is disconnected for a moment and reconnects by themselves, and invites keep working. Webhooks and bots get a new address (see Integrations). A server can change region once a day.": "Le déplacement prend de quelques secondes à une minute. Tout le monde sur le serveur est déconnecté un instant et se reconnecte tout seul, et les invitations continuent de marcher. Les webhooks et bots reçoivent une nouvelle adresse (voir Intégrations). Un serveur peut changer de région une fois par jour.",
+ "Pick the one closest to most of your group. You can move it later.": "Choisis la plus proche de la plupart de ton groupe. Tu pourras le déplacer plus tard.",
+ "Region": "Région",
+ "Region: {0}": "Région : {0}",
+ "Server region · {0}": "Région du serveur · {0}",
+ "Server region…": "Région du serveur…",
+ "Watchflame has one region right now. When there are more, you can move your server to one of them here.": "Watchflame n'a qu'une région pour le moment. Quand il y en aura plus, tu pourras déplacer ton serveur vers l'une d'elles ici."
 }
