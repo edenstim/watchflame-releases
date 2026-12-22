@@ -5521,6 +5521,13 @@ async function openSettings() {
       try { await invoke('account_change_password', { host: (await getCloudHost()).id, password: p1 }); toast('Password changed. Use it on all your PCs.'); }
       catch (e) { toast(errText(e), true); }
     };
+    // Invite-only for a while (the VPS nearly full): codes for friends.
+    const invRow = $('#s-invite-row', m);
+    if (invRow && S.settings.account) getCloudHost().then((x) => invoke('signup_status', { host: x.id })).then((st) => { invRow.hidden = !st.invites; }).catch(() => {});
+    $('#s-invite', m).onclick = async () => {
+      try { showInviteCode(await invoke('account_invite', { host: (await getCloudHost()).id })); }
+      catch (e) { toast(errText(e), true); }
+    };
     // Passkeys (C4): in the browser for now; the app will sign in through the browser.
     const pkBox = $('#s-passkeys', m);
     if (pkBox && window.WF_WEB && S.settings.account && window.PublicKeyCredential) {
@@ -5866,12 +5873,35 @@ async function getCloudHost() {
   return host;
 }
 
+/// An invite code for a friend to create their account with.
+function showInviteCode(code) {
+  openModal((m) => {
+    m.append(
+      h('div', { class: 'modal-head' }, h('h2', {}, 'Invite a friend'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
+      h('p', { class: 'muted' }, 'Give your friend this code. They enter it when they create their Watchflame account. It works once, for 30 days.'),
+      h('div', { class: 'invite-code' }, code),
+      h('div', { class: 'modal-actions' }, h('button', { onclick: () => copy(code) }, 'Copy'), h('button', { class: 'primary', 'data-close': true }, 'Done')),
+    );
+  }, true);
+}
+
 function openAddVps() {
   openModal((m, close) => {
     const nameIn = h('input', { placeholder: 'e.g. DTL', maxlength: 64 });
     const btn = h('button', { class: 'primary' }, 'Create');
     const where = h('p', { class: 'muted small' }, '');
     getCloudHost().then((x) => (where.textContent = `Location: ${x.name || 'VPS'}`)).catch(() => {});
+    // Busy or nearly full: say so up front, and that more room is coming.
+    const scaling = h('p', { class: 'scale-note', hidden: true });
+    getCloudHost().then((x) => invoke('signup_status', { host: x.id })).then((st) => {
+      let say = '';
+      if (st.servers_full) {
+        say = "All the server spots on Watchflame's VPS are taken right now. We're bringing more room online, so please check back in a day or two.";
+        btn.disabled = true;
+      } else if (st.level >= 2) say = "Watchflame's VPS is very busy right now, so new servers are paused for a few minutes to keep voice clear. Please try again shortly.";
+      else if (st.level >= 1 || st.invites) say = "Watchflame is growing fast, and we're adding more room. Your server works as usual, though at busy times screen shares may run at lower quality for a while.";
+      if (say) { scaling.replaceChildren(h('b', {}, 'Watchflame is scaling up. '), say); scaling.hidden = false; }
+    }).catch(() => { /* an older VPS */ });
     const go = async () => {
       const name = nameIn.value.trim();
       if (!name) { nameIn.focus(); return; }
@@ -5897,6 +5927,7 @@ function openAddVps() {
       h('div', { class: 'modal-head' }, h('h2', {}, 'New VPS server'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
       h('p', { class: 'muted' }, `Runs around the clock on the VPS, even when your PC is off.${window.WF_WEB ? '' : ' Separate from the servers on this PC, even with the same name.'}`),
       h('p', { class: 'free-note' }, h('b', {}, 'Free during early access. '), 'Watchflame hosts it for you: nothing to pay, no card, nothing to set up. Up to 2 per account. A server nobody joins for 30 days goes to sleep and wakes up when someone joins.'),
+      scaling,
       h('label', {}, 'Server name', nameIn),
       where,
       h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), btn),
@@ -5997,11 +6028,24 @@ function showAuth(mode) {
     const pass2 = input({ type: 'password', placeholder: 'Type it again' });
     const agree = h('input', { type: 'checkbox' });
     const btn = h('button', { class: 'primary wide' }, 'Create account');
+    // While the VPS is nearly full, new accounts need an invite code from a friend.
+    const inviteIn = input({ placeholder: 'e.g. K7QM-3XPA', maxlength: 12 });
+    const inviteRow = h('label', { hidden: true }, 'Invite code', h('span', { class: 'muted small' }, ' (from a friend on Watchflame)'), inviteIn);
+    const growing = h('p', { class: 'scale-note', hidden: true }, h('b', {}, 'Watchflame is growing fast. '),
+      "For a little while, new accounts need an invite code from a friend who's already on Watchflame, while we add more room. Sign-ups open to everyone again soon.");
+    const askInvite = () => { inviteRow.hidden = false; growing.hidden = false; };
+    host().then((id) => invoke('signup_status', { host: id })).then((st) => st.invites && askInvite()).catch(() => { /* an older VPS */ });
     const go = () => run(btn, 'Creating…', async () => {
       if (!shown.value.trim()) throw new Error('Choose a display name: it is what everyone sees.');
       if (pass.value !== pass2.value) throw new Error("The passwords don't match.");
       if (!agree.checked) throw new Error('Please read and agree to the terms first.');
-      const code = await signUpInLine({ host: await host(), username: user.value, password: pass.value, name: shown.value.trim() }, btn, err);
+      let code;
+      try {
+        code = await signUpInLine({ host: await host(), username: user.value, password: pass.value, name: shown.value.trim(), invite: inviteIn.value.trim() }, btn, err);
+      } catch (e) {
+        if (/invite/i.test(errText(e))) askInvite();
+        throw e;
+      }
       if (!code) return; // they left the page
       if (S.settings) S.settings.display_name = shown.value.trim();
       agreeTerms(user.value.trim().toLowerCase()).catch(() => { /* asked again next time */ });
@@ -6017,6 +6061,7 @@ function showAuth(mode) {
       h('label', {}, 'Username', h('span', { class: 'muted small' }, ' (for signing in)'), user),
       h('label', {}, 'Display name', h('span', { class: 'muted small' }, ' (what everyone sees; change it any time)'), shown),
       h('label', {}, 'Password', pass), h('label', {}, 'Confirm password', pass2),
+      growing, inviteRow,
       h('label', { class: 'check' }, agree, h('span', {}, "I'm 13 or older, and I agree to the terms and the privacy policy.")), legalLinks(), err, btn,
       h('div', { class: 'switch' }, 'Already have an account? ', link('Sign in', () => showAuth('signin'))),
     );
