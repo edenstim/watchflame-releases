@@ -294,9 +294,12 @@ summary { cursor: pointer; color: var(--muted); }
 .at { color: var(--muted); font-size: 18px; }
 
 /* ---------- Images ---------- */
-.msg .img { margin-top: 6px; max-width: min(100%, max(420px, min(55%, 800px))); max-height: min(60vh, 640px); border-radius: 10px; cursor: zoom-in; display: block; background: var(--bg3); }
+.msg .img { margin-top: 6px; max-width: min(100%, 900px); max-height: min(70vh, 720px); border-radius: 10px; cursor: zoom-in; display: block; background: var(--bg3); }
 .msg .img.loading { width: 240px; height: 140px; }
 #attach { display: flex; align-items: center; gap: 10px; margin: 0 18px 8px; padding: 8px; background: var(--bg3); border-radius: 10px; }
+.vps-region { margin: 4px 0 12px; }
+.vps-region select { width: 100%; }
+.region-row { margin: 6px 0; }
 #attach img { height: 64px; max-width: 120px; border-radius: 6px; object-fit: cover; }
 #attach .grow { flex: 1; color: var(--muted); font-size: 12px; }
 .lightbox { display: grid; place-items: center; }
