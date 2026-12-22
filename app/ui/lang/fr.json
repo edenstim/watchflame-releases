@@ -1966,5 +1966,19 @@
  "Watchflame is busy right now, so your screen share is at lower quality for a few minutes. Voice stays clear.": "Watchflame est très sollicité en ce moment : ton partage d'écran est en qualité réduite pendant quelques minutes. La voix reste claire.",
  "Watchflame is full right now. You're number {0} in line.": "Watchflame est complet pour le moment. Tu es numéro {0} dans la file d'attente.",
  "Watchflame is very busy right now, so new screen shares and cameras are off for a few minutes to keep voice clear. Please try again soon.": "Watchflame est très sollicité en ce moment : les nouveaux partages d'écran et caméras sont coupés quelques minutes pour que la voix reste claire. Réessaie bientôt.",
- "We let people in as room opens up, so it stays fast for everyone. Keep this open and your account is made as soon as it's your turn. You can also close it and come back later: your place is kept.": "Nous laissons entrer les gens dès qu'une place se libère, pour que tout reste rapide pour tout le monde. Garde cette page ouverte et ton compte sera créé dès que ce sera ton tour. Tu peux aussi la fermer et revenir plus tard : ta place est conservée."
+ "We let people in as room opens up, so it stays fast for everyone. Keep this open and your account is made as soon as it's your turn. You can also close it and come back later: your place is kept.": "Nous laissons entrer les gens dès qu'une place se libère, pour que tout reste rapide pour tout le monde. Garde cette page ouverte et ton compte sera créé dès que ce sera ton tour. Tu peux aussi la fermer et revenir plus tard : ta place est conservée.",
+ "(from a friend on Watchflame)": "(d'un ami sur Watchflame)",
+ "📞 Calling {0}…": "📞 Appel à {0}…",
+ "📞 Joining the call…": "📞 Connexion à l'appel…",
+ "All the server spots on Watchflame's VPS are taken right now. We're bringing more room online, so please check back in a day or two.": "Toutes les places de serveur sur le VPS de Watchflame sont prises pour le moment. Nous ajoutons de la place, alors revenez d'ici un jour ou deux.",
+ "e.g. K7QM-3XPA": "p. ex. K7QM-3XPA",
+ "For a little while, new accounts need an invite code from a friend who's already on Watchflame, while we add more room. Sign-ups open to everyone again soon.": "Pendant quelque temps, les nouveaux comptes ont besoin d'un code d'invitation d'un ami déjà sur Watchflame, le temps d'ajouter de la place. Les inscriptions rouvriront bientôt à tous.",
+ "Give your friend this code. They enter it when they create their Watchflame account. It works once, for 30 days.": "Donnez ce code à votre ami. Il le saisit en créant son compte Watchflame. Il fonctionne une fois, pendant 30 jours.",
+ "Invite a friend": "Inviter un ami",
+ "Invite code": "Code d'invitation",
+ "Watchflame is growing fast, and we're adding more room. Your server works as usual, though at busy times screen shares may run at lower quality for a while.": "Watchflame grandit vite et nous ajoutons de la place. Votre serveur fonctionne comme d'habitude, mais aux heures chargées les partages d'écran peuvent être de moindre qualité pendant un moment.",
+ "Watchflame is growing fast.": "Watchflame grandit vite.",
+ "Watchflame is invite-only for a little while. Make a code so a friend can join.": "Watchflame est sur invitation pendant quelque temps. Créez un code pour qu'un ami puisse rejoindre.",
+ "Watchflame is scaling up.": "Watchflame s'agrandit.",
+ "Watchflame's VPS is very busy right now, so new servers are paused for a few minutes to keep voice clear. Please try again shortly.": "Le VPS de Watchflame est très chargé en ce moment, donc les nouveaux serveurs sont en pause quelques minutes pour garder la voix claire. Réessayez dans un instant."
 }
