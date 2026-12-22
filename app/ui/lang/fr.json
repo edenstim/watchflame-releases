@@ -2015,5 +2015,10 @@
  "Your connection is having trouble, so your camera is at lower quality for now. That leaves room for your voice.": "Ta connexion a des difficultés, donc ta caméra est en qualité réduite pour l'instant. Cela laisse de la place pour ta voix.",
  "Your connection is having trouble, so your screen share is at lower quality for now. That leaves room for your voice.": "Ta connexion a des difficultés, donc ton partage d'écran est en qualité réduite pour l'instant. Cela laisse de la place pour ta voix.",
  "You're connected, but your microphone or speakers didn't open. Watchflame keeps trying. ({0})": "Tu es connecté, mais ton micro ou tes haut-parleurs ne se sont pas ouverts. Watchflame continue d'essayer. ({0})",
- "Your microphone and speakers are working again.": "Ton micro et tes haut-parleurs fonctionnent à nouveau."
+ "Your microphone and speakers are working again.": "Ton micro et tes haut-parleurs fonctionnent à nouveau.",
+ "Allow the microphone for this site to talk (the icon in the address bar). You can still hear everyone.": "Autorise le micro pour ce site afin de parler (l'icône dans la barre d'adresse). Tu entends quand même tout le monde.",
+ "Allow the microphone for Watchflame in your phone's settings to talk. You can still hear everyone.": "Autorise le micro pour Watchflame dans les réglages de ton téléphone afin de parler. Tu entends quand même tout le monde.",
+ "Could not open your microphone: {0}. You can still hear everyone.": "Impossible d'ouvrir ton micro : {0}. Tu entends quand même tout le monde.",
+ "No microphone.": "Aucun micro.",
+ "This browser can't record.": "Ce navigateur ne peut pas enregistrer."
 }
