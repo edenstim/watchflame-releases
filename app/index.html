@@ -2,27 +2,13 @@
 <html>
 <head>
 <meta charset="utf-8">
+<!-- Only our own files may run here: this page holds your account. Videos play in their own frames.
+     sslip.io: the servers' addresses. 127.0.0.1:8787: the test server on a developer's PC. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://cdn.cloudflare.steamstatic.com; media-src 'self' data: blob:; connect-src 'self' https://*.sslip.io wss://*.sslip.io:8443 https://*.watchflame.net wss://*.watchflame.net:8443 https://raw.githubusercontent.com https://discord.com ws://127.0.0.1:8787; frame-src blob: https://www.youtube.com https://player.twitch.tv; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Watchflame</title>
 </head>
 <body class="web" data-ui="ui/">
-<script type="module">
-  // The desktop app's interface, with the browser standing in for its Rust side.
-  import * as shim from './shim.js';
-  const { start, VERSION } = shim;
-  const UI = new URL(document.body.dataset.ui || '../ui/', location.href);
-  await start();
-  // Each release's interface files, never an older copy the browser kept (always fresh when testing).
-  const v = `?v=${localStorage.getItem('wf-lab-host') ? Date.now() : `${VERSION}-${shim.WEB_BUILD ?? 0}`}`;
-  const html = await (await fetch(new URL('index.html' + v, UI))).text();
-  const doc = new DOMParser().parseFromString(html, 'text/html');
-  const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = new URL('style.css' + v, UI); document.head.append(link);
-  for (const n of [...doc.body.children]) if (n.tagName !== 'SCRIPT') document.body.append(n);
-  const load = (f) => new Promise((r) => { const s = document.createElement('script'); s.src = new URL(f + v, UI); s.onload = r; document.body.append(s); });
-  await load('i18n.js');
-  await load('convo.js');
-  await load('app.js');
-  await load('phone.js');
-</script>
+<script type="module" src="./start.js"></script>
 </body>
 </html>
