@@ -8628,6 +8628,10 @@ async function main() {
   });
   // The recording couldn't go on: take the red sign down, which also closes the file and says what was saved.
   await listen('wf-rec-failed', () => { if (me()?.recording) send({ t: 'set_recording', on: false }); });
+  await listen('wf-sound', (e) => {
+    if (e.payload) toast(`You're connected, but your microphone or speakers didn't open. Watchflame keeps trying. (${e.payload})`, true);
+    else toast('Your microphone and speakers are working again.');
+  });
   await listen('wf-audio', (e) => {
     const a = e.payload;
     S.level = a.level_db;
