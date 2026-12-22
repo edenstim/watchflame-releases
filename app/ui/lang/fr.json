@@ -2024,5 +2024,8 @@
  "Chats are being repaired. Nothing is lost: please try again later.": "Les discussions sont en cours de réparation. Rien n'est perdu : réessaie plus tard.",
  "They have too many message requests waiting. Try again later.": "Cette personne a trop de demandes de messages en attente. Réessaie plus tard.",
  "You can't block anyone else.": "Tu ne peux plus bloquer personne.",
- "You're no longer in this conversation.": "Tu n'es plus dans cette conversation."
+ "You're no longer in this conversation.": "Tu n'es plus dans cette conversation.",
+ "Update by itself when nobody is using this PC, or right after Watchflame opens (never while you're in voice or a call)": "Mettre à jour automatiquement quand personne n'utilise ce PC, ou juste après l'ouverture de Watchflame (jamais pendant que tu es en vocal ou en appel)",
+ "Your messages couldn't be deleted. Please try again.": "Tes messages n'ont pas pu être supprimés. Réessaie.",
+ "Too many people on your internet connection are using Watchflame in a browser or on a phone right now. Please try again in a few minutes.": "Trop de personnes sur ta connexion internet utilisent Watchflame dans un navigateur ou sur un téléphone en ce moment. Réessaie dans quelques minutes."
 }
