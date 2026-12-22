@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.124';
+export const VERSION = '0.1.125';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -954,13 +954,13 @@ function sealHome(conv, body) {
 
 /// A new account for this browser's key. Returns the recovery code to show, or, when
 /// Watchflame is full, the place in line ({ ticket, place }): ask again with it as `line`.
-async function signup({ host, username, password, name, line }) {
+async function signup({ host, username, password, name, line, invite }) {
   const user = wf.normalizeUsername(username);
   const [auth, lock] = wf.passwordKeys(user, password);
   const code = wf.newRecoveryCode();
   const [recAuth, recLock] = wf.recoveryKeys(user, code);
   const r = await mgr(host, (manager) => ({
-    op: 'signup', line: line || '', username: user, account_id: myId(), sig: wf.signupSig(key, manager, user),
+    op: 'signup', line: line || '', invite: invite || undefined, username: user, account_id: myId(), sig: wf.signupSig(key, manager, user),
     auth, blob: wf.lockKey(lock, user, key), rec_auth: recAuth, rec_blob: wf.lockKey(recLock, user, key),
   }));
   if (r.t === 'line') return { ticket: r.ticket, place: r.place };
@@ -1369,6 +1369,15 @@ const commands = {
   home_download: () => { throw 'Downloading chat files isn\'t in the browser version yet. Use the Watchflame app for it.'; },
   vps_wake: vpsWake,
   vps_create: vpsCreate,
+  signup_status: async ({ host }) => {
+    const r = await mgr(host, { op: 'status' });
+    return r.t === 'status' ? { level: r.level, invites: r.invites, servers_full: r.servers_full } : { level: 0, invites: false, servers_full: false };
+  },
+  account_invite: async ({ host }) => {
+    const r = await vpsReq(host, { op: 'invite_make' });
+    if (r.t !== 'invite' || !r.code) throw 'Unexpected answer from the server.';
+    return r.code;
+  },
   vps_delete: vpsDelete,
   vps_health: vpsHealth,
   vps_restore: ({ host, id, day }) => vpsReq(host, { op: 'restore', id, day }).then(() => null),
