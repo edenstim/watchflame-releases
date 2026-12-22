@@ -57,6 +57,75 @@ function encoderConfig(kbps) {
   return { codec: 'opus', sampleRate: RATE, numberOfChannels: 1, bitrate: kbps * 1000, opus: { frameDuration: 10000, useinbandfec: true, packetlossperc: 5 } };
 }
 
+/// Measures how unevenly someone's packets arrive (10 ms each), as the app does (jitter.rs).
+export class Meter {
+  constructor() { this.top = null; this.seen = new Set(); this.hist = new Float32Array(40); this.total = 0; }
+  /// Packet `seq` came at `ms`. False: a copy of one that already came.
+  arrive(seq, ms) {
+    const ahead = this.top == null ? Infinity : (seq - this.top) | 0;
+    if (ahead >= NEW_SPURT || ahead <= -64) {
+      this.top = this.first = seq;
+      this.seen.clear();
+      this.n = 0;
+      this.base = this.prev = Infinity;
+    } else if (this.seen.has(seq)) return false;
+    else if (ahead > 0) this.top = seq;
+    this.seen.add(seq);
+    if (this.seen.size > 128) for (const s of this.seen) if (((this.top - s) | 0) > 64) this.seen.delete(s);
+    this.n++;
+    const trip = ms - ((seq - this.first) | 0) * 10;
+    this.base = Math.min(this.base, trip);
+    if (this.n <= 5) return true; // the first few are from just before they spoke, sent at once
+    const late = (trip - Math.min(this.base, this.prev)) / 10;
+    if (this.n % 500 === 0) { this.prev = this.base; this.base = trip; }
+    for (let i = 0; i < 40; i++) this.hist[i] *= 0.999;
+    this.hist[Math.min(39, Math.ceil(Math.max(0, late)))]++;
+    this.total = this.total * 0.999 + 1;
+    return true;
+  }
+  /// Packets to hold so all but 1 in 100 come in time; `least` or more.
+  target(least) {
+    if (this.total < 30) return least;
+    let tail = 0, b = 39;
+    for (; b > 0; b--) { tail += this.hist[b]; if (tail > this.total * 0.01) break; }
+    return Math.max(least, Math.min(Math.max(16, least), b + 1));
+  }
+}
+// A jump in the packet numbers this big is a new stretch of talking (or a long dropout).
+const NEW_SPURT = 12;
+
+/// Puts one person's packets back in order: a repeated one (sent again because a
+/// connection loses some) can come after later ones. `play(packet)` gets each once.
+export class Sorter {
+  constructor(play) { this.play = play; this.next = null; this.wait = new Map(); this.timer = 0; }
+  add(seq, pkt) {
+    const ahead = this.next == null ? 0 : (seq - this.next) | 0;
+    if (ahead < 0 && ahead > -100) return; // too late
+    if (ahead < 0 || ahead >= NEW_SPURT) { this.flush(); this.next = null; }
+    if (this.next == null) this.next = seq;
+    this.wait.set(seq, pkt);
+    this.run();
+    // Missing one: its copy comes within 5 packets, or not at all.
+    if (this.wait.size > 5) this.flush();
+    clearTimeout(this.timer);
+    this.timer = this.wait.size ? setTimeout(() => this.flush(), 70) : 0;
+  }
+  run() {
+    for (let p; (p = this.wait.get(this.next)); ) {
+      this.wait.delete(this.next);
+      this.next = (this.next + 1) >>> 0;
+      this.play(p);
+    }
+  }
+  flush() {
+    while (this.wait.size) {
+      const from = this.next;
+      this.next = [...this.wait.keys()].reduce((a, b) => (((b - from) | 0) < ((a - from) | 0) ? b : a));
+      this.run();
+    }
+  }
+}
+
 /// One voice session. `send(Uint8Array)` puts a packet on the wire; `getSettings()`
 /// gives the current settings (mode, push-to-talk key, threshold).
 export class Voice {
@@ -73,6 +142,7 @@ export class Voice {
     this.floor = -60;
     this.speaking = [];
     this.decoders = new Map(); // session -> AudioDecoder
+    this.meters = new Map(); // session -> { meter, sorter, held }
     this.volumes = new Map(); // session -> volume
     this.pttDown = false;
     this.pttUntil = 0;
@@ -167,7 +237,10 @@ export class Voice {
     if (this.inGain) this.inGain.gain.value = 10 ** ((st.input_gain_db || 0) / 20);
     if (this.outGain) this.outGain.gain.value = st.output_volume ?? 1;
     // The jitter buffer: the app's setting plus 30 ms for the extra hop through the VPS.
-    this.play?.port.postMessage({ start: ((st.jitter_frames ?? 2) + 3) * FRAME });
+    // More for people whose packets come unevenly (onPacket).
+    this.least = (st.jitter_frames ?? 2) + 3;
+    this.play?.port.postMessage({ start: this.least * FRAME });
+    for (const m of this.meters.values()) m.held = 0;
     const kbps = st.bitrate_kbps || 64;
     if (this.encoder?.state === 'configured' && kbps !== this.kbps) {
       this.encoder.configure(encoderConfig(kbps));
@@ -299,10 +372,26 @@ export class Voice {
     const d = new Uint8Array(buf);
     if (d.length < 8 || (d[0] !== DGRAM_VOICE && d[0] !== 2) || this.closed) return;
     const session = (d[1] << 8) | d[2];
+    const seq = ((d[3] << 24) | (d[4] << 16) | (d[5] << 8) | d[6]) >>> 0;
+    let m = this.meters.get(session);
+    if (!m) {
+      m = { meter: new Meter(), sorter: new Sorter((p) => this.decode(session, p)), held: 0 };
+      this.meters.set(session, m);
+    }
+    if (!m.meter.arrive(seq, performance.now())) return;
+    const held = m.meter.target(this.least ?? 5);
+    if (held !== m.held) {
+      m.held = held;
+      this.play?.port.postMessage({ s: session, hold: held * FRAME });
+    }
+    m.sorter.add(seq, d.subarray(7));
+  }
+  decode(session, data) {
+    if (this.closed) return;
     const dec = this.decoder(session);
     if (!dec || dec.state !== 'configured') return;
     try {
-      dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: 0, data: d.subarray(7) }));
+      dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: 0, data }));
     } catch (e) {
       console.warn('[voice] decode', e);
     }
@@ -378,6 +467,8 @@ export class Voice {
   forget(session) {
     const d = this.decoders.get(session);
     if (d) { try { d.close(); } catch {} this.decoders.delete(session); }
+    clearTimeout(this.meters.get(session)?.sorter.timer);
+    this.meters.delete(session);
     this.play?.port.postMessage({ forget: session });
   }
 
