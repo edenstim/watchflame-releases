@@ -3005,7 +3005,8 @@ function onServerMsgInner(m) {
       break;
     }
     case 'share_cap':
-      capShare(m.cam ? camShare : share, m.percent);
+      { const s = m.cam ? camShare : share; if (s) s.srvCap = m.percent; }
+      capShares();
       break;
     case 'cam_watchers':
       if (camShare) camShare.watchers = m.count;
@@ -7251,15 +7252,46 @@ function makeEncoder(s, w, h) {
   s.wantKey = true;
 }
 
-/// The server is busy (or no longer): send this share at `percent` of its usual data
-/// rate, so everyone's voice stays clear.
-function capShare(s, percent) {
+/// Your own connection can't keep up while you share (packets lost, or the ping climbs
+/// because too much waits to go out): shares go out smaller until it's calm again, so your
+/// voice gets through. Called every 2 s.
+const linkCap = { percent: 100, bad: 0, good: 0, base: null };
+function linkCheck(ping, loss) {
+  const l = linkCap;
+  if (ping == null || !((share && !share.replayOnly) || camShare)) {
+    if (l.percent !== 100) { l.percent = 100; capShares(); }
+    l.bad = l.good = 0;
+    if (ping != null) l.base = l.base == null ? ping : Math.min(ping, l.base + 0.5);
+    return;
+  }
+  l.base = l.base == null ? ping : Math.min(ping, l.base + 0.5);
+  const full = ping > l.base + 150, lossy = (loss || 0) >= 5;
+  if (full || lossy) { l.bad++; l.good = 0; } else { l.good++; l.bad = 0; }
+  if (l.bad >= 3) {
+    l.bad = 0;
+    // Loss alone may not be the share's doing: half is as low as that goes.
+    const to = full && l.percent <= 50 ? 25 : 50;
+    if (to < l.percent) { l.percent = to; capShares(true); }
+  } else if (l.good >= 20 && l.percent < 100) {
+    l.good = 0;
+    l.percent = Math.min(100, l.percent * 2);
+    capShares(true);
+  }
+}
+function capShares(mine) {
+  for (const s of [share, camShare]) if (s) capShare(s, Math.min(s.srvCap || 100, s.replayOnly ? 100 : linkCap.percent), mine);
+}
+
+/// The server is busy or your connection can't keep up (or no longer): send this share at
+/// `percent` of its usual data rate, so voice stays clear.
+function capShare(s, percent, mine) {
   if (!s || (s.percent || 100) === percent) return;
   const less = percent < (s.percent || 100);
   s.percent = percent;
   if (s.native) invoke('native_share_percent', { percent }).catch(() => {});
   else if (s.enc && s.enc.state === 'configured') { s.enc.configure(encoderSetup(s)); s.wantKey = true; }
-  if (less) toast(s.slot === 'cam' ? 'Watchflame is busy right now, so your camera is at lower quality for a few minutes. Voice stays clear.' : 'Watchflame is busy right now, so your screen share is at lower quality for a few minutes. Voice stays clear.');
+  if (less && mine) toast(s.slot === 'cam' ? 'Your connection is having trouble, so your camera is at lower quality for now. That leaves room for your voice.' : 'Your connection is having trouble, so your screen share is at lower quality for now. That leaves room for your voice.');
+  else if (less) toast(s.slot === 'cam' ? 'Watchflame is busy right now, so your camera is at lower quality for a few minutes. Voice stays clear.' : 'Watchflame is busy right now, so your screen share is at lower quality for a few minutes. Voice stays clear.');
 }
 // Far less data: fewer pictures too, so each stays clear.
 const shareFps = (s) => ((s.percent || 100) < 50 ? Math.min(15, s.q.fps) : s.q.fps);
@@ -8627,6 +8659,7 @@ async function main() {
     if (S.conn) {
       const info = await invoke('connection_info');
       S.rtt = info?.rtt_ms ?? null;
+      linkCheck(S.rtt, info?.loss);
       renderMe();
     }
     if (runningHosts().length) refreshHosts();
