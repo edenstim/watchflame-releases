@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.129';
+export const VERSION = '0.1.130';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -403,7 +403,7 @@ function screenFrame(data, opts) {
   const key = h['x-key'] === '1';
   if (o.gap && !key) return true;
   // Behind: drop this frame rather than queue it (voice must keep flowing).
-  if (o.c.ws.bufferedAmount > 1 << 20) { o.gap = true; return true; }
+  if (o.c.ws.bufferedAmount > 300 << 10) { o.gap = true; return true; }
   const frame = bytesOf(data);
   const meta = new TextEncoder().encode(String(h['x-meta'] || '')).subarray(0, 200);
   const rec = new Uint8Array(15 + meta.length + frame.length);
