@@ -69,11 +69,10 @@
   // Opening a server (from its picture, the Home screen or an invite) lands on its channel
   // list. A dropped connection coming back leaves you where you were.
   const welcome = window.onWelcome;
-  window.onWelcome = (w) => {
-    const back = !!lastBack && Date.now() - lastBack.at < 1000; // tryReconnect just set it
+  window.onWelcome = (w, back = null) => {
     const was = pane;
     tapped = null; // the channel it opens by itself wasn't picked
-    welcome(w);
+    welcome(w, back);
     if (on()) setPane(back ? was : 'nav');
   };
   // The flame: one tap to the Home screen (join, open or create a server), after asking
@@ -296,10 +295,29 @@
   }
   // The phone app keeps voice going in the background while it knows you're in it.
   let told = null;
+  // A dropped connection isn't leaving voice: once the phone stops keeping the app awake,
+  // Android doesn't let it start again from the background. So it goes on while the app
+  // reconnects (up to 10 minutes) and for the moment until you're back in the channel.
+  let lastLabel = null;
+  let droppedAt = 0;
+  let holdUntil = 0;
+  function voiceLabel() {
+    const v = me()?.voice;
+    const now = Date.now();
+    if (S.call || (S.conn && v != null)) {
+      droppedAt = holdUntil = 0;
+      return (lastLabel = S.call ? 'Call' : `${chanOf(v)?.name || ''} · ${S.conn.serverName}`);
+    }
+    if (told == null || !S.conn) return null;
+    if (S.reconnect?.voice != null) {
+      droppedAt ||= now;
+      holdUntil = now - droppedAt < 600_000 ? now + 10_000 : 0;
+    }
+    return now < holdUntil ? lastLabel : null;
+  }
   function tellShell() {
     if (!window.WF_SHELL || !S.settings) return;
-    const v = me()?.voice;
-    const label = S.call ? 'Call' : S.conn && v != null ? `${chanOf(v)?.name || ''} · ${S.conn.serverName}` : null;
+    const label = voiceLabel();
     const now = JSON.stringify({ t: 'voice', label, muted: !!(S.muted || S.deafened) });
     if (now === told || (label == null && told == null)) return;
     told = label == null ? null : now;
