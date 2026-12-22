@@ -399,8 +399,31 @@ function openConv(id) {
   H.open = id;
   H.reply = null;
   H.editing = null;
-  clearConvAttach();
+  syncConvDraft();
   openMessages(id);
+}
+/// Each chat keeps its own unsent text, picture and file, like channels do (see syncDraft).
+const convDrafts = new Map(); // conversation -> { text, image, file }
+let convDraftAt = null;
+function syncConvDraft() {
+  const at = H.open || null;
+  if (at === convDraftAt) return false;
+  const input = $('#cv-input');
+  if (convDraftAt) {
+    const file = H.upload?.conv === convDraftAt ? null : H.file; // (one on its way isn't a draft)
+    if (input.value.trim() || H.attach || file) convDrafts.set(convDraftAt, { text: input.value, image: H.attach, file });
+    else convDrafts.delete(convDraftAt);
+  }
+  convDraftAt = at;
+  const d = convDrafts.get(at);
+  input.value = d?.text || '';
+  clearConvAttach();
+  if (H.upload && H.upload.conv === at) { H.file = H.upload.file; paintConvFile(0); }
+  else if (d?.image) showConvAttach(d.image);
+  else if (d?.file) { H.file = d.file; paintConvFile(); }
+  input.style.height = '';
+  if (input.value) input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
+  return true;
 }
 function loadHistory(conv, before = null) {
   if (H.loading.has(conv)) return;
@@ -832,6 +855,7 @@ function paintRequestBar(c) {
 
 // ---------- the conversation ----------
 function renderConvMain() {
+  syncConvDraft();
   for (const id of ['home', 'chat', 'stage', 'lobby']) $(`#${id}`).hidden = true;
   // Who's on the server you're on stays at the side (on a phone there's no room for it).
   const phone = document.body.classList.contains('phone');
@@ -1034,10 +1058,11 @@ function paintConvReply() {
 
 // ---------- sending ----------
 function convSend() {
+  if (syncConvDraft()) return; // the box was for another chat
   const c = H.convs.get(H.open);
   const input = $('#cv-input');
   const text = input.value.trim();
-  if (H.upload) return;
+  if (H.upload && (H.upload.conv === H.open || H.file)) return; // one file at a time
   if (!H.on) return toast('Your chats are reconnecting. Your message is still here: send it in a moment.', true);
   if (c && H.file) {
     sendConvFile(c, H.file, text, H.reply?.id || null);
@@ -1045,7 +1070,7 @@ function convSend() {
     if (!c || (!text && !H.attach)) return;
     invoke('home_send', { conv: c.id, text, image: H.attach || null, replyTo: H.reply?.id || null }).catch((e) => toast(errText(e), true));
   }
-  if (H.upload) return markRead(c.id);
+  if (H.upload?.conv === c.id) return markRead(c.id);
   input.value = '';
   input.style.height = '';
   H.reply = null;
@@ -1053,7 +1078,16 @@ function convSend() {
   clearConvAttach();
   markRead(c.id);
 }
+function showConvAttach(data) {
+  H.attach = data;
+  H.file = null;
+  const box = $('#cv-attach');
+  box.innerHTML = '';
+  box.append(h('img', { src: data, alt: '' }), h('button', { class: 'icon-btn', title: 'Remove', onclick: clearConvAttach }, '✕'));
+  box.hidden = false;
+}
 async function setConvAttach(blob) {
+  const at = H.open;
   try {
     let data = null;
     for (const dim of [1600, 1200, 900, 640]) {
@@ -1062,12 +1096,9 @@ async function setConvAttach(blob) {
       data = null;
     }
     if (!data) return toast('That picture is too large to send.', true);
-    H.attach = data;
-    H.file = null;
-    const box = $('#cv-attach');
-    box.innerHTML = '';
-    box.append(h('img', { src: data, alt: '' }), h('button', { class: 'icon-btn', title: 'Remove', onclick: clearConvAttach }, '✕'));
-    box.hidden = false;
+    // Went to another chat meanwhile: it waits there.
+    if (H.open !== at) return void convDrafts.set(at, { text: convDrafts.get(at)?.text || '', image: data });
+    showConvAttach(data);
     $('#cv-input').focus();
   } catch (e) {
     toast(errText(e), true);
@@ -1101,7 +1132,7 @@ function cancelConvFile() {
 }
 /// Uploads (sealed for the members) and sends.
 async function sendConvFile(c, file, text, replyTo) {
-  const up = { tag: `cvup:${Date.now()}`, token: null, cancelled: false };
+  const up = { tag: `cvup:${Date.now()}`, token: null, cancelled: false, conv: c.id, file };
   H.upload = up;
   paintConvFile(0);
   const input = $('#cv-input');
@@ -1116,14 +1147,22 @@ async function sendConvFile(c, file, text, replyTo) {
     await invoke('home_upload_finish', { token: up.token, conv: c.id, name: file.name, text, replyTo });
     if (H.upload === up) {
       H.upload = null;
-      clearConvAttach();
-      input.value = '';
-      input.style.height = '';
-      H.reply = null;
-      paintConvReply();
+      // Its text went with it; in another chat, what you're typing there stays.
+      if (convDraftAt !== c.id) convDrafts.delete(c.id);
+      else {
+        clearConvAttach();
+        input.value = '';
+        input.style.height = '';
+        H.reply = null;
+        paintConvReply();
+      }
     }
   } catch (e) {
-    if (H.upload === up) { H.upload = null; paintConvFile(); }
+    if (H.upload === up) {
+      H.upload = null;
+      if (convDraftAt === c.id) paintConvFile();
+      else convDrafts.set(c.id, { text: convDrafts.get(c.id)?.text || '', file });
+    }
     if (!up.cancelled) toast(errText(e), true);
   }
 }
