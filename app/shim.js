@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.133';
+export const VERSION = '0.1.134';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -649,7 +649,7 @@ async function connect({ target, password }) {
     closeConn();
     emit('wf-disconnected', { reason: 'Connection lost.', retry: true });
   };
-  if (first.pong) c.timer = setInterval(() => { const n = ++c.n; c.sent.set(n, performance.now()); send({ t: 'ping', n }); }, 5000);
+  if (first.pong) c.timer = keepAsking(ws, 5000, 3, () => { const n = ++c.n; c.sent.set(n, performance.now()); send({ t: 'ping', n }); });
   // Remember it, newest first.
   servers = servers.filter((s) => s.id !== first.server_id);
   servers.unshift({ id: first.server_id, name: first.server_name || inv.name || 'Server', addr: { id: first.server_id, addrs: [] }, last_used: Date.now(), icon: first.icon ?? null, dedicated: !!first.dedicated, mine: first.role === 'owner' });
@@ -957,6 +957,29 @@ function homeEvent(ev) {
   return ev;
 }
 
+/// Counts a connection as dropped, without waiting for the system to notice.
+function dropNow(ws) {
+  const gone = ws.onclose;
+  if (!gone) return;
+  ws.onclose = null;
+  try { ws.close(); } catch {}
+  gone();
+}
+
+/// Pings a connection every `every` ms. When nothing at all has come in over the last
+/// `most` pings, it died without a word (the system can take minutes to say so): it counts
+/// as dropped, so the app reconnects. Counts pings, not time: a phone or tab that slept
+/// gets the chance to hear an answer first.
+function keepAsking(ws, every, most, ping) {
+  let quiet = 0;
+  ws.addEventListener('message', () => { quiet = 0; });
+  return setInterval(() => {
+    if (quiet >= most) return dropNow(ws);
+    quiet++;
+    ping();
+  }, every);
+}
+
 /// Asks a connection for a sign of life, and drops it when there's none.
 function stillThere(ws) {
   let heard = false;
@@ -965,11 +988,7 @@ function stillThere(ws) {
   try { ws.send(JSON.stringify({ t: 'ping', n: 0 })); } catch {}
   setTimeout(() => {
     ws.removeEventListener('message', on);
-    const gone = ws.onclose;
-    if (heard || !gone) return;
-    ws.onclose = null;
-    try { ws.close(); } catch {}
-    gone();
+    if (!heard) dropNow(ws);
   }, 4000);
 }
 
@@ -1010,7 +1029,7 @@ async function homeConnect({ host }) {
     emit('wf-home-closed', null);
   };
   // Keeps the connection from looking idle.
-  me.timer = setInterval(() => { try { ws.send(JSON.stringify({ t: 'ping', n: ++me.n })); } catch {} }, 25000);
+  me.timer = keepAsking(ws, 25000, 2, () => { try { ws.send(JSON.stringify({ t: 'ping', n: ++me.n })); } catch {} });
 }
 
 function homeSend(req) {
