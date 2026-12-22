@@ -2020,5 +2020,9 @@
  "Allow the microphone for Watchflame in your phone's settings to talk. You can still hear everyone.": "Autorise le micro pour Watchflame dans les réglages de ton téléphone afin de parler. Tu entends quand même tout le monde.",
  "Could not open your microphone: {0}. You can still hear everyone.": "Impossible d'ouvrir ton micro : {0}. Tu entends quand même tout le monde.",
  "No microphone.": "Aucun micro.",
- "This browser can't record.": "Ce navigateur ne peut pas enregistrer."
+ "This browser can't record.": "Ce navigateur ne peut pas enregistrer.",
+ "Chats are being repaired. Nothing is lost: please try again later.": "Les discussions sont en cours de réparation. Rien n'est perdu : réessaie plus tard.",
+ "They have too many message requests waiting. Try again later.": "Cette personne a trop de demandes de messages en attente. Réessaie plus tard.",
+ "You can't block anyone else.": "Tu ne peux plus bloquer personne.",
+ "You're no longer in this conversation.": "Tu n'es plus dans cette conversation."
 }
