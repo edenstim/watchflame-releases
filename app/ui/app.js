@@ -2053,6 +2053,10 @@ async function tryReconnect() {
   S.connecting = true;
   try {
     const w = await connectInvoke({ target: r.serverId, password: null });
+    if (S.reconnect !== r) { // canceled, or you're on your way to another server
+      if (!S.connecting) { S.preWelcome = null; invoke('disconnect').catch(() => {}); }
+      return;
+    }
     S.connecting = false;
     // Opening the app: keep showing the saved messages until the fresh ones arrive.
     // (You may have opened another channel or chat since the drop.)
@@ -2068,8 +2072,8 @@ async function tryReconnect() {
     if (!r.starting) toast(`Reconnected to ${S.conn.serverName}.`);
     renderAll();
   } catch (e) {
-    S.connecting = false;
     if (S.reconnect !== r) return;
+    S.connecting = false;
     const msg = errText(e);
     // Retrying can't fix these.
     if (/banned|PASSWORD_REQUIRED|Wrong password|invite|Version mismatch|doesn't look like/i.test(msg)) {
@@ -2095,6 +2099,11 @@ function endReconnect() {
 function cancelReconnect(goHome = true) {
   if (!S.reconnect) return;
   endReconnect();
+  if (S.connecting) {
+    // It was trying just now: that attempt is dropped, wherever it had got to.
+    S.connecting = false;
+    if (goHome) invoke('disconnect').catch(() => {});
+  }
   if (goHome) {
     S.conn = null;
     S.textChannel = null;
@@ -2131,7 +2140,7 @@ async function wakeVps(target) {
 async function connect(target, password = null, woke = false) {
   if (S.reconnect) cancelReconnect(false);
   if (S.connecting) return;
-  S.connecting = true;
+  const mine = S.connecting = {}; // (this attempt, to tell it from a later one)
   renderMe();
   const from = S.view;
   try {
@@ -2140,9 +2149,15 @@ async function connect(target, password = null, woke = false) {
     onWelcome(welcome, S.view === 'msgs' && from !== 'msgs' ? {} : null);
   } catch (e) {
     const msg = errText(e);
+    if (msg === 'Canceled.') { // you left, or something else is connecting now
+      if (S.connecting === mine) S.connecting = false;
+      renderMe();
+      return;
+    }
     S.connecting = false;
     renderMe();
     if (msg.includes('PASSWORD_REQUIRED') || msg.includes('Wrong password')) {
+      await backToServer();
       const pw = await prompt2({ title: 'Password required', label: 'Server password', type: 'password', ok: 'Join', note: msg.includes('Wrong') ? 'That password was wrong. Try again.' : 'This server is protected by a password.' });
       if (pw != null) return connect(target, pw);
       return;
@@ -2159,11 +2174,19 @@ async function connect(target, password = null, woke = false) {
       }
       renderMe();
     }
+    await backToServer();
     toast(msg, true);
     return;
   }
   S.connecting = false;
   renderAll();
+}
+/// Going to another server didn't work, and the one you were on was left for it: back to that.
+async function backToServer() {
+  if (!S.conn || S.reconnect || S.connecting) return;
+  const was = S.conn;
+  if (await invoke('connection_info').catch(() => null)) return; // never left it
+  if (S.conn === was && !S.reconnect && !S.connecting) startReconnect('');
 }
 
 // ---------- last server snapshot ----------
@@ -2304,11 +2327,11 @@ function openNetDetails() {
 /// Connects. What the server sends right after its welcome (events, emoji, sounds…)
 /// can arrive before the welcome itself is handled: it waits, and onWelcome plays it after.
 async function connectInvoke(args) {
-  S.preWelcome = [];
+  const mine = S.preWelcome = [];
   try {
     return await invoke('connect', args);
   } catch (e) {
-    S.preWelcome = null;
+    if (S.preWelcome === mine) S.preWelcome = null; // (a later attempt has its own)
     throw e;
   }
 }
@@ -5692,6 +5715,9 @@ async function openSettings() {
     managed.hidden = !pol.managed;
     managed.textContent = pol.managed ? policyText(pol) : '';
     $('#s-check-update', m).hidden = pol.updates === 'off';
+    $('#s-auto-update-row', m).hidden = pol.updates !== 'auto';
+    $('#s-auto-update', m).checked = autoUpdateOn();
+    $('#s-auto-update', m).onchange = (e) => localStorage.setItem('wf-auto-update', e.target.checked ? '1' : '0');
     if (window.WF_SHELL) $('#s-web-about', m).textContent = 'The Watchflame app for Android.';
     if (noBuying()) {
       for (const id of BUYING_IDS) { const el = $(`#${id}`, m); if (el) el.hidden = true; }
@@ -8355,7 +8381,7 @@ async function checkForUpdate(manual = false) {
     const u = await invoke('check_update');
     pendingUpdate = u;
     showUpdateBar();
-    if (u && S.policy?.updates === 'silent') silentUpdate();
+    autoUpdate();
     return u;
   } catch (e) {
     if (manual) throw e;
@@ -8368,6 +8394,54 @@ function showUpdateBar() {
   if (!pendingUpdate || updating) return;
   $('#ub-title').textContent = `Update ${pendingUpdate.version} available`;
   $('#ub-sub').textContent = `You have ${pendingUpdate.current}.${runningHosts().length ? ' Servers on this PC restart too.' : ''}`;
+}
+// ---------- updating by itself ----------
+const openedAt = Date.now();
+const autoUpdateOn = () => localStorage.getItem('wf-auto-update') !== '0';
+/// Something a restart would cut off: voice, a call, words half written, a file on its way,
+/// an open window, or other people on a server this PC runs.
+function restartWouldHurt() {
+  syncDraft();
+  syncConvDraft();
+  const typed = $('#composer-input').value.trim() || $('#cv-input').value.trim() || $('.msg textarea') || drafts.size || convDrafts.size;
+  return !!(me()?.voice != null || S.call || S.connecting || typed || S.attach || S.upload || H.attach || !$('#modal-root').hidden || othersHere() > 0);
+}
+const othersHere = () => runningHosts().reduce((n, x) => n + Math.max(0, x.status.users - (S.conn?.serverId === x.id ? 1 : 0)), 0);
+/// Installs a waiting update when it bothers nobody: you're away from the PC, or have only
+/// just opened Watchflame. (An organization's "silent" doesn't wait for that.)
+async function autoUpdate() {
+  const how = S.policy?.updates;
+  const u = pendingUpdate;
+  if (!u || updating || autoUpdate.busy) return;
+  if (how !== 'silent' && !(how === 'auto' && u.alone && autoUpdateOn())) return;
+  const quiet = () => how === 'silent' || S.away || Date.now() - openedAt < 60_000;
+  if (!quiet() || restartWouldHurt()) return;
+  // One that doesn't install isn't tried over and over: three times, hours apart.
+  let t = {};
+  try { t = JSON.parse(localStorage.getItem('wf-auto-tries') || '{}'); } catch {}
+  if (t.v !== u.version) t = { v: u.version, n: 0, at: 0 };
+  if (t.n >= 3 || Date.now() - t.at < 4 * 3600_000) return;
+  autoUpdate.busy = true;
+  try {
+    await invoke('download_update');
+    if (updating || !quiet() || restartWouldHurt()) return; // you came back meanwhile: later
+    localStorage.setItem('wf-auto-tries', JSON.stringify({ ...t, n: t.n + 1, at: Date.now() }));
+    updating = true;
+    $('#ub-btn').disabled = true;
+    $('#ub-btn').textContent = 'Updating…';
+    await invoke('install_update', { auto: true });
+  } catch (e) {
+    console.warn('update', errText(e));
+  } finally {
+    autoUpdate.busy = false;
+    if (updating) {
+      updating = false;
+      $('#ub-btn').disabled = false;
+      $('#ub-btn').textContent = 'Update & restart';
+    }
+    $('#ub-progress').hidden = true;
+    showUpdateBar();
+  }
 }
 async function installUpdate() {
   if (updating || !pendingUpdate) return;
@@ -8387,7 +8461,7 @@ async function installUpdate() {
       toast(errText(e), true);
     }
   };
-  const others = runningHosts().reduce((n, x) => n + Math.max(0, x.status.users - (S.conn?.serverId === x.id ? 1 : 0)), 0);
+  const others = othersHere();
   if (others > 0) confirmAction('Update now?', `${others} other people are on servers hosted on this PC. They will be disconnected while Watchflame restarts.`, go);
   else go();
 }
@@ -8667,16 +8741,6 @@ function policyText(p) {
   if (p.no_usage_ping) parts.push('the anonymous usage count is off');
   return parts.length ? `Managed by your organization: ${parts.join('; ')}.` : 'Managed by your organization.';
 }
-let silentTimer = null;
-// Policy "Silent": install when nobody would be cut off, else look again in 10 minutes.
-function silentUpdate() {
-  clearTimeout(silentTimer);
-  if (!pendingUpdate || updating || S.policy?.updates !== 'silent') return;
-  const others = runningHosts().reduce((n, x) => n + Math.max(0, x.status.users - (S.conn?.serverId === x.id ? 1 : 0)), 0);
-  if (me()?.voice != null || others > 0) { silentTimer = setTimeout(silentUpdate, 10 * 60 * 1000); return; }
-  installUpdate();
-}
-
 async function main() {
   wire();
   try { S.policy = await invoke('get_policy'); } catch { S.policy = {}; }
@@ -8795,6 +8859,7 @@ async function main() {
     if (last && !S.conn) joinSaved(last);
   }
   setInterval(() => checkForUpdate(), 6 * 3600 * 1000);
+  setInterval(autoUpdate, 30_000);
   setTimeout(refreshPlus, 6000);
   setInterval(refreshPlus, 3 * 3600 * 1000);
 }
