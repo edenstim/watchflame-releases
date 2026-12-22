@@ -14,6 +14,10 @@
     pane = p;
     document.body.dataset.pane = p;
     if (p === 'nav') document.activeElement?.blur?.();
+    else if (S.conn && S.view !== 'msgs') {
+      renderMain(); // what came in meanwhile is seen now
+      if (S.dmWith == null && S.textChannel != null) markChRead(S.textChannel);
+    } else if (S.view === 'msgs' && H.open && H.unread.has(H.open)) { markRead(H.open); renderConvList(); }
   }
 
   // ---------- the parts only a phone has ----------
@@ -129,6 +133,12 @@
   const sideways = (el) => el.closest('input, textarea, pre, #stage-body, #tg-body, .doc-sheet-wrap, .tabs, #share-preview, .seat-strip, .vm-wave');
   let start = null;
   let swallow = 0;
+  // A narrow window on a computer: a click opens things as a tap does.
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') return;
+    tapped = e.target;
+    tappedAt = Date.now();
+  }, true);
   document.addEventListener('touchstart', (e) => {
     tapped = e.target;
     tappedAt = Date.now();
