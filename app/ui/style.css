@@ -404,6 +404,10 @@ button.choice.warn { border-color: color-mix(in srgb, var(--danger) 45%, transpa
 
 .free-note { font-size: 13px; color: var(--text); background: color-mix(in srgb, var(--ok) 12%, transparent); border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent); border-radius: 8px; padding: 8px 10px; }
 .free-note b { color: var(--ok); }
+.scale-note { font-size: 13px; color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 8px; padding: 8px 10px; }
+.scale-note b { color: var(--accent); }
+.scale-note[hidden] { display: none; }
+.invite-code { font: 600 28px/1.2 ui-monospace, Consolas, monospace; letter-spacing: 3px; text-align: center; padding: 14px; margin: 8px 0 4px; background: var(--bg0); border-radius: 10px; user-select: all; }
 
 /* ---------- VPS usage (admins) ---------- */
 .usage-table { width: 100%; border-collapse: collapse; font-size: 13px; }
