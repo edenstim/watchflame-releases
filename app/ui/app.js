@@ -1718,6 +1718,8 @@ function uiSound(name, force = false) {
   } catch { /* no audio */ }
 }
 
+/// Which place on this server a notification is about (as the servers' own, convo.rs).
+const noteTag = (channel = '') => `s:${S.conn?.serverId}:${channel}`;
 /// `tag`: which chat it's about (the phone keeps one notification per chat).
 function alertUser(title, body, tag) {
   if (S.settings?.notify === false || S.settings?.status === 'dnd') return;
@@ -2872,7 +2874,7 @@ function onServerMsgInner(m) {
         if (S.dmWith === other) renderMessages();
         else S.unread.set(other, (S.unread.get(other) || 0) + 1);
         if (S.dmWith !== other) toast(`New message from ${m.msg.from_name}`);
-        alertUser(`Private message from ${m.msg.from_name}`, 'Open Watchflame to read it.');
+        alertUser(`Private message from ${m.msg.from_name}`, 'Open Watchflame to read it.', noteTag());
       }
       renderSidebar();
       if (S.showMembers) renderMembers();
@@ -2901,7 +2903,7 @@ function onServerMsgInner(m) {
         const root = arr?.find((x) => x.id === m.msg.thread);
         if (m.msg.author_id !== S.myId && notifyPrefs().level !== 'none' && (mentionsMe(m.msg, arr) || root?.author_id === S.myId) && !(S.thread?.id === m.msg.thread && document.hasFocus())) {
           const ch = c.channels.find((x) => x.id === m.msg.channel)?.name || '';
-          alertUser(`${m.msg.author_name} in a thread in #${ch}`, m.msg.text || 'Sent a picture or voice message');
+          alertUser(`${m.msg.author_name} in a thread in #${ch}`, m.msg.text || 'Sent a picture or voice message', noteTag(m.msg.channel));
         }
         break;
       }
@@ -2922,9 +2924,9 @@ function onServerMsgInner(m) {
         const what = m.msg.text || (m.msg.file ? `Sent ${m.msg.file.name}` : 'Sent a picture or voice message');
         if (level !== 'none' && mention && (!viewing || !document.hasFocus())) {
           if (!viewing) toast(m.msg.everyone && !m.msg.mentions?.includes(S.myId) ? `${m.msg.author_name} pinged @${m.msg.everyone} in #${ch}` : `${m.msg.author_name} mentioned you in #${ch}`);
-          alertUser(`${m.msg.author_name} in #${ch}`, what);
+          alertUser(`${m.msg.author_name} in #${ch}`, what, noteTag(m.msg.channel));
         } else if (level === 'all' && !isMutedCh(m.msg.channel) && (!viewing || !document.hasFocus())) {
-          alertUser(`${m.msg.author_name} in #${ch}`, what);
+          alertUser(`${m.msg.author_name} in #${ch}`, what, noteTag(m.msg.channel));
         }
       }
       break;
@@ -3350,7 +3352,7 @@ function checkEventReminders() {
         const ch = e.channel != null ? S.conn.channels.find((c) => c.id === e.channel) : null;
         const there = ch ? [...S.conn.users.values()].filter((u) => u.voice === ch.id && u.session !== S.conn.session).map((u) => u.name) : [];
         const body = `${e.title} ${label}${ch ? ` in 🔊 ${ch.name}` : ''}.${there.length ? (there.length === 1 ? ` ${nameList(there)} is already there.` : ` ${nameList(there)} are already there.`) : ''}`;
-        invoke('notify', { title: S.conn.serverName, body }).catch(() => {});
+        invoke('notify', { title: S.conn.serverName, body, tag: noteTag() }).catch(() => {});
         // It already says who's there: no second "they're here" note for this one.
         if (there.length) done[`${e.id}:${e.when}:here`] = now;
         if (ch && me()?.voice !== ch.id) toastAction(body, 'Join voice', () => joinVoice(ch.id), 15000);
