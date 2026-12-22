@@ -426,7 +426,7 @@
         <summary>Advanced</summary>
         <div class="grid2">
           <label>Voice bitrate <span class="val" id="s-br-v"></span><input type="range" id="s-br" min="24" max="128" step="8" /><span class="muted small" id="s-br-plus">Up to 256 kbps with Watchflame Plus</span></label>
-          <label>Jitter buffer <span class="val" id="s-jit-v"></span><input type="range" id="s-jit" min="1" max="8" step="1" /></label>
+          <label title="How long voices are held so uneven connections still sound smooth. It holds longer by itself for anyone who needs it.">Jitter buffer, at least <span class="val" id="s-jit-v"></span><input type="range" id="s-jit" min="1" max="8" step="1" /></label>
         </div>
         <p class="muted small">A smaller jitter buffer means lower delay; raise it if voices sound choppy on bad connections.</p>
         <p class="muted small" id="s-br-note" hidden></p>
