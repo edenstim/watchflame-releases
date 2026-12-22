@@ -82,6 +82,10 @@ const avatarAsked = new Set();
 function avatarOf(userId) {
   if (!userId) return null;
   if (userId === S.myId && S.settings?.avatar) return S.settings.avatar;
+  // Without a server's picture (a call, say): the one from your chats.
+  return serverAvatar(userId) || H.people.get(userId)?.avatar || null;
+}
+function serverAvatar(userId) {
   if (!S.conn) return null;
   let pid = null;
   for (const u of S.conn.users.values()) if (u.id === userId && u.avatar) { pid = u.avatar; break; }
@@ -7659,41 +7663,95 @@ function twitchId(text) {
 }
 const isTwitch = (v) => (v || '').startsWith('tw:');
 const isTwitchLive = (v) => (v || '').startsWith('tw:c:');
-function loadTwitch() {
-  if (window.Twitch?.Player) return Promise.resolve();
-  if (TG.twLoading) return TG.twLoading;
-  TG.twLoading = new Promise((res, rej) => {
-    const sc = document.createElement('script');
-    sc.src = 'https://player.twitch.tv/js/embed/v1.js';
-    sc.onload = () => res();
-    sc.onerror = () => { TG.twLoading = null; rej(new Error("Twitch's player couldn't load (no internet?).")); };
-    document.head.append(sc);
-  });
-  return TG.twLoading;
+// Both players run in their own frame and are only sent messages. Their scripts are never
+// loaded into this page: a script here could read your account and your chats.
+function playerFrame(el, src, title, onMessage) {
+  const origin = new URL(src).origin;
+  const f = h('iframe', { src, title, allow: 'autoplay; fullscreen; encrypted-media; picture-in-picture', allowfullscreen: true, referrerpolicy: 'strict-origin-when-cross-origin',
+    sandbox: 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-presentation allow-storage-access-by-user-activation' });
+  const hear = (e) => { if (e.origin === origin && e.source === f.contentWindow) onMessage(e.data); };
+  window.addEventListener('message', hear);
+  el.replaceChildren(f);
+  return {
+    post: (m) => f.contentWindow?.postMessage(m, origin),
+    close: () => { window.removeEventListener('message', hear); el.replaceChildren(); },
+  };
+}
+/// Says so when a player hasn't answered after a while.
+function playerSlow(text) {
+  return setTimeout(() => { $('#tg-msg').hidden = false; $('#tg-msg').textContent = text; }, 15000);
 }
 /// Twitch's player, with the same few calls as YouTube's (so the syncing is shared).
 function twitchPlayer(el, video, opts) {
-  const id = video.slice(5);
-  const p = new Twitch.Player(el, { width: '100%', height: '100%', parent: [location.hostname || 'localhost'], autoplay: opts.autoplay, muted: false, time: opts.start ? `${Math.floor(opts.start)}s` : undefined, ...(isTwitchLive(video) ? { channel: id } : { video: id }) });
+  const live = isTwitchLive(video);
+  const q = new URLSearchParams({ [live ? 'channel' : 'video']: video.slice(5), parent: location.hostname || 'localhost', autoplay: String(!!opts.autoplay), muted: 'false' });
+  if (opts.start && !live) q.set('time', `${Math.floor(opts.start)}s`);
+  let st = {}; // what the player last said about itself
   let ended = false;
-  const w = {
-    tw: p,
-    getCurrentTime: () => { try { return p.getCurrentTime() || 0; } catch { return 0; } },
-    getPlayerState: () => (ended ? PS.ENDED : p.isPaused() ? PS.PAUSED : PS.PLAYING),
-    playVideo: () => { ended = false; p.play(); },
-    pauseVideo: () => p.pause(),
-    seekTo: (t) => { if (!isTwitchLive(video)) p.seek(t); },
-    getVideoData: () => { const c = p.getChannel?.(); return { title: c ? `${c} on Twitch` : 'Twitch' }; },
-    destroy: () => { el.replaceChildren(); },
+  const slow = playerSlow("Twitch's player couldn't load (no internet?).");
+  const f = playerFrame(el, `https://player.twitch.tv/?${q}`, 'Twitch', (m) => {
+    if (m?.namespace === 'twitch-embed-player-proxy' && m.eventName === 'UPDATE_STATE') { st = { ...st, ...m.params }; return; }
+    if (m?.namespace !== 'twitch-embed') return;
+    if (m.eventName === 'ready') { clearTimeout(slow); opts.onReady(); }
+    else if (m.eventName === 'play') { ended = false; opts.onState(PS.PLAYING); }
+    else if (m.eventName === 'pause') opts.onState(PS.PAUSED);
+    else if (m.eventName === 'ended') { ended = true; opts.onState(PS.ENDED); }
+    else if (m.eventName === 'offline') { $('#tg-msg').hidden = false; $('#tg-msg').textContent = "This channel isn't live right now."; }
+  });
+  const cmd = (eventName, params = null) => f.post({ eventName, params, namespace: 'twitch-embed-player-proxy' });
+  return {
+    getCurrentTime: () => Number(st.currentTime) || 0,
+    getPlayerState: () => (ended ? PS.ENDED : (st.playback || 'Idle') === 'Idle' ? PS.PAUSED : PS.PLAYING),
+    pauseVideo: () => cmd(2),
+    playVideo: () => { ended = false; cmd(3); },
+    seekTo: (t) => { if (!live) cmd(4, t); },
+    getVideoData: () => ({ title: st.channelName ? `${st.channelName} on Twitch` : 'Twitch' }),
+    destroy: () => { clearTimeout(slow); f.close(); },
   };
-  p.addEventListener(Twitch.Player.READY, () => opts.onReady());
-  p.addEventListener(Twitch.Player.PLAY, () => { ended = false; opts.onState(PS.PLAYING); });
-  p.addEventListener(Twitch.Player.PAUSE, () => opts.onState(PS.PAUSED));
-  p.addEventListener(Twitch.Player.ENDED, () => { ended = true; opts.onState(PS.ENDED); });
-  p.addEventListener(Twitch.Player.OFFLINE, () => { $('#tg-msg').hidden = false; $('#tg-msg').textContent = "This channel isn't live right now."; });
-  return w;
 }
-const TG = { player: null, video: '', ready: false, applying: 0, lastCur: 0, lastAt: 0, timer: null, loading: null };
+/// YouTube's player.
+function youtubePlayer(el, video, opts) {
+  const q = new URLSearchParams({ enablejsapi: '1', origin: location.origin, widgetid: '1', autoplay: opts.autoplay ? '1' : '0', start: String(Math.floor(opts.start || 0)), playsinline: '1', rel: '0' });
+  let st = {};
+  let at = 0; // when it last said where it is
+  let ready = false;
+  const slow = playerSlow("YouTube's player couldn't load (no internet?).");
+  const f = playerFrame(el, `https://www.youtube.com/embed/${encodeURIComponent(video)}?${q}`, 'YouTube', (d) => {
+    let m;
+    try { m = typeof d === 'string' ? JSON.parse(d) : d; } catch { return; }
+    if (!m?.event) return;
+    if (m.info && typeof m.info === 'object') {
+      st = { ...st, ...m.info };
+      if ('currentTime' in m.info) at = Date.now();
+    }
+    if (m.event === 'onReady' && !ready) {
+      ready = true;
+      clearInterval(hello);
+      clearTimeout(slow);
+      cmd('addEventListener', 'onStateChange');
+      cmd('addEventListener', 'onError');
+      opts.onReady();
+    } else if (m.event === 'onStateChange') { st.playerState = Number(m.info); opts.onState(st.playerState); }
+    else if (m.event === 'onError') opts.onError(Number(m.info));
+  });
+  const post = (m) => f.post(JSON.stringify({ ...m, id: 1, channel: 'widget' }));
+  const cmd = (func, ...args) => post({ event: 'command', func, args });
+  // It answers once it's listening, so ask until then.
+  const hello = setInterval(() => post({ event: 'listening' }), 250);
+  return {
+    // It says where it is every so often: count on from there while it plays.
+    getCurrentTime: () => (Number(st.currentTime) || 0) + (st.playerState === PS.PLAYING && at ? Math.min(2, (Date.now() - at) / 1000) : 0),
+    getPlayerState: () => st.playerState ?? -1,
+    playVideo: () => cmd('playVideo'),
+    pauseVideo: () => cmd('pauseVideo'),
+    seekTo: (t) => { st.currentTime = t; at = Date.now(); cmd('seekTo', t, true); },
+    loadVideoById: (id, t) => cmd('loadVideoById', id, t),
+    cueVideoById: (id, t) => cmd('cueVideoById', id, t),
+    getVideoData: () => ({ title: st.videoData?.title || '' }),
+    destroy: () => { clearInterval(hello); clearTimeout(slow); f.close(); },
+  };
+}
+const TG = { player: null, video: '', ready: false, applying: 0, lastCur: 0, lastAt: 0, timer: null };
 function youtubeId(text) {
   const t = (text || '').trim();
   if (/^[\w-]{11}$/.test(t)) return { id: t, start: 0 };
@@ -7719,19 +7777,6 @@ async function startTogether() {
   send({ t: 'together_set', video: v.id, playing: true, pos: v.start });
 }
 const tgExpected = (t) => (t.playing ? t.pos + (Date.now() - t.at) / 1000 : t.pos);
-function loadYT() {
-  if (window.YT?.Player) return Promise.resolve();
-  if (TG.loading) return TG.loading;
-  TG.loading = new Promise((res, rej) => {
-    const prev = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => { prev?.(); res(); };
-    const sc = document.createElement('script');
-    sc.src = 'https://www.youtube.com/iframe_api';
-    sc.onerror = () => { TG.loading = null; rej(new Error("YouTube's player couldn't load (no internet?).")); };
-    document.head.append(sc);
-  });
-  return TG.loading;
-}
 function tgSend(playing, pos) {
   const t = S.together?.get(me()?.voice);
   if (!t) return;
@@ -7755,8 +7800,7 @@ async function syncTogether(t) {
   if (!TG.player && isTwitch(t.video)) {
     TG.video = t.video;
     TG.ready = false;
-    try { await loadTwitch(); } catch (e) { $('#tg-msg').hidden = false; $('#tg-msg').textContent = e.message; return; }
-    if (TG.player || !S.tgOpen) return;
+    if (!S.tgOpen) return;
     TG.applying = Date.now();
     TG.player = twitchPlayer($('#tg-player'), t.video, { autoplay: t.playing, start: tgExpected(t), onReady: () => { TG.ready = true; applyTogether(); }, onState: (s) => onTgState(s) });
     clearInterval(TG.timer);
@@ -7766,17 +7810,13 @@ async function syncTogether(t) {
   if (!TG.player) {
     TG.video = t.video;
     TG.ready = false;
-    try { await loadYT(); } catch (e) { $('#tg-msg').hidden = false; $('#tg-msg').textContent = e.message; return; }
-    if (TG.player || !S.tgOpen) return;
+    if (!S.tgOpen) return;
     TG.applying = Date.now();
-    TG.player = new YT.Player('tg-player', {
-      width: '100%', height: '100%', videoId: t.video,
-      playerVars: { autoplay: t.playing ? 1 : 0, start: Math.floor(tgExpected(t)), playsinline: 1, rel: 0, modestbranding: 1, origin: location.origin },
-      events: {
-        onReady: () => { TG.ready = true; applyTogether(); },
-        onStateChange: (e) => onTgState(e.data),
-        onError: (e) => { $('#tg-msg').hidden = false; $('#tg-msg').textContent = e.data === 101 || e.data === 150 || e.data === 153 ? "This video's owner doesn't allow it to be played outside YouTube. Try another one." : "YouTube couldn't play this video."; },
-      },
+    TG.player = youtubePlayer($('#tg-player'), t.video, {
+      autoplay: t.playing, start: tgExpected(t),
+      onReady: () => { TG.ready = true; applyTogether(); },
+      onState: (s) => onTgState(s),
+      onError: (code) => { $('#tg-msg').hidden = false; $('#tg-msg').textContent = code === 101 || code === 150 || code === 153 ? "This video's owner doesn't allow it to be played outside YouTube. Try another one." : "YouTube couldn't play this video."; },
     });
     clearInterval(TG.timer);
     TG.timer = setInterval(tgTick, 500);
