@@ -70,6 +70,9 @@
       return r;
     };
   }
+  // (A reminder's button can come long after the last tap.)
+  const jump = window.jumpTo;
+  window.jumpTo = (...a) => { jump(...a); if (on()) setPane('main'); };
   // Opening a server (from its picture, the Home screen or an invite) lands on its channel
   // list. A dropped connection coming back leaves you where you were.
   const welcome = window.onWelcome;
