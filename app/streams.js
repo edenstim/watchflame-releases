@@ -39,7 +39,15 @@ export class Stream {
   _wake() { const w = this.wake; this.wake = null; w?.(); }
   _wait(ms) {
     return new Promise((resolve, reject) => {
-      const t = ms ? setTimeout(() => { this.wake = null; reject('The server stopped answering.'); }, ms) : 0;
+      let t = 0;
+      const look = () => {
+        // (A long message on its way holds everything up on a slow line: see watchLong in shim.js.)
+        const more = (this.mux.ws.longUntil || 0) - performance.now();
+        if (more > 0) { t = setTimeout(look, Math.min(more, 5000) + 1000); return; }
+        this.wake = null;
+        reject('The server stopped answering.');
+      };
+      if (ms) t = setTimeout(look, ms);
       this.wake = () => { clearTimeout(t); resolve(); };
     });
   }
