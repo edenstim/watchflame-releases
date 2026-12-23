@@ -1158,7 +1158,11 @@ function seeOpenChat() {
 
 function renderMain() {
   syncDraft();
-  if (S.view === 'msgs') return renderConvMain();
+  if (S.view === 'msgs') {
+    // A video you watch together plays on behind your chats: stopped or paused for everyone, here too.
+    if (TG.player) syncTogether(togetherUp());
+    return renderConvMain();
+  }
   if (seeOpenChat()) renderSidebar();
   $('#convo').hidden = true;
   $('#home').hidden = !!S.conn;
@@ -2656,12 +2660,15 @@ let offlineSaid = 0;
 const sentBox = []; // { serverId, msg, after, at, lost, refused, back }
 /// Lost longer ago than this, it isn't sent by itself any more: you get it back to look at.
 const LOST_STALE = 10 * 60_000;
-/// `after`: what's there up to then is older than it.
-function noteSent(msg, after = 0) {
+/// How long something sent may still be on its way: a picture on a slow line takes minutes.
+const sentFor = (image) => (image ? LOST_STALE : 90_000);
+/// `after`: what's there up to then is older than it. `first`: when it was first sent, if this
+/// is another try.
+function noteSent(msg, after = 0, first = Date.now()) {
   const now = Date.now();
-  while (sentBox.length && !sentBox[0].lost && now - sentBox[0].at > 120_000) sentBox.shift();
+  while (sentBox.length && !sentBox[0].lost && now - sentBox[0].at > sentFor(sentBox[0].msg.image)) sentBox.shift();
   const arr = S.messages.get(msg.channel) || [];
-  sentBox.push({ serverId: S.conn?.serverId, msg, after: arr.reduce((a, x) => Math.max(a, x.ts), after), at: now });
+  sentBox.push({ serverId: S.conn?.serverId, msg, after: arr.reduce((a, x) => Math.max(a, x.ts), after), at: now, first });
 }
 const isSent = (e, x) => x.author_id === S.myId && (x.text || '') === (e.msg.text || '').trim() && x.ts > e.after && (x.thread || null) === (e.msg.thread || null) && !!x.image === !!e.msg.image;
 /// One of yours showed up: it arrived.
@@ -2707,10 +2714,10 @@ function putBack(place, msg) {
 // The same for private messages here.
 const dmSent = []; // { serverId, to, text, image, after, at, lost }
 /// False: not connected, so it's sent once you're back.
-function sendDm(to, text, image, after = 0) {
+function sendDm(to, text, image, after = 0, first = Date.now()) {
   const now = Date.now();
-  while (dmSent.length && !dmSent[0].lost && now - dmSent[0].at > 120_000) dmSent.shift();
-  const e = { serverId: S.conn.serverId, to, text: text.trim(), image, after: (S.dms.get(to) || []).reduce((a, x) => Math.max(a, x.ts), after), at: now, lost: !!S.reconnect };
+  while (dmSent.length && !dmSent[0].lost && now - dmSent[0].at > sentFor(dmSent[0].image)) dmSent.shift();
+  const e = { serverId: S.conn.serverId, to, text: text.trim(), image, after: (S.dms.get(to) || []).reduce((a, x) => Math.max(a, x.ts), after), at: now, first, lost: !!S.reconnect };
   dmSent.push(e);
   if (e.lost) return false;
   invoke('send_dm', { to, text, image }).catch((err) => {
@@ -2735,15 +2742,15 @@ function dmCheck(who, msgs) {
   for (const e of dmSent.filter((x) => x.lost && x.serverId === S.conn?.serverId && x.to === who)) {
     const i = have.findIndex((x) => isDmSent(e, x));
     if (i >= 0) { have.splice(i, 1); dmSent.splice(dmSent.indexOf(e), 1); }
-    else if (Date.now() - e.at > LOST_STALE) dmBack(e);
-    else { dmSent.splice(dmSent.indexOf(e), 1); sendDm(e.to, e.text, e.image, newest); }
+    else if (Date.now() - (e.first || e.at) > LOST_STALE) dmBack(e);
+    else { dmSent.splice(dmSent.indexOf(e), 1); sendDm(e.to, e.text, e.image, newest, e.first || e.at); }
   }
 }
 
 /// The connection dropped: what hadn't shown up may not have arrived.
 function sentLost() {
-  for (const e of dmSent) if (e.serverId === S.conn?.serverId && Date.now() - e.at < 90_000) e.lost = true;
-  for (const e of sentBox) if (e.serverId === S.conn?.serverId && !e.refused && Date.now() - e.at < 90_000) e.lost = true;
+  for (const e of dmSent) if (e.serverId === S.conn?.serverId && Date.now() - e.at < sentFor(e.image)) e.lost = true;
+  for (const e of sentBox) if (e.serverId === S.conn?.serverId && !e.refused && Date.now() - e.at < sentFor(e.msg.image)) e.lost = true;
 }
 /// Back on: looks at what did arrive (the answers come to `sentCheck`).
 function askLost() {
@@ -2761,16 +2768,16 @@ function sentCheck(channel, thread, msgs) {
     sentBox.splice(sentBox.indexOf(e), 1);
     const i = have.findIndex((x) => isSent(e, x));
     if (i >= 0) have.splice(i, 1);
-    else if (Date.now() - e.at > LOST_STALE) {
+    else if (Date.now() - (e.first || e.at) > LOST_STALE) {
       putBack(`${e.serverId}:${channel}`, e.msg);
       if (e.msg.image?.startsWith('data:audio/')) toast("A voice message from a while ago couldn't be sent.", true);
     }
-    else send(e.msg, newest);
+    else send(e.msg, newest, e.first || e.at);
   }
 }
 
 /// Resolves to false when it didn't go out.
-function send(msg, after) {
+function send(msg, after, first) {
   // Left while it's reconnecting (the phone's notification has Leave then): you stay out.
   if (msg.t === 'leave_voice') {
     if (lastBack) lastBack.voice = null;
@@ -2783,7 +2790,7 @@ function send(msg, after) {
     }
     return Promise.resolve(false);
   }
-  if (msg.t === 'send_text') { wrBump('messages'); noteSent(msg, after); }
+  if (msg.t === 'send_text') { wrBump('messages'); noteSent(msg, after, first); }
   return invoke('send', { msg }).then(() => true, (e) => { toast(errText(e), true); return false; });
 }
 /// A message from a window (forward, recap…): one that didn't go out isn't sent later by itself.
@@ -7538,25 +7545,29 @@ function csvRows(text, sep) {
   if (cell || row.length) { row.push(cell); rows.push(row); }
   return rows;
 }
-function sheetTable(rows) {
-  const MAX = 2000;
-  const width = Math.min(60, Math.max(0, ...rows.slice(0, MAX).map((r) => r.length)));
+/// `room`: how many cells the whole preview may still show (a small file can hold millions).
+function sheetTable(rows, room) {
+  const width = Math.min(60, rows.slice(0, 2000).reduce((a, r) => Math.max(a, r.length), 0));
+  const MAX = Math.min(2000, Math.floor(room.cells / (width + 1)));
+  room.cells -= Math.min(MAX, rows.length) * (width + 1);
   const t = h('table', { class: 'doc-sheet' });
   t.append(h('tr', {}, h('th', {}), ...Array.from({ length: width }, (_, i) => h('th', {}, colName(i)))));
   rows.slice(0, MAX).forEach((r, i) => t.append(h('tr', {}, h('th', {}, String(i + 1)), ...Array.from({ length: width }, (_, j) => h('td', {}, r[j] ?? '')))));
   const wrap = h('div', { class: 'doc-sheet-wrap' }, t);
+  if (!MAX) return h('div', { class: 'muted small' }, 'Too big to preview. Download it to see it.');
   if (rows.length > MAX) wrap.append(h('div', { class: 'muted small' }, `Showing the first ${MAX} rows. Download it to see the rest.`));
   return wrap;
 }
 function colName(i) { let s = ''; for (i += 1; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + ((i - 1) % 26)) + s; return s; }
 function docBody(kind, text) {
-  if (kind === 'csv' || kind === 'tsv') return [sheetTable(csvRows(text, kind === 'csv' ? ',' : '\t'))];
+  const room = { cells: 130_000 };
+  if (kind === 'csv' || kind === 'tsv') return [sheetTable(csvRows(text, kind === 'csv' ? ',' : '\t'), room)];
   const pages = text.split('\f').map((p) => p.replace(/^\n+|\n+$/g, ''));
   if (kind === 'sheet') {
     return pages.map((p, i) => {
       const lines = p.split('\n');
       const title = lines[0]?.startsWith('# ') ? lines.shift().slice(2) : `Sheet ${i + 1}`;
-      return h('section', { class: 'doc-page' }, h('h3', {}, title), lines.length && lines.some(Boolean) ? sheetTable(lines.map((l) => l.split('\t'))) : h('div', { class: 'muted small' }, 'Empty sheet'));
+      return h('section', { class: 'doc-page' }, h('h3', {}, title), lines.length && lines.some(Boolean) ? sheetTable(lines.map((l) => l.split('\t')), room) : h('div', { class: 'muted small' }, 'Empty sheet'));
     });
   }
   if (kind === 'slides') return pages.map((p, i) => h('section', { class: 'doc-page doc-slide' }, h('div', { class: 'muted small' }, `Slide ${i + 1}`), ...p.split('\n').map((l, j) => h(j === 0 ? 'h3' : 'p', {}, l))));
@@ -7568,6 +7579,9 @@ function openDocPreview(f) {
     m.classList.add('doc-modal');
     let blobUrl = null;
     let text;
+    let asking = null; // (one at a time, whatever tab you're on)
+    let tab = null;
+    let closed = false;
     const view = h('div', { class: 'doc-view' }, h('div', { class: 'muted' }, 'Loading…'));
     const find = h('input', { placeholder: 'Find in this file', spellcheck: 'false', class: 'doc-find' });
     const count = h('span', { class: 'muted small' });
@@ -7576,25 +7590,33 @@ function openDocPreview(f) {
     const pages = kind === 'pdf' && !window.WF_SHELL && navigator.pdfViewerEnabled !== false;
     const tabs = pages ? h('div', { class: 'seg' }) : null;
     const showText = async () => {
+      tab = 'text';
       find.hidden = false; copy.hidden = false;
       if (text === undefined) {
         view.replaceChildren(h('div', { class: 'muted' }, 'Reading the file…'));
-        text = await fetchFileText(f.id);
+        const got = await (asking ||= fetchFileText(f.id).finally(() => { asking = null; }));
+        text ??= got ?? undefined;
+        if (got === null) text = '';
       }
+      if (tab !== 'text' || closed) return;
       if (text === undefined) return view.replaceChildren(h('div', { class: 'muted' }, "The server didn't answer. Try again in a moment."));
       if (!text) return view.replaceChildren(h('div', { class: 'muted' }, pages ? 'No words could be read from this PDF (it may be scanned pages). Try Pages.' : 'No words could be read from this file. Download it to open it.'));
       view.replaceChildren(...docBody(kind, text));
       paintFind();
     };
+    let fetching = null;
     const showPages = async () => {
+      tab = 'pages';
       find.hidden = true; copy.hidden = true; count.textContent = '';
       if (!blobUrl) {
         view.replaceChildren(h('div', { class: 'muted' }, 'Fetching the PDF…'), h('div', { class: 'xbar' }, h('i', { id: 'pv-bar', style: 'width:0%' })));
         try {
-          const buf = await invoke('file_bytes', { id: f.id, size: f.size, tag: `pv:${f.id}` });
-          blobUrl = URL.createObjectURL(new Blob([buf], { type: 'application/pdf' }));
-        } catch (e) { return view.replaceChildren(h('div', { class: 'muted' }, errText(e))); }
+          const buf = await (fetching ||= invoke('file_bytes', { id: f.id, size: f.size, tag: `pv:${f.id}` }).finally(() => { fetching = null; }));
+          if (closed) return;
+          blobUrl ||= URL.createObjectURL(new Blob([buf], { type: 'application/pdf' }));
+        } catch (e) { if (tab !== 'pages') return; return view.replaceChildren(h('div', { class: 'muted' }, errText(e))); }
       }
+      if (tab !== 'pages') return;
       view.replaceChildren(h('iframe', { class: 'doc-pdf', src: blobUrl, title: f.name }));
     };
     const paintFind = () => {
@@ -7620,7 +7642,7 @@ function openDocPreview(f) {
       h('div', { class: 'modal-head' }, h('h2', { class: 'doc-title', title: f.name }, `${fileIcon(f.name)} ${f.name}`), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
       h('div', { class: 'row wrap doc-bar' }, tabs, find, count, h('span', { class: 'grow' }), h('span', { class: 'muted small' }, fmtSize(f.size)), copy, h('button', { class: 'small', onclick: () => downloadOrShow(f) }, 'Download')),
       view);
-    m.onclose = () => { if (blobUrl) URL.revokeObjectURL(blobUrl); fileTextWait.delete(f.id); };
+    m.onclose = () => { closed = true; if (blobUrl) URL.revokeObjectURL(blobUrl); fileTextWait.delete(f.id); };
     if (pages) showPages(); else showText();
   });
 }
@@ -7875,11 +7897,16 @@ async function startShare(qk, opts = {}) {
   const done = () => { if (shareStarting.get(kind) === mine) shareStarting.delete(kind); };
   try { return await startShareNow(qk, opts, done); } finally { done(); }
 }
+/// Where a camera or share goes: it may take a while to open, and must not go live in the call or
+/// channel you moved to meanwhile.
+const sharePlace = () => (H.callConnecting ? null : S.call || (S.conn && me()?.voice != null ? `${S.conn.serverId} ${me().voice}` : null));
 async function startShareNow(qk, { camera = false, replayOnly = false, file = null }, started) {
   // A replay buffer only: captured and encoded here, kept for Save, sent nowhere.
   let q = camera ? CAMERA_Q : replayOnly ? (hasPlus() ? { ...SCREEN_Q['1440p60'], kbps: 16000 } : { ...SCREEN_Q['1080p30'], kbps: 8000 }) : SCREEN_Q[qk];
   if (!replayOnly && !S.call && (!S.conn || me()?.voice == null)) return toast('Join a voice channel first.', true);
   if (typeof VideoEncoder === 'undefined' || typeof MediaStreamTrackProcessor === 'undefined') return toast(window.WF_WEB ? "This browser can't share video. Use Chrome or Edge, or the Watchflame app." : "This PC's Watchflame can't encode video. Updating Microsoft Edge WebView2 may help.", true);
+  const place = sharePlace();
+  const moved = () => !replayOnly && sharePlace() !== place;
   const picked = await pickCodec(q);
   const native = !camera && !file && nativeShareOn();
   if (!picked && !native) return toast("Couldn't find a video encoder on this PC.", true);
@@ -7922,6 +7949,11 @@ async function startShareNow(qk, { camera = false, replayOnly = false, file = nu
     return;
   }
   const track = stream.getVideoTracks()[0];
+  const drop = () => {
+    for (const t of stream.getTracks()) t.stop();
+    if (fileVid) { fileVid.pause(); URL.revokeObjectURL(fileVid.src); }
+  };
+  if (moved()) { drop(); return toast('You moved before that was ready, so it wasn\'t shared.'); }
   const tset = track.getSettings?.() || {};
   // With FEAT_VIDEO2 a camera has its own slot and goes alongside a screen share.
   const slot = camera && video2() ? 'cam' : 'screen';
@@ -7931,7 +7963,12 @@ async function startShareNow(qk, { camera = false, replayOnly = false, file = nu
   const wantSound = !camera && !replayOnly && (!!file || localStorage.getItem('wf-share-sound') !== '0');
   let soundErr = null;
   if (!replayOnly) {
-    try { soundErr = await invoke('screen_start', { audio: wantSound, camera, cam: slot === 'cam' }); } catch (e) { track.stop(); if (fileVid) { fileVid.pause(); URL.revokeObjectURL(fileVid.src); } return toast(errText(e), true); }
+    try { soundErr = await invoke('screen_start', { audio: wantSound, camera, cam: slot === 'cam' }); } catch (e) { drop(); return toast(errText(e), true); }
+    if (moved()) {
+      drop();
+      invoke('screen_stop', { cam: slot === 'cam' }).catch(() => {});
+      return toast('You moved before that was ready, so it wasn\'t shared.');
+    }
   }
   if (soundErr) toast(soundErr, true, 7000);
   if (slot === 'screen') clearReplay();
@@ -8077,6 +8114,7 @@ const codecName = (c) => c.startsWith('avc1') ? 'H.264' : c.startsWith('vp09') ?
 
 function makeEncoder(s, w, h) {
   try { s.enc?.close(); } catch {}
+  if (s.slot === 'screen' && s.w && (s.w !== w || s.h !== h)) clearReplay(); // (one video has one size)
   s.w = w;
   s.h = h;
   s.enc = new VideoEncoder({
@@ -9076,6 +9114,7 @@ function highlight(el, words) {
 // Opens a channel and scrolls to a message (once its history has arrived).
 // One in a thread is shown there (the channel leaves those out).
 function jumpTo(channel, id, thread = null) {
+  if (!stageChat && (watch || togetherUp())) toggleStageChat(); // (hidden beside the stream)
   if (S.textChannel !== channel || S.dmWith != null || !chatShown()) openText(channel);
   let tries = 30;
   let opened = false;
@@ -9199,7 +9238,7 @@ function restartWouldHurt() {
   const typed = $('#composer-input').value.trim() || $('#cv-input').value.trim() || $('#thread-input').value.trim() || $('.msg textarea') || drafts.size || convDrafts.size || threadDrafts.size;
   // Signing up or in: the recovery code is shown once, and waiting in line goes on by itself.
   const auth = !$('#auth').hidden && ($('#auth .code-box, #auth .waiting') || $$('#auth input').some((i) => i.type !== 'checkbox' && i.value));
-  return !!(authWaits || auth || H.callBack || H.file || convUps.size || [...downloads.values()].some((d) => d.busy) || me()?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0);
+  return !!(authWaits || auth || share || camShare || H.callBack || H.file || convUps.size || [...downloads.values()].some((d) => d.busy) || me()?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0);
 }
 const othersHere = () => runningHosts().reduce((n, x) => n + Math.max(0, x.status.users - (S.conn?.serverId === x.id ? 1 : 0)), 0);
 /// Installs a waiting update when it bothers nobody: you're away from the PC, or have only
@@ -9647,6 +9686,7 @@ async function main() {
   // Name or picture changed on another of your PCs.
   // The game this PC is running, for the overlay (known here even when it isn't shown to others).
   await listen('wf-local-game', (e) => { S.localGame = e.payload || null; });
+  if (!window.WF_WEB) invoke('local_game').then((g) => { S.localGame ??= g; }, () => {});
   await listen('wf-settings', (e) => { const was = S.settings; S.settings = e.payload; settingsNews?.(was, e.payload); renderAll(); });
   await listen('wf-toggle', (e) => (e.payload === 'replay' ? saveReplay() : e.payload === 'mute' ? toggleMute() : toggleDeafen()));
   await listen('wf-host', (e) => { S.hosts = e.payload; renderRail(); if (!S.conn) renderHome(); });
