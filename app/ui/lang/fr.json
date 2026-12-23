@@ -2164,5 +2164,9 @@
  "Too big to preview. Download it to see it.": "Trop gros pour l'aperçu. Télécharge-le pour le voir.",
  "This message can't be shown.": "Ce message ne peut pas être affiché.",
  "A message from a while ago couldn't be sent.": "Un message d'il y a un moment n'a pas pu être envoyé.",
- "A picture from a while ago couldn't be sent.": "Une image d'il y a un moment n'a pas pu être envoyée."
+ "A picture from a while ago couldn't be sent.": "Une image d'il y a un moment n'a pas pu être envoyée.",
+ "{0} left the call. Waiting a moment in case they come back…": "{0} a quitté l’appel. On patiente un instant au cas où cette personne reviendrait…",
+ "Everyone else has left the call. Waiting a moment in case someone comes back…": "Tous les autres ont quitté l’appel. On patiente un instant au cas où quelqu’un reviendrait…",
+ "The call didn't go through. Try again in a moment.": "L’appel n’a pas abouti. Réessaie dans un instant.",
+ "Copy connection log": "Copier le journal de connexion"
 }
