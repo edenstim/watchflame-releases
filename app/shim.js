@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.148';
+export const VERSION = '0.1.149';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -142,6 +142,8 @@ function longGoing(ws) {
   const now = performance.now();
   if (now >= (ws.outUntil || 0)) return false;
   if (ws.bufferedAmount !== ws.outWas) { ws.outWas = ws.bufferedAmount; ws.outMoved = now; }
+  // (Firefox counts a message as one: nothing seems to move until all of it has gone.)
+  if (ws.outWas && /Firefox\//.test(navigator.userAgent)) return true;
   return now - ws.outMoved < (ws.outWas ? 45_000 : 60_000);
 }
 /// Calls `giveUp` after `ms`, or once a long message on its way is overdue. Returns how to stop it.
@@ -1213,7 +1215,11 @@ function openHomeMsg(m) {
   }
   try {
     const b = JSON.parse(wf.openFor(key, m.conv, m.from, m.body));
-    v.text = b.t || '';
+    // Only what an app makes: anything else can't be drawn (as in the app's own reading of it).
+    const is = (x, t) => x == null || typeof x === t;
+    if (typeof b !== 'object' || !b || !(b.t === undefined || typeof b.t === 'string') || !is(b.img, 'string') || !is(b.f, 'object')
+      || (b.f && !(typeof b.f.name === 'string' && typeof b.f.key === 'string' && Number.isSafeInteger(b.f.size) && b.f.size >= 0))) throw 0;
+    v.text = (b.t || '').slice(0, 20_000); // (an app sends 4000 at most)
     if (b.img) v.image = b.img;
     if (b.f && m.file) v.file = { id: m.file, name: b.f.name, size: b.f.size, key: b.f.key };
   } catch { v.bad = true; }
