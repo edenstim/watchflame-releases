@@ -53,6 +53,11 @@ function shrink(x, force) {
   return out;
 }
 
+// While a priority speaker talks everyone else, and stream sound, is about 10 dB quieter,
+// and for half a second after (the mixer in audio.rs does the same).
+const DUCK_LEVEL = 0.3, DUCK_HOLD = 24000;
+const DUCK_DOWN = 1 / 480, DUCK_UP = 1 / 1920; // how much of the way there each sample goes
+
 class Play extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -62,6 +67,10 @@ class Play extends AudioWorkletProcessor {
     // Left out of recordings (they opted out; and the test clip).
     this.exclude = new Set([65535]);
     this.tick = 0;
+    this.priority = new Set();
+    this.duck = 1; // everyone else's level right now
+    this.duckHold = 0; // samples left before it goes back up
+    this.others = new Float32Array(128);
     this.port.onmessage = (e) => {
       const m = e.data;
       if (m.pcm) {
@@ -78,6 +87,7 @@ class Play extends AudioWorkletProcessor {
       else if (m.forget != null) this.peers.delete(m.forget);
       else if (m.deafened != null) this.deafened = m.deafened;
       else if (m.exclude) this.exclude = new Set([65535, ...m.exclude]);
+      else if (m.priority) this.priority = new Set(m.priority);
       else if (m.start != null) this.start = Math.max(960, Math.min(4800, m.start));
     };
   }
@@ -113,6 +123,10 @@ class Play extends AudioWorkletProcessor {
   process(_inputs, outputs) {
     const out = outputs[0][0];
     out.fill(0);
+    // Everyone but priority speakers, added in once we know whether one is talking.
+    if (this.others.length !== out.length) this.others = new Float32Array(out.length);
+    const others = this.others.fill(0);
+    let prio = false;
     // Second output, when asked for: what a recording takes (everyone not left out, at full volume).
     const rec = outputs[1]?.[0];
     rec?.fill(0);
@@ -129,6 +143,8 @@ class Play extends AudioWorkletProcessor {
         p.waited = 0;
       }
       if (p.hold) this.catchUp(p);
+      const first = this.priority.has(s);
+      const mix = first ? out : others;
       let sum = 0;
       for (let i = 0; i < out.length; i++) {
         const d = p.q[0];
@@ -137,11 +153,20 @@ class Play extends AudioWorkletProcessor {
         p.queued--;
         if (p.at >= d.length) { p.q.shift(); p.at = 0; }
         sum += v * v;
-        if (!this.deafened && !own) out[i] += v * p.vol;
+        if (!this.deafened && !own) mix[i] += v * p.vol;
         if (r) r[i] += v;
       }
+      if (first && sum / out.length > 1e-5) prio = true;
       p.level = Math.max(Math.sqrt(sum / out.length), p.level * 0.8);
     }
+    this.duckHold = prio ? DUCK_HOLD : Math.max(0, this.duckHold - out.length);
+    const to = this.duckHold ? DUCK_LEVEL : 1;
+    const step = to < this.duck ? DUCK_DOWN : DUCK_UP;
+    for (let i = 0; i < out.length; i++) {
+      this.duck += (to - this.duck) * step;
+      out[i] += others[i] * this.duck;
+    }
+    if (Math.abs(this.duck - to) < 0.002) this.duck = to;
     for (let i = 1; i < outputs[0].length; i++) outputs[0][i].set(out);
     // Who's talking, about 20 times a second.
     if (++this.tick % 19 === 0) {
