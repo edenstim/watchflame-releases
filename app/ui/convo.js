@@ -72,6 +72,12 @@ async function homeInit() {
     H.upAt = 0;
     if (H.on) H.downAt = Date.now();
     H.on = false;
+    if (H.dialing) {
+      // (Should it have begun all the same, it's ended once connected again.)
+      H.callEnd = { conv: H.dialing, at: Date.now() };
+      H.dialing = H.callWant = null;
+      toast('The call didn\'t go through. Try again in a moment.', true);
+    }
     // Sent into a connection that had died: looked for once it's back.
     for (const e of convSent) if (!e.refused && Date.now() - e.at < sentFor(e.image)) e.lost = true;
     renderConvAll();
@@ -79,6 +85,7 @@ async function homeInit() {
   });
   await listen('wf-call-msg', (e) => onCallMsg(e.payload));
   await listen('wf-call-closed', (e) => { if (S.callPre) S.callPre.push({ t: 'kicked', reason: e.payload, lost: true }); else if (S.call) callDropped(e.payload, true); });
+  setInterval(ringTick, 200);
   wireConvo();
   if (S.settings?.account) homeConnect();
 }
@@ -219,6 +226,13 @@ function onHome(ev) {
       H.blocked = new Set(ev.blocked);
       const hadCalls = H.calls;
       H.calls = new Map((ev.calls || []).map((c) => [c.conv, c]));
+      // Hung up while this was disconnected.
+      const over = H.callEnd && H.calls.get(H.callEnd.conv);
+      if (over && !over.people.length && over.by === S.myId && (H.callEnd.at ? Math.abs(over.started - H.callEnd.at) < 60_000 : H.callEnd.started === over.started)) {
+        homeReq({ t: 'call_cancel', conv: H.callEnd.conv });
+        H.calls.delete(H.callEnd.conv);
+      }
+      H.callEnd = null;
       H.friends = ev.friends || { friends: [], incoming: [], outgoing: [] };
       H.activity = new Map(Object.entries(ev.activity || {}));
       H.steam = new Map(Object.entries(ev.steam || {}));
@@ -383,6 +397,12 @@ function onHome(ev) {
     case 'call':
       if (ev.ring) showRing(ev);
       else if (H.callWant === ev.conv) joinCall(ev);
+      // You hung up before it had even begun.
+      else if (H.callOff === ev.conv && ev.by === S.myId) {
+        H.callOff = null;
+        // (Not one your other device is in.)
+        if (!H.calls.get(ev.conv)?.people.length) homeReq({ t: 'call_cancel', conv: ev.conv });
+      }
       return;
     case 'call_state':
       if (ev.call) {
@@ -393,7 +413,9 @@ function onHome(ev) {
       else {
         H.calls.delete(ev.conv);
         if (H.ring?.conv === ev.conv) hideRing();
-        if (S.call?.conv === ev.conv) { hangUp(); return; }
+        // (Getting back into one that dropped: callBackIn says so.)
+        if (H.callConnecting === ev.conv && !H.callBack) toast('The call ended.', true);
+        if (S.call?.conv === ev.conv || (H.callConnecting === ev.conv && !H.callBack)) { hangUp(false); return; }
       }
       if (S.call?.conv === ev.conv && ev.call && ev.call.people.some((p) => p !== S.myId)) clearTimeout(H.noAnswer);
       break;
@@ -414,6 +436,7 @@ function onHome(ev) {
         return;
       }
       H.pendingDm = null;
+      dialed();
       if (signedOutElsewhere(ev.message)) return;
       convRefused();
       historyRefused();
@@ -1557,11 +1580,42 @@ function startCall(conv) {
 /// Asks for the way into a call. An answer that comes when you've gone elsewhere is ignored.
 /// `back`: only into the call that began then, never a new one.
 function askCall(conv, back = null) {
+  // (One you'd just asked for elsewhere is off.)
+  if (H.callWant && H.callWant !== conv) H.callOff = H.callWant;
+  else if (H.callOff === conv) H.callOff = null;
   H.callWant = conv;
-  homeReq({ t: 'call_start', conv, back });
+  invoke('home_req', { req: { t: 'call_start', conv, back } }).catch((e) => { toast(errText(e), true); dialed(); if (H.callWant === conv) H.callWant = null; });
+  if (back) return;
+  // The host takes a moment to begin it: it shows (and sounds) at once.
+  H.dialing = conv;
+  ringFrom = Date.now();
+  clearTimeout(H.dialEnd);
+  H.dialEnd = setTimeout(dialed, 20000);
+  renderAll();
+}
+/// It has begun, or won't.
+function dialed() {
+  if (!H.dialing) return;
+  H.dialing = null;
+  clearTimeout(H.dialEnd);
+  renderAll();
+}
+/// The caller hears it ring until someone answers.
+let ringing = null;
+let ringFrom = 0;
+function ringTick() {
+  const conv = H.dialing || (!H.callBack && H.callConnecting) || S.call?.conv;
+  const c = H.calls.get(conv);
+  // (As long as it rings over there. Joining one that's going on doesn't ring.)
+  const mine = !c || (c.by === S.myId && !c.people.some((p) => p !== S.myId) && Date.now() - ringFrom < 45000);
+  if (!conv) ringFrom = Date.now();
+  const on = conv && mine && !S.deafened && ringPrefs().sound !== 'none' && !(S.call && (S.call.met || S.call.by !== S.myId || callOthers()));
+  if (!on) { ringing?.stop(); ringing = null; return; }
+  if (!ringing || Date.now() - ringing.at > 4000) ringing = { at: Date.now(), stop: callingTone() };
 }
 
 async function joinCall(ev) {
+  H.dialing = null;
   // Already in it, or getting in (a second "join" would knock the first one out).
   if (S.call?.conv === ev.conv || H.callConnecting === ev.conv) return;
   hideRing();
@@ -1569,6 +1623,7 @@ async function joinCall(ev) {
   const back = H.callBack?.conv === ev.conv ? H.callBack : null;
   if (S.call || H.callConnecting) await hangUp();
   H.callBack = back;
+  if (H.callWant && H.callWant !== ev.conv) H.callOff = H.callWant;
   H.callWant = null;
   const mine = H.callTry = {}; // (this attempt: hanging up or another call replaces it)
   stopCallVideo();
@@ -1592,31 +1647,37 @@ async function joinCall(ev) {
     const w = await invoke('call_connect', { target: ev.invite, password: ev.password });
     if (H.callTry !== mine) return;
     // You've gone on with it on another device meanwhile: not both.
-    if (back && w.users.some((u) => u.id === S.myId && u.voice != null && u.session !== w.session && !back.mine.has(u.session))) return void hangUp();
+    if (back && w.users.some((u) => u.id === S.myId && u.voice != null && u.session !== w.session && !back.mine.has(u.session))) return void hangUp(false);
     if (back) { back.at = Date.now(); H.callBack = null; }
-    S.call = { conv: ev.conv, back, by: ev.by, session: w.session, features: w.features || 0, features2: w.features2 || 0, users: new Map(w.users.map((u) => [u.session, u])) };
+    S.call = { conv: ev.conv, back, by: ev.by, session: w.session, features: w.features || 0, features2: w.features2 || 0, met: !!back?.met, users: new Map(w.users.map((u) => [u.session, u])) };
     const early = S.callPre || [];
     S.callPre = null;
     H.callConnecting = false;
     for (const m of early) onCallMsg(m);
     if (!S.call) return; // dropped right away
+    callAlone();
     if (back) toast('You\'re back in the call.');
     // Without the call's voice there's no call (a browser that can't do it, say): out, and why.
     invoke('call_send', { msg: { t: 'join_voice', channel: 1 } }).catch((e) => { if (H.callTry === mine && S.call) { toast(errText(e), true); hangUp(); } });
     const c = H.convs.get(ev.conv);
     clearTimeout(H.noAnswer);
     // Back in, and nobody else comes back: it's over.
-    if (back) H.noAnswer = setTimeout(() => { if (S.call?.back === back && !(H.calls.get(ev.conv)?.people || []).some((p) => p !== S.myId)) { hangUp(); toast('The call ended.', true); } }, 45000);
+    if (back) H.noAnswer = setTimeout(() => { if (S.call?.back === back && !callOthers() && !(H.calls.get(ev.conv)?.people || []).some((p) => p !== S.myId)) { hangUp(); toast('The call ended.', true); } }, 45000);
     else if (ev.by === S.myId && c && !c.group) {
       H.noAnswer = setTimeout(() => {
         const call = H.calls.get(ev.conv);
-        if (S.call?.conv === ev.conv && !(call?.people || []).some((p) => p !== S.myId)) { toast(`${convTitle(c)} didn't answer.`); hangUp(); }
+        if (S.call?.conv === ev.conv && !callOthers() && !(call?.people || []).some((p) => p !== S.myId)) { toast(`${convTitle(c)} didn't answer.`); hangUp(); }
       }, 45000);
     }
   } catch (e) {
     if (H.callTry !== mine) return;
     S.callPre = null;
-    if (!H.callBack) toast(errText(e), true); // (getting back in tries again)
+    if (!H.callBack) { // (getting back in tries again)
+      toast(errText(e), true);
+      hangUp(); // (yours: it needn't ring on without you)
+      if (H.open) loadHistory(H.open);
+      return;
+    }
   }
   H.callConnecting = false;
   if (H.open && !back) loadHistory(H.open);
@@ -1666,16 +1727,45 @@ function onCallMsg(m) {
     default:
       return;
   }
+  callAlone();
   const cv = H.convs.get(c.conv);
   if (cv && H.open === cv.id && S.view === 'msgs') renderCallPanel(cv);
   paintVoiceBar();
 }
 
+/// Is anyone else in the call? (Its own room knows, also while the chats are disconnected.)
+const callOthers = () => [...(S.call?.users.values() || [])].some((u) => u.voice != null && u.id !== S.myId);
+/// Everyone else has left the call, or whoever started it never came: long enough for someone who dropped to get back in, and it's over.
+function callAlone() {
+  const c = S.call;
+  const others = callOthers();
+  if (others) c.met = true;
+  if (others || (!c.met && c.by === S.myId)) { clearTimeout(c.alone); c.alone = null; return; }
+  c.alone ||= setTimeout(() => { if (S.call === c) { hangUp(); toast('The call ended.', true); } }, 75000);
+}
+
 /// Leaves the call. The server you're on was connected all along.
-async function hangUp() {
+/// With nobody else in it (one you started that nobody has answered, say) it's over then, unless
+/// `cancel` is false: it stops ringing.
+async function hangUp(cancel = true) {
   const waiting = H.callBack;
+  const dialing = H.dialing;
+  H.dialing = null;
+  const conv = S.call?.conv || H.callConnecting || waiting?.conv;
+  const on = H.calls.get(conv);
+  if (cancel && !waiting && H.callWant) H.callOff = H.callWant;
+  const inIt = S.call ? [...S.call.users.values()].filter((u) => u.voice != null) : [];
+  // (Another device of yours in it counts too: you may be moving over to that one.)
+  const left = S.call ? inIt.some((u) => u.session !== S.call.session) : (on?.people || []).length > 0;
+  // (Giving up on getting back in: the others may be on their way back too.)
+  if (cancel && conv && !left && !waiting?.met && (S.call || (on?.by || S.myId) === S.myId)) {
+    if (H.on) homeReq({ t: 'call_cancel', conv });
+    else if (on) H.callEnd = { conv, started: on.started }; // (said once the chats are connected again)
+    H.calls.delete(conv); // (no "Join call" for it meanwhile)
+  }
+  clearTimeout(S.call?.alone);
   H.callBack = H.callWant = null;
-  if (!S.call && !H.callConnecting) { if (waiting) renderAll(); return; }
+  if (!S.call && !H.callConnecting) { if (waiting || dialing) renderAll(); return; }
   H.callTry = null;
   H.callConnecting = false;
   S.callPre = null;
@@ -1698,6 +1788,7 @@ function callDropped(reason, lost = false) {
   const conv = was.conv;
   H.callTry = null;
   clearTimeout(H.noAnswer);
+  clearTimeout(was.alone);
   stopCallVideo();
   if (share || camShare) stopShare();
   S.call = null;
@@ -1708,7 +1799,7 @@ function callDropped(reason, lost = false) {
   const until = last?.until ?? Date.now() + 60_000;
   const slept = Date.now() - wokeAt < 60_000 || Date.now() - lastTick > 150_000;
   if (lost && on && !slept && Date.now() < until) {
-    const b = H.callBack = { conv, started: on.started, until, mine: (last?.mine || new Set()).add(was.session) };
+    const b = H.callBack = { conv, started: on.started, until, met: was.met, mine: (last?.mine || new Set()).add(was.session) };
     toastAction('The call dropped. Getting you back in…', 'Stay out', () => { if (H.callBack === b) hangUp(); }, 15000);
     setTimeout(callBackIn, 1000, b);
   } else {
@@ -1724,7 +1815,7 @@ function callBackIn(b) {
   // (Without the chats' connection nobody can say whether the call is still on.)
   const over = H.on && call?.started !== b.started;
   if (over || (Date.now() > b.until && !H.callConnecting)) {
-    hangUp();
+    hangUp(!over);
     toast(over ? 'The call ended.' : 'You were disconnected from the call. Click Join call to get back in.', true);
     renderAll();
     return;
@@ -1818,11 +1909,11 @@ function renderCallPanel(c) {
   panel.innerHTML = '';
   if (!inCall(c.id)) {
     const back = H.callBack?.conv === c.id;
-    const getting = back || H.callConnecting === c.id;
+    const getting = back || H.callConnecting === c.id || H.dialing === c.id;
     panel.hidden = !call && !getting;
     panel.classList.remove('live');
     if (getting) {
-      panel.append(h('div', { class: 'call-banner' }, h('span', {}, back ? 'The call dropped. Getting you back in…' : call?.by === S.myId || !call ? `📞 Calling ${convTitle(c)}…` : '📞 Joining the call…'), back ? h('span', { class: 'grow' }) : null, back ? h('button', { onclick: () => hangUp() }, 'Stay out') : null));
+      panel.append(h('div', { class: 'call-banner' }, h('span', {}, back ? 'The call dropped. Getting you back in…' : call?.by === S.myId || !call ? `📞 Calling ${convTitle(c)}…` : '📞 Joining the call…'), h('span', { class: 'grow' }), h('button', { onclick: () => hangUp() }, back ? 'Stay out' : 'Cancel')));
     } else if (call) {
       panel.append(h('div', { class: 'call-banner' }, h('span', {}, '📞 A call is going on'), h('span', { class: 'call-people' }, ...call.people.slice(0, 6).map((id) => personAv(id))), h('span', { class: 'grow' }), h('button', { class: 'primary', onclick: () => startCall(c.id) }, 'Join call')));
     }
@@ -1897,7 +1988,8 @@ function renderCallPanel(c) {
     btn('hang', 'Leave the call', '📞', () => hangUp()),
   );
   // Your call, nobody else in it yet: say it's ringing.
-  const ringing = S.call.by === S.myId && users.length && users.every((u) => u.session === S.call.session) && h('div', { class: 'call-ringing muted' }, `📞 Calling ${convTitle(c)}…`);
+  const alone = users.length && users.every((u) => u.session === S.call.session);
+  const ringing = alone && (S.call.met || S.call.by === S.myId) && h('div', { class: 'call-ringing muted' }, !S.call.met ? `📞 Calling ${convTitle(c)}…` : c.group ? 'Everyone else has left the call. Waiting a moment in case someone comes back…' : `${convTitle(c)} left the call. Waiting a moment in case they come back…`);
   panel.append(...(ringing ? [ringing] : []), grid, ctl);
   syncCallVideo();
 }
@@ -1932,11 +2024,10 @@ function syncCallVideo() {
   if (key === V.set) return;
   V.set = key;
   for (const [s, w] of V.decs) if (!want.includes(s)) { try { w.dec?.close(); } catch {} V.decs.delete(s); }
-  if (!V.ch) {
-    const { Channel } = window.__TAURI__.core;
-    V.ch = new Channel();
-    V.ch.onmessage = onVidFrame;
-  }
+  // (A new one each time: once the app lets go of a channel for the next, that one's dead.)
+  const { Channel } = window.__TAURI__.core;
+  V.ch = new Channel();
+  V.ch.onmessage = onVidFrame;
   invoke('video_watch', { sessions: want, channel: V.ch }).catch((e) => toast(errText(e), true));
 }
 function stopCallVideo() {
