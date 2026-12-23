@@ -8837,6 +8837,12 @@ async function checkForUpdate(manual = false) {
   try {
     const u = await invoke('check_update');
     pendingUpdate = u;
+    // (Updates install without a window, so a failed one has to be told here.)
+    const tried = localStorage.getItem('wf-updating');
+    if (tried && !updating) {
+      localStorage.removeItem('wf-updating');
+      if (u?.version === tried) toast("The update didn't install. Try again, or restart your PC first.", true, 10000);
+    }
     showUpdateBar();
     autoUpdate();
     return u;
@@ -8910,8 +8916,10 @@ async function installUpdate() {
     $('#ub-progress').hidden = false;
     $('#ub-sub').textContent = 'Downloading…';
     try {
+      localStorage.setItem('wf-updating', pendingUpdate.version);
       await invoke('install_update');
     } catch (e) {
+      localStorage.removeItem('wf-updating');
       updating = false;
       $('#ub-btn').disabled = false;
       $('#ub-btn').textContent = 'Update & restart';
