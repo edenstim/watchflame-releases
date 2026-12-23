@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.138';
+export const VERSION = '0.1.139';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -137,10 +137,12 @@ function decodeInvite(s) {
     return { id: [...bytes].map((b) => b.toString(16).padStart(2, '0')).join(''), code: code || null, name: '' };
   }
   if (s.startsWith('wf1.')) {
-    const j = JSON.parse(atob(s.slice(4).replace(/-/g, '+').replace(/_/g, '/')));
-    const id = j.addr?.id || j.addr?.endpoint_id || j.addr?.node_id || j.id;
-    if (!id) throw 'invite is corrupted';
-    return { id, code: j.code || null, name: j.name || '' };
+    // (Named as in storage.rs InvitePayload.)
+    let j = null;
+    try { j = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s.slice(4).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)))); } catch { /* below */ }
+    const id = j?.a?.id;
+    if (!id || !wf.validId(id)) throw 'invite is corrupted';
+    return { id, code: j.c || null, name: j.n || '' };
   }
   throw "That doesn't look like a Watchflame invite.";
 }
@@ -287,11 +289,23 @@ function freshSessions(old, now) {
   if (!voice) return;
   for (const s of idsOf(old).keys()) { voice.setVolume(s, 1); voice.forget(s); }
   for (const s of idsOf(now).keys()) voice.setVolume(s, volumeFor(s));
+  voice.setRate();
 }
 
 function volumeFor(session) {
   const id = idsOf(av()).get(session);
   return id && settings.user_volumes?.[id] != null ? settings.user_volumes[id] : 1;
+}
+
+// In a stage's audience: your microphone isn't sent (as the app's listen_only).
+let listenOnly = false;
+/// What you send at: your own setting, raised to your channel's minimum (at most the free
+/// limit), never above the server's cap. As the app's effective_kbps.
+function rateFor(own) {
+  const c = av();
+  const ch = (c?.channels || []).find((x) => x.id === c.voiceIn)?.bitrate || 0;
+  const k = Math.max(own, Math.min(ch, 128));
+  return Math.max(16, Math.min(256, c?.cap ? Math.min(k, c.cap) : k));
 }
 
 let testEngine = null; // the microphone for Settings' meter and tests, while not in voice
@@ -328,7 +342,9 @@ async function voiceStart() {
   const v = new Voice({
     send: (p) => { const a = av(); if (a?.inVoice) try { a.mux ? a.mux.sendDatagram(p) : a.ws.send(p); } catch {} },
     getSettings: () => settings,
+    rate: rateFor,
   });
+  v.listenOnly = listenOnly;
   v.onSound = (e) => { if (voice === v) emit('wf-sound', e); };
   voice = v;
   try {
@@ -364,7 +380,10 @@ function voiceStop() {
 function voiceWatch(c, m) {
   const users = m.t === 'welcome' ? m.users : m.t === 'user_joined' || m.t === 'user_updated' ? [m.user] : [];
   for (const u of users || []) if (u?.session != null && u.id) idsOf(c).set(u.session, u.id);
+  if (m.t === 'welcome' || m.t === 'channels') c.channels = m.channels;
+  if (m.t === 'welcome' || m.t === 'server_info') c.cap = m.max_bitrate || 0;
   if (m.t === 'user_updated' && m.user.session === c.session) {
+    c.voiceIn = m.user.voice;
     c.inVoice = m.user.voice != null;
     // Only the connection that has the audio (a call, else the server) starts or stops it.
     if (c === av()) {
@@ -372,6 +391,7 @@ function voiceWatch(c, m) {
       else voiceStop();
     }
   }
+  if (c === av() && ['channels', 'server_info', 'user_updated'].includes(m.t)) voice?.setRate();
   if (m.t === 'user_left') { idsOf(c).delete(m.session); if (c === av()) voice?.forget(m.session); }
   if (voice && c === av() && (m.t === 'user_joined' || m.t === 'user_updated') && m.user.session !== c.session) voice.setVolume(m.user.session, volumeFor(m.user.session));
 }
@@ -876,6 +896,9 @@ function saveSettings(s) {
   settings.plus_pass = old.plus_pass;
   settings.ui_scale = old.ui_scale;
   settings.last_server = last;
+  settings.name_at = old.name_at;
+  settings.avatar_at = old.avatar_at;
+  settings.color_at = old.color_at;
   const now = Date.now();
   if (settings.display_name !== old.display_name) settings.name_at = now;
   if (settings.avatar !== old.avatar) settings.avatar_at = now;
@@ -1631,6 +1654,7 @@ const commands = {
   sound_play: soundPlay,
   sound_encode: soundEncode,
   set_voice_flags: setVoiceFlags,
+  set_listen_only: ({ on }) => { listenOnly = !!on; if (voice) voice.listenOnly = listenOnly; },
   record_start: recordStart,
   record_stop: recordStop,
   record_track_names: () => null,
@@ -1647,7 +1671,7 @@ const commands = {
   },
 };
 // Things that only make sense on a PC: quietly nothing.
-const QUIET = ['set_voice_pans', 'set_user_eq', 'set_whisper', 'set_listen_only',
+const QUIET = ['set_voice_pans', 'set_user_eq', 'set_whisper',
   'set_titlebar', 'set_autostart', 'my_game', 'overlay_set', 'gpu_boost', 'draw_overlay', 'lan_announce', 'capture_bind'];
 
 async function invoke(cmd, args = {}, opts = {}) {
