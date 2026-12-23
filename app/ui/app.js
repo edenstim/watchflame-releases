@@ -931,7 +931,7 @@ function drawSidebar() {
             st.innerHTML = u.deafened ? ICON.deaf : u.muted ? ICON.muted : '';
             const live = u.screen ? h('button', { class: `live-tag${watch?.sharer === u.session ? ' on' : ''}`, title: isMe ? 'You are sharing your screen' : `Watch ${u.name}'s screen`, onclick: (e) => { e.stopPropagation(); if (!isMe) watchScreen(u.session); } }, u.camera ? 'CAM' : 'LIVE') : null;
             const camTag = u.cam ? h('button', { class: `live-tag cam${watch?.sharer === (u.session | CAM_BIT) ? ' on' : ''}`, title: isMe ? 'Your camera is on' : `See ${u.name}'s camera`, onclick: (e) => { e.stopPropagation(); if (!isMe) watchScreen(u.session | CAM_BIT); } }, 'CAM') : null;
-            const marks = [u.priority ? h('span', { class: 'prio-tag', title: window.WF_WEB ? 'Priority speaker' : 'Priority speaker: others are turned down while they talk' }, '📢') : null, u.recording ? h('span', { class: 'rec-tag', title: 'Recording this channel' }, 'REC') : null];
+            const marks = [u.priority ? h('span', { class: 'prio-tag', title: 'Priority speaker: others are turned down while they talk' }, '📢') : null, u.recording ? h('span', { class: 'rec-tag', title: 'Recording this channel' }, 'REC') : null];
             if (c.stage && !canSpeak(u)) marks.push(u.hand ? h('span', { class: 'hand-tag', title: 'Wants to speak' }, '✋') : null);
             if (!isMe && mutedForMe(u.id)) marks.push(h('span', { class: 'mfm-tag', title: 'You muted them, just for you. Right-click to unmute.' }, '🔇'));
             const aud = c.stage && !canSpeak(u);
@@ -2194,7 +2194,7 @@ async function tryReconnect() {
   renderReconnect();
   S.connecting = true;
   try {
-    const w = await connectInvoke({ target: r.serverId, password: null });
+    const w = await connectInvoke({ target: r.serverId, password: null, auto: true });
     if (S.reconnect !== r) { // canceled, or you're on your way to another server
       if (!S.connecting) { S.preWelcome = null; invoke('disconnect').catch(() => {}); }
       return;
@@ -2281,7 +2281,7 @@ async function wakeVps(target) {
   try { return await invoke('vps_wake', { host: (await getCloudHost()).id, target }); } catch { return false; }
 }
 
-async function connect(target, password = null, woke = false) {
+async function connect(target, password = null, woke = false, auto = false) {
   if (S.reconnect) cancelReconnect(false);
   if (S.connecting) return;
   const mine = S.connecting = {}; // (this attempt, to tell it from a later one)
@@ -2289,7 +2289,7 @@ async function connect(target, password = null, woke = false) {
   const from = S.view;
   endScreens(); // the server you leave takes its shares and videos with it
   try {
-    const welcome = await connectInvoke({ target, password });
+    const welcome = await connectInvoke({ target, password, auto });
     // Went to your chats while it connected: you stay there.
     onWelcome(welcome, S.view === 'msgs' && from !== 'msgs' ? {} : null);
   } catch (e) {
@@ -2315,7 +2315,7 @@ async function connect(target, password = null, woke = false) {
       S.connecting = false;
       if (asleep) {
         toast('That server was asleep after a month without use. It\'s awake now, joining…');
-        return connect(target, password, true);
+        return connect(target, password, true, auto);
       }
       renderMe();
     }
@@ -2552,7 +2552,8 @@ async function refreshServers() {
   if (!S.conn) renderHome();
 }
 
-async function joinSaved(s, keepView = false) {
+/// `auto`: opening the app, rather than you choosing it.
+async function joinSaved(s, keepView = false, auto = false) {
   if (!keepView && S.view === 'msgs') { S.view = null; renderAll(); }
   if (S.reconnect?.serverId === s.id) return tryReconnect();
   if (S.reconnect) cancelReconnect(false);
@@ -2567,7 +2568,7 @@ async function joinSaved(s, keepView = false) {
     } else {
       // A VPS server unused here for weeks may be asleep: wake it first so joining is quick.
       if (s.dedicated && Date.now() - (s.last_used || 0) > 20 * 86400000) await wakeVps(s.id);
-      await connect(s.id);
+      await connect(s.id, null, false, auto);
     }
   } catch (e) {
     toast(errText(e), true);
@@ -4301,6 +4302,15 @@ function wrNight(v) {
   WR.dirty = true;
 }
 setInterval(wrTick, 15000);
+// The screen stays on while you're watching a stream or a video together, or on camera.
+// (The phone and browser versions; the app on a PC leaves it to Windows.)
+let awakeSent = false;
+if (window.WF_WEB) setInterval(() => {
+  const on = !!(watch || camShare || (TG.player && S.together?.get(me()?.voice)?.playing));
+  if (on === awakeSent) return;
+  awakeSent = on;
+  invoke('keep_awake', { on }).catch(() => {});
+}, 1000);
 setInterval(() => { if (WR.d && S.transmitting && S.conn && me()?.voice != null) { WR.d.talk += 1; WR.dirty = true; } }, 1000);
 window.addEventListener('beforeunload', () => { wrSave(); });
 
@@ -4352,7 +4362,6 @@ function wrText(d) {
 /// Adds up tallies (this PC's and your other PCs').
 function wrMerge(list) {
   const out = wrEmpty(list[0].year);
-  out.pcs = list.length;
   out.since = Math.min(...list.map((d) => d.since || Date.now()));
   for (const d of list) {
     for (const k of ['voice', 'nights', 'talk', 'messages', 'clips']) out[k] += d[k] || 0;
@@ -4389,7 +4398,7 @@ async function wrPick() {
 }
 async function openWrapped(d) {
   if (!d && S.settings?.account) {
-    // Bring in your other PCs' latest first (quickly; offline is fine).
+    // Bring in your other devices' latest first (quickly; offline is fine).
     await wrSave();
     try { await Promise.race([invoke('account_sync', { host: (await getCloudHost()).id }), new Promise((r) => setTimeout(r, 4000))]); } catch {}
   }
@@ -4407,7 +4416,12 @@ async function openWrapped(d) {
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, `🔥 Your ${d.year} Wrapped${thisYear && new Date().getMonth() < 11 ? ' so far' : ''}`), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
       cards.length ? grid : h('p', { class: 'muted' }, 'Nothing yet. Hop in voice and play something: your year fills in as you go.'),
-      h('p', { class: 'muted small' }, `${partial ? `Counted since ${MONTHS[started.getMonth()]} ${started.getDate()}. ` : ''}${window.WF_WEB ? 'Counted only here, from what you do in this version of Watchflame. The Watchflame app on your PCs keeps its own count.' : S.settings?.account ? `Added up from ${d.pcs > 1 ? `your ${d.pcs} PCs` : 'every PC you sign in on'}: each counts what you do in Watchflame and the games it sees you play, and your account keeps the counts encrypted so only your PCs can read them.` : 'Counted on this PC from what you do in Watchflame and the games it sees you play. Sign in to a Watchflame account to add up all your PCs.'} Nobody else can see it unless you share it.`),
+      h('p', { class: 'muted small' },
+        partial ? h('span', {}, `Counted since ${MONTHS[started.getMonth()]} ${started.getDate()}.`) : null, ' ',
+        h('span', {}, S.settings?.account
+          ? 'Added up from all your devices: each counts what you do in Watchflame, and PCs also count the games you play. Your account keeps the counts encrypted, so only your devices can read them.'
+          : 'Counted on this device from what you do in Watchflame. Sign in to a Watchflame account to add up all your devices.'), ' ',
+        h('span', {}, 'Nobody else can see it unless you share it.')),
       h('div', { class: 'modal-actions' },
         h('button', { 'data-close': true }, 'Close'),
         cards.length && texts.length ? post : null,
@@ -9330,7 +9344,7 @@ async function main() {
     if (S.reconnect?.starting) { S.reconnect.trying = false; tryReconnect(); }
   } else {
     await restore;
-    if (last && !S.conn) joinSaved(last);
+    if (last && !S.conn) joinSaved(last, false, true);
   }
   setInterval(() => checkForUpdate(), 6 * 3600 * 1000);
   setInterval(autoUpdate, 30_000);
