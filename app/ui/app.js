@@ -520,7 +520,7 @@ function wireVoiceButton(btn, send) {
       rec.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     } catch (er) {
       vmRec = null;
-      return toast(er?.name === 'NotAllowedError' ? "Watchflame isn't allowed to use the microphone. Check Windows Settings > Privacy > Microphone." : `Couldn't use the microphone: ${er?.message || er}`, true, 7000);
+      return toast(er?.name === 'NotAllowedError' ? (window.WF_SHELL ? "Allow the microphone for Watchflame in your phone's settings." : window.WF_WEB ? 'Allow the microphone for this site (the icon in the address bar).' : "Watchflame isn't allowed to use the microphone. Check Windows Settings > Privacy > Microphone.") : `Couldn't use the microphone: ${er?.message || er}`, true, 7000);
     }
     if (!rec.held) { rec.stream.getTracks().forEach((t) => t.stop()); vmRec = null; return toast('Hold the mic button while you talk, then let go to send.'); }
     const mime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
@@ -931,7 +931,7 @@ function drawSidebar() {
             st.innerHTML = u.deafened ? ICON.deaf : u.muted ? ICON.muted : '';
             const live = u.screen ? h('button', { class: `live-tag${watch?.sharer === u.session ? ' on' : ''}`, title: isMe ? 'You are sharing your screen' : `Watch ${u.name}'s screen`, onclick: (e) => { e.stopPropagation(); if (!isMe) watchScreen(u.session); } }, u.camera ? 'CAM' : 'LIVE') : null;
             const camTag = u.cam ? h('button', { class: `live-tag cam${watch?.sharer === (u.session | CAM_BIT) ? ' on' : ''}`, title: isMe ? 'Your camera is on' : `See ${u.name}'s camera`, onclick: (e) => { e.stopPropagation(); if (!isMe) watchScreen(u.session | CAM_BIT); } }, 'CAM') : null;
-            const marks = [u.priority ? h('span', { class: 'prio-tag', title: 'Priority speaker: others are turned down while they talk' }, '📢') : null, u.recording ? h('span', { class: 'rec-tag', title: 'Recording this channel' }, 'REC') : null];
+            const marks = [u.priority ? h('span', { class: 'prio-tag', title: window.WF_WEB ? 'Priority speaker' : 'Priority speaker: others are turned down while they talk' }, '📢') : null, u.recording ? h('span', { class: 'rec-tag', title: 'Recording this channel' }, 'REC') : null];
             if (c.stage && !canSpeak(u)) marks.push(u.hand ? h('span', { class: 'hand-tag', title: 'Wants to speak' }, '✋') : null);
             if (!isMe && mutedForMe(u.id)) marks.push(h('span', { class: 'mfm-tag', title: 'You muted them, just for you. Right-click to unmute.' }, '🔇'));
             const aud = c.stage && !canSpeak(u);
@@ -1520,7 +1520,7 @@ function setReply(m) {
 }
 function replyRefEl(id, list) {
   const o = list.find((x) => x.id === id);
-  if (!o) return h('div', { class: 'reply-ref muted' }, '↪ Original message was deleted');
+  if (!o) return h('div', { class: 'reply-ref muted' }, "↪ The original isn't shown here (it's older, or was deleted)");
   // Plain text: spoilers hidden, formatting marks dropped.
   const plain = (o.text || '').replace(/\|\|[\s\S]+?\|\|/g, '▒▒▒').replace(/```[\s\S]*?```/g, '[code]').replace(/(\*\*|~~|`)/g, '');
   const snippet = (plain || (o.image ? '🖼 Image' : o.file ? `📎 ${o.file.name}` : '')).replace(/\s+/g, ' ').slice(0, 90);
@@ -1680,6 +1680,25 @@ function setNotifyPrefs(p, serverId = S.conn?.serverId) {
   try { all = JSON.parse(localStorage.getItem(NOTIFY_KEY) || '{}'); } catch {}
   all[serverId] = p;
   try { localStorage.setItem(NOTIFY_KEY, JSON.stringify(all)); } catch {}
+}
+/// Days of messages in a busy channel aren't all kept: past 300 the oldest go (as if you'd
+/// just opened it), unless you've scrolled up to them or have a thread open there.
+function trimChat(channel, arr) {
+  if (arr.length <= 300 || S.thread?.channel === channel) return;
+  // Thread replies are in the same list, but count apart: they must not push out the channel's own.
+  const main = arr.filter((x) => !x.thread);
+  const tooMany = main.length > 300;
+  if (!tooMany && arr.length - main.length <= 300) return;
+  if (channel === S.textChannel && S.dmWith == null && chatShown()) {
+    const box = $('#messages');
+    if (S.editing || S.replyTo || box.scrollHeight - box.scrollTop - box.clientHeight > 40) return;
+  }
+  // Replies go with their first message, or all once there are many (opening the thread gets them again).
+  const kept = new Set((tooMany ? main.slice(-150) : main).map((x) => x.id));
+  const replies = arr.length - main.length <= 300;
+  const keep = arr.filter((x) => (x.thread ? replies && kept.has(x.thread) : kept.has(x.id)));
+  for (const x of arr) if (x.image && !keep.includes(x)) S.images.delete(x.image);
+  arr.splice(0, arr.length, ...keep);
 }
 /// A server message mentions you: by name, by answering you, or (if you allow it) @everyone / @here.
 function mentionsMe(msg, list) {
@@ -2880,7 +2899,7 @@ function showRecap(v) {
         : v.games.size ? h('div', { class: 'recap-games' }, ...[...v.games].map((g) => h('span', { class: 'recap-game' }, `🎮 ${g}`))) : '',
       ...(() => {
         const hl = recapHighlights(v);
-        return hl.length ? [h('h4', {}, 'Highlights'), ...hl.map(([ico, what, much, m]) => h('div', { class: `recap-hl${m ? ' link' : ''}`, onclick: m ? () => { closeModal(); jumpTo(m.channel, m.id); } : null },
+        return hl.length ? [h('h4', {}, 'Highlights'), ...hl.map(([ico, what, much, m]) => h('div', { class: `recap-hl${m ? ' link' : ''}`, onclick: m ? () => { closeModal(); jumpTo(m.channel, m.id, m.thread); } : null },
           h('span', { class: 'recap-hl-ico' }, ico), h('span', { class: 'grow' }, what), h('span', { class: 'muted small' }, much)))] : [];
       })(),
       ...(clips.length ? [h('h4', {}, 'Clips you saved')] : []),
@@ -2911,7 +2930,7 @@ function openClips() {
       const q = find.value.trim().toLowerCase();
       const rows = msgs.filter((x) => !q || `${x.file.name} ${x.author_name} ${chName(x.channel)} ${x.text}`.toLowerCase().includes(q));
       grid.replaceChildren(...(rows.length ? rows.map((x) => h('div', { class: 'clip-card' },
-        h('div', { class: `clip-thumb${x.image ? ' pic' : ''}`, title: 'Go to the message', onclick: () => { closeModal(); jumpTo(x.channel, x.id); } }, x.image && !x.image.startsWith('data:audio/') ? imageEl(x.image) : '🎬'),
+        h('div', { class: `clip-thumb${x.image ? ' pic' : ''}`, title: 'Go to the message', onclick: () => { closeModal(); jumpTo(x.channel, x.id, x.thread); } }, x.image && !x.image.startsWith('data:audio/') ? imageEl(x.image) : '🎬'),
         h('div', { class: 'clip-name', title: x.file.name }, x.file.name.replace(/\.[^.]+$/, '')),
         h('div', { class: 'muted small' }, `${x.author_name} · #${chName(x.channel)} · ${fmtAgo(x.ts)}`),
         x.text ? h('div', { class: 'clip-text small' }, x.text) : null,
@@ -3246,13 +3265,14 @@ function onServerMsgInner(m) {
     case 'text': {
       saveSnapSoon();
       const arr = S.messages.get(m.msg.channel);
-      if (arr) arr.push(m.msg);
+      if (arr) { arr.push(m.msg); trimChat(m.msg.channel, arr); }
+      const answersMe = m.msg.author_id !== S.myId && !!m.answers?.includes(S.myId);
       if (m.msg.author_id === S.myId) gotSent(m.msg);
       if (m.msg.thread && c.features & FEAT_THREADS) {
         // A thread reply: shown in the thread, and only a mention or a reply in your own thread alerts you.
         if (S.thread?.id === m.msg.thread) renderThread();
         const root = arr?.find((x) => x.id === m.msg.thread);
-        if (m.msg.author_id !== S.myId && notifyPrefs().level !== 'none' && (mentionsMe(m.msg, arr) || root?.author_id === S.myId) && !(S.thread?.id === m.msg.thread && document.hasFocus())) {
+        if (m.msg.author_id !== S.myId && notifyPrefs().level !== 'none' && (answersMe || mentionsMe(m.msg, arr) || root?.author_id === S.myId) && !(S.thread?.id === m.msg.thread && document.hasFocus())) {
           const ch = c.channels.find((x) => x.id === m.msg.channel)?.name || '';
           alertUser(`${m.msg.author_name} in a thread in #${ch}`, m.msg.text || 'Sent a picture or voice message', noteTag(m.msg.channel));
         }
@@ -3262,7 +3282,7 @@ function onServerMsgInner(m) {
       const viewing = m.msg.channel === S.textChannel && S.dmWith == null && chatShown();
       if (viewing) { markChRead(m.msg.channel, m.msg.ts); renderMessages(); }
       if (m.msg.author_id !== S.myId) {
-        const mention = mentionsMe(m.msg, arr);
+        const mention = answersMe || mentionsMe(m.msg, arr);
         const level = notifyPrefs().level;
         if (!viewing) {
           const u = S.chUnread.get(m.msg.channel) || { n: 0, mentions: 0 };
@@ -3949,7 +3969,7 @@ function syncVoiceExtras() {
 
 function toggleRecording() {
   if (me()?.recording) return send({ t: 'set_recording', on: false });
-  confirmAction('Record this voice channel?', 'Everyone here sees a red recording sign, and anyone can choose to be left out. The recording is saved on this PC in Documents\\Watchflame Recordings.', () => send({ t: 'set_recording', on: true }));
+  confirmAction('Record this voice channel?', window.WF_WEB ? 'Everyone here sees a red recording sign, and anyone can choose to be left out. The recording is saved to your downloads.' : 'Everyone here sees a red recording sign, and anyone can choose to be left out. The recording is saved on this PC in Documents\\Watchflame Recordings.', () => send({ t: 'set_recording', on: true }));
 }
 
 function recordingSaved(r) {
@@ -4387,7 +4407,7 @@ async function openWrapped(d) {
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, `🔥 Your ${d.year} Wrapped${thisYear && new Date().getMonth() < 11 ? ' so far' : ''}`), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
       cards.length ? grid : h('p', { class: 'muted' }, 'Nothing yet. Hop in voice and play something: your year fills in as you go.'),
-      h('p', { class: 'muted small' }, `${partial ? `Counted since ${MONTHS[started.getMonth()]} ${started.getDate()}. ` : ''}${S.settings?.account ? `Added up from ${d.pcs > 1 ? `your ${d.pcs} PCs` : 'every PC you sign in on'}: each counts what you do in Watchflame and the games it sees you play, and your account keeps the counts encrypted so only your PCs can read them.` : 'Counted on this PC from what you do in Watchflame and the games it sees you play. Sign in to a Watchflame account to add up all your PCs.'} Nobody else can see it unless you share it.`),
+      h('p', { class: 'muted small' }, `${partial ? `Counted since ${MONTHS[started.getMonth()]} ${started.getDate()}. ` : ''}${window.WF_WEB ? 'Counted only here, from what you do in this version of Watchflame. The Watchflame app on your PCs keeps its own count.' : S.settings?.account ? `Added up from ${d.pcs > 1 ? `your ${d.pcs} PCs` : 'every PC you sign in on'}: each counts what you do in Watchflame and the games it sees you play, and your account keeps the counts encrypted so only your PCs can read them.` : 'Counted on this PC from what you do in Watchflame and the games it sees you play. Sign in to a Watchflame account to add up all your PCs.'} Nobody else can see it unless you share it.`),
       h('div', { class: 'modal-actions' },
         h('button', { 'data-close': true }, 'Close'),
         cards.length && texts.length ? post : null,
@@ -4638,17 +4658,21 @@ function storeSaved(list) {
   // The oldest go past 500, but never one you still want to be reminded of.
   let over = list.length - 500;
   if (over > 0) list = list.filter((x) => (x.remind && !x.fired) || over-- <= 0);
+  savedKeys = null;
   localStorage.setItem('wf-saved', JSON.stringify(list));
   paintSavedRail();
   savedView?.paint();
 }
-const isSaved = (key) => savedMsgs().some((x) => x.key === key);
+// (Asked for every message drawn: the list is read once.)
+let savedKeys = null;
+const isSaved = (key) => (savedKeys ||= new Set(savedMsgs().map((x) => x.key))).has(key);
+window.addEventListener('storage', (e) => { if (!e.key || e.key === 'wf-saved') savedKeys = null; });
 function serverMsgRef(m) {
   return {
     key: `s:${S.conn.serverId}:${m.id}`, kind: 'server', serverId: S.conn.serverId, place: `${S.conn.serverName} · #${chName(m.channel)}`,
     channel: m.channel, id: m.id, author: m.author_name, author_id: m.author_id, text: m.poll ? `📊 ${m.poll.question}` : m.text || '', ts: m.ts,
     media: m.image ? (S.images.get(m.image)?.startsWith?.('data:audio/') || m.image.startsWith('data:audio/') ? 'voice' : 'picture') : m.file ? `file:${m.file.name}` : null,
-    image: m.image || null,
+    image: m.image || null, thread: m.thread || null,
   };
 }
 const mediaLabel = (x) => (x.media === 'voice' ? '🎤 Voice message' : x.media === 'picture' ? '📷 Picture' : x.media?.startsWith('file:') ? `📎 ${x.media.slice(5)}` : '');
@@ -4742,8 +4766,7 @@ async function openSavedItem(x) {
     if (S.conn?.serverId !== x.serverId) return;
   }
   if (!S.conn.channels.some((c) => c.id === x.channel)) return toast('That channel is gone.', true);
-  S.view = null;
-  jumpTo(x.channel, x.id);
+  jumpTo(x.channel, x.id, x.thread);
 }
 function markSeen(key) {
   const list = savedMsgs();
@@ -7128,7 +7151,11 @@ const downloads = new Map();
 async function downloadOrShow(f) {
   const cur = downloads.get(f.id);
   if (cur?.busy) return;
-  if (cur?.path) { invoke('show_in_folder', { path: cur.path }).catch((e) => toast(errText(e), true)); return; }
+  if (cur?.path) {
+    // Moved or deleted since: it can be downloaded again.
+    invoke('show_in_folder', { path: cur.path }).catch((e) => { downloads.delete(f.id); repaintFile(f.id); toast(errText(e), true); });
+    return;
+  }
   downloads.set(f.id, { busy: true, done: 0, total: f.size });
   repaintFile(f.id);
   try {
@@ -7562,7 +7589,7 @@ async function startShare(qk, { camera = false, replayOnly = false, file = null 
       : await navigator.mediaDevices.getDisplayMedia({ video: { width: { max: q.w }, height: { max: q.h }, frameRate: { ideal: q.fps, max: q.fps } }, audio: false });
   } catch (e) {
     if (camera && e?.name === 'NotFoundError') toast('No camera found on this PC.', true);
-    else if (camera && e?.name === 'NotAllowedError') toast("Watchflame isn't allowed to use the camera. Check Windows Settings > Privacy > Camera.", true, 7000);
+    else if (camera && e?.name === 'NotAllowedError') toast(window.WF_SHELL ? "Allow the camera for Watchflame in your phone's settings." : window.WF_WEB ? 'Allow the camera for this site (the icon in the address bar).' : "Watchflame isn't allowed to use the camera. Check Windows Settings > Privacy > Camera.", true, 7000);
     else if (e?.name !== 'NotAllowedError' && e?.name !== 'AbortError') toast(`Couldn't capture the ${camera ? 'camera' : 'screen'}: ${e?.message || e}`, true);
     return;
   }
@@ -8717,16 +8744,24 @@ function highlight(el, words) {
   }
 }
 // Opens a channel and scrolls to a message (once its history has arrived).
-function jumpTo(channel, id) {
-  if (S.textChannel !== channel || S.dmWith != null || S.view === 'msgs') openText(channel);
+// One in a thread is shown there (the channel leaves those out).
+function jumpTo(channel, id, thread = null) {
+  if (S.textChannel !== channel || S.dmWith != null || !chatShown()) openText(channel);
   let tries = 30;
+  let opened = false;
   const go = () => {
-    const row = $(`#messages .msg[data-id="${CSS.escape(id)}"]`);
+    const have = S.messages.get(channel) || [];
+    if (thread && !opened && have.some((x) => x.id === thread)) {
+      opened = true;
+      // (Its replies come in a moment, and draw it again.)
+      if (S.thread?.id !== thread) { openThread({ channel, id: thread }); setTimeout(go, 400); return; }
+    }
+    const row = $((thread ? '#thread-msgs' : '#messages') + ` .msg[data-id="${CSS.escape(id)}"]`);
     if (row) {
       row.scrollIntoView({ block: 'center' });
       row.classList.add('flash');
       setTimeout(() => row.classList.remove('flash'), 1600);
-    } else if (!(S.messages.get(channel) || []).length && tries-- > 0) setTimeout(go, 150);
+    } else if ((!have.length || opened) && tries-- > 0) setTimeout(go, 150);
     else toast("That message is older than the chat shows. You can still read it in search.");
   };
   setTimeout(go, 50);
@@ -8742,7 +8777,7 @@ function openPins() {
       channel,
       paint: (msgs) => list.replaceChildren(...(msgs.length
         ? msgs.map((x) => msgCard(x, { note: `Pinned by ${x.pinned?.by || '?'}`, actions: [
-          h('button', { class: 'small', onclick: () => { close(); jumpTo(channel, x.id); } }, 'Jump'),
+          h('button', { class: 'small', onclick: () => { close(); jumpTo(channel, x.id, x.thread); } }, 'Jump'),
           canPin(channel) ? h('button', { class: 'small', onclick: () => send({ t: 'pin', channel, id: x.id, on: false }) }, 'Unpin') : null,
         ].filter(Boolean) }))
         : [h('div', { class: 'muted' }, canPin(channel) ? 'Nothing pinned yet. Hover over a message and click 📌 to pin it here for everyone.' : 'Nothing pinned yet.')])),
@@ -8779,7 +8814,7 @@ function openSearch() {
         paint: (msgs, more, snips = []) => {
           const inFile = new Map(snips.map((x) => [x.msg, x.text]));
           status.textContent = msgs.length ? (msgs.length === 1 ? '1 message, newest first' : `${msgs.length}${more ? '+' : ''} messages, newest first`) + (more ? '. Add words to narrow it down.' : '') : 'No messages found.';
-          results.replaceChildren(...msgs.map((x) => msgCard(x, { channel: true, words, snip: inFile.get(x.id) || '', actions: [h('button', { class: 'small', onclick: () => { close(); jumpTo(x.channel, x.id); } }, 'Jump')] })));
+          results.replaceChildren(...msgs.map((x) => msgCard(x, { channel: true, words, snip: inFile.get(x.id) || '', actions: [h('button', { class: 'small', onclick: () => { close(); jumpTo(x.channel, x.id, x.thread); } }, 'Jump')] })));
         },
       };
       status.textContent = 'Searching…';
