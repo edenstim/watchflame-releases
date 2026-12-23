@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.149';
+export const VERSION = '0.1.150';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -1912,6 +1912,17 @@ export async function start() {
   window.WF_WEB = true;
   if (window.WfNative) {
     window.WF_SHELL = 'android';
+    // In voice the web view is told it's in sight while the phone is locked (or it would be
+    // frozen): the app says how it really is.
+    const shown = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState').get;
+    let away = false;
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (away ? 'hidden' : shown.call(document)) });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => document.visibilityState !== 'visible' });
+    window.wfAway = (on) => {
+      const was = document.hidden;
+      away = on;
+      if (document.hidden !== was) document.dispatchEvent(new Event('visibilitychange'));
+    };
     // The web view says it has the focus even with the screen off: nobody is looking then,
     // so messages must notify and stay unread.
     document.hasFocus = () => document.visibilityState === 'visible'; // (nor does it have it until it's touched)
@@ -1924,8 +1935,10 @@ export async function start() {
   // a word. Whatever doesn't answer soon counts as dropped, so it reconnects now.
   let hiddenAt = 0;
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { hiddenAt = Date.now(); return; }
-    if (hiddenAt && Date.now() - hiddenAt > 5000) for (const c of [conn, call, home]) if (c?.ws) stillThere(c.ws);
+    if (document.hidden) { hiddenAt ||= Date.now(); return; } // (the phone app may say so twice)
+    const long = hiddenAt && Date.now() - hiddenAt > 5000;
+    hiddenAt = 0;
+    if (long) for (const c of [conn, call, home]) if (c?.ws) stillThere(c.ws);
   });
   window.addEventListener('keydown', onHotkey);
   window.addEventListener('mousedown', onHotkey);
