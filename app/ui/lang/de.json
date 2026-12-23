@@ -2157,5 +2157,9 @@
  "Watchflame is out of room right now. Try again later.": "Watchflame hat gerade keinen Platz mehr. Versuch es später noch einmal.",
  "That's a lot of messages for one day. Try again tomorrow.": "Das sind sehr viele Nachrichten für einen Tag. Versuch es morgen wieder.",
  "This chat has too many reactions. Take some away first.": "Dieser Chat hat zu viele Reaktionen. Entferne zuerst einige.",
- "That server doesn't answer.": "Dieser Server antwortet nicht."
+ "That server doesn't answer.": "Dieser Server antwortet nicht.",
+ "You moved before that was ready, so it wasn't shared.": "Du hast den Ort gewechselt, bevor das bereit war, deshalb wurde es nicht geteilt.",
+ "That's a lot of changes to group chats. Try again in a few minutes.": "Das sind viele Änderungen an Gruppenchats. Versuch es in ein paar Minuten noch einmal.",
+ "That's a lot of tries. Try again in an hour.": "Das sind viele Versuche. Versuch es in einer Stunde noch einmal.",
+ "Too big to preview. Download it to see it.": "Zu groß für die Vorschau. Lade es herunter, um es zu sehen."
 }
