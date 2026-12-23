@@ -515,6 +515,8 @@ export class Voice {
     try { dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: 0, data: pkt })); } catch {}
   }
   streamStop() { this.forget(STREAM_SESSION); }
+  /// Priority speakers (by session): while one talks, everyone else is turned down.
+  setPriority(list) { this.play?.port.postMessage({ priority: list }); }
   setStreamVolume(v) { this.setVolume(STREAM_SESSION, v); }
 
   decoder(session) {
