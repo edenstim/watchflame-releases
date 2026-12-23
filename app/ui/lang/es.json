@@ -2145,5 +2145,17 @@
  "You're back in the call.": "Has vuelto a la llamada.",
  "Another of your servers is moving right now. Try again when it's done.": "Otro de tus servidores se está moviendo ahora mismo. Inténtalo de nuevo cuando termine.",
  "It couldn't be moved, so it stays where it was. {0}": "No se pudo mover, así que se queda donde estaba. {0}",
- "Stay out": "Quedarme fuera"
+ "Stay out": "Quedarme fuera",
+ "↪ An older message": "↪ Un mensaje anterior",
+ "Only admins, moderators and roles that allow it can use @everyone (the whole server) and @here (everyone online). These settings are kept on this PC.": "Solo los administradores, los moderadores y los roles que lo permiten pueden usar @everyone (todo el servidor) y @here (todos los conectados). Estos ajustes se guardan en este PC.",
+ "Saved messages, reminders, muted channels, pinned chats and your ringtone aren't part of a backup: each PC keeps its own.": "Los mensajes guardados, los recordatorios, los canales silenciados, los chats fijados y tu tono de llamada no forman parte de la copia de seguridad: cada PC conserva los suyos.",
+ "Saves the last {0} seconds of your screen share to Videos\\Watchflame": "Guarda los últimos {0} segundos de tu pantalla compartida en Videos\\Watchflame",
+ "Show a recap after voice sessions": "Mostrar un resumen después de las sesiones de voz",
+ "That message couldn't be loaded. Try again in a moment.": "No se pudo cargar ese mensaje. Inténtalo de nuevo en un momento.",
+ "That message isn't in this chat any more.": "Ese mensaje ya no está en este chat.",
+ "Speech recognition took too long, so it was stopped.": "El reconocimiento de voz tardó demasiado, así que se detuvo.",
+ "Watchflame is out of room right now. Try again later.": "Watchflame no tiene espacio en este momento. Inténtalo más tarde.",
+ "That's a lot of messages for one day. Try again tomorrow.": "Son muchos mensajes para un solo día. Inténtalo mañana.",
+ "This chat has too many reactions. Take some away first.": "Este chat tiene demasiadas reacciones. Quita algunas primero.",
+ "That server doesn't answer.": "Ese servidor no responde."
 }
