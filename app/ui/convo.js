@@ -42,18 +42,21 @@ const isRequest = (conv) => H.requests.has(conv);
 
 const READ_KEY = 'wf-conv-read';
 function readMarks() { try { return JSON.parse(localStorage.getItem(READ_KEY) || 'null'); } catch { return null; } }
+function saveReadMarks(r) { try { localStorage.setItem(READ_KEY, JSON.stringify(r)); } catch {} }
 /// Read up to now. Your other devices are told (`elsewhere`: they told us), so a message
 /// read on the phone isn't still new on the PC.
 /// The open chat is on the screen (on a phone it can be open behind the list).
 const convShown = () => S.view === 'msgs' && !(document.body.classList.contains('phone') && document.body.dataset.pane === 'nav');
 function markRead(conv, elsewhere) {
-  const r = readMarks() || {};
-  r[conv] = Math.max(Date.now(), r[conv] || 0);
-  try { localStorage.setItem(READ_KEY, JSON.stringify(r)); } catch {}
+  // By the host's time of the newest message (the PCs' clocks may not agree with it).
+  const last = (H.msgs.get(conv) || []).reduce((a, m) => Math.max(a, m.ts), H.convs.get(conv)?.last || 0);
+  if (last) {
+    const r = readMarks() || {};
+    r[conv] = last;
+    saveReadMarks(r);
+  }
   H.unread.delete(conv);
   paintMsgsRail();
-  // The host's time of the newest message (the PCs' clocks may not agree with it).
-  const last = H.convs.get(conv)?.last;
   if (!elsewhere && last && last > (H.readSent.get(conv) || 0) && H.on) {
     H.readSent.set(conv, last);
     invoke('home_req', { req: { t: 'read', conv, ts: last } }).catch(() => {});
@@ -67,6 +70,7 @@ async function homeInit() {
     // Only a connection that held a while starts the waits over.
     if (H.upAt && Date.now() - H.upAt >= 30_000) H.retry = 0;
     H.upAt = 0;
+    if (H.on) H.downAt = Date.now();
     H.on = false;
     // Sent into a connection that had died: looked for once it's back.
     for (const e of convSent) if (!e.refused && Date.now() - e.at < 90_000) e.lost = true;
@@ -213,24 +217,40 @@ function onHome(ev) {
       for (const p of [ev.me, ...ev.people]) H.people.set(p.id, p);
       H.online = new Set(ev.online);
       H.blocked = new Set(ev.blocked);
+      const hadCalls = H.calls;
       H.calls = new Map((ev.calls || []).map((c) => [c.conv, c]));
       H.friends = ev.friends || { friends: [], incoming: [], outgoing: [] };
       H.activity = new Map(Object.entries(ev.activity || {}));
       H.steam = new Map(Object.entries(ev.steam || {}));
       H.requests = new Set(ev.requests || []);
-      let marks = readMarks();
-      if (!marks) { marks = {}; for (const c of ev.convs) marks[c.id] = Date.now(); localStorage.setItem(READ_KEY, JSON.stringify(marks)); }
-      // Read on another device counts too (its time is the host's, like c.last).
+      const had = readMarks();
+      const marks = had || {};
+      // Where you'd read up to on any device, as the host knows it (its time, like c.last);
+      // or what this one noted, when that's later (the host may not have heard of it). Marks used
+      // to be by this PC's clock: until they're converted ('' says so) the host's word goes first.
       const reads = ev.reads || {};
       for (const c of ev.convs) {
-        if (reads[c.id] >= c.last) { H.unread.delete(c.id); H.readSent.set(c.id, reads[c.id]); continue; }
-        if (c.last > (marks[c.id] || 0) && !H.unread.has(c.id)) H.unread.set(c.id, 0);
+        const known = reads[c.id];
+        const mine = had ? marks[c.id] || 0 : c.last;
+        marks[c.id] = Math.min(marks[''] ? Math.max(known ?? 0, mine) : known ?? mine, c.last);
+        if (known != null) H.readSent.set(c.id, known);
+        // Read here while the connection was gone: the other devices hear of it now.
+        if (had && known != null && marks[c.id] > known) {
+          H.readSent.set(c.id, marks[c.id]);
+          invoke('home_req', { req: { t: 'read', conv: c.id, ts: marks[c.id] } }).catch(() => {});
+        }
+        if (c.last <= marks[c.id]) H.unread.delete(c.id);
+        else if (!H.unread.has(c.id)) H.unread.set(c.id, 0);
       }
+      marks[''] = 1;
+      saveReadMarks(marks);
+      for (const id of H.blocked) S.unread.delete(id);
+      welcomeRing(hadCalls);
       // Back after a drop: what's loaded may be stale.
       H.msgs.clear();
       H.more.clear();
       H.loading.clear();
-      if (H.open && H.convs.has(H.open)) loadHistory(H.open);
+      if (H.open && H.convs.has(H.open)) { loadHistory(H.open); if (convShown() && document.hasFocus()) markRead(H.open); }
       else if (H.open) H.open = null;
       // What may have been lost with the connection: whatever isn't there goes out again.
       for (const e of convSent) if (e.lost && H.convs.has(e.conv)) loadHistory(e.conv);
@@ -351,6 +371,7 @@ function onHome(ev) {
       break;
     case 'blocked':
       H.blocked = new Set(ev.ids);
+      for (const id of H.blocked) S.unread.delete(id);
       break;
     case 'call':
       if (ev.ring) showRing(ev);
@@ -459,6 +480,7 @@ function syncConvDraft() {
   H.editing = null;
   paintConvReply();
   const d = convDrafts.get(at);
+  convDrafts.delete(at); // it's in the box now
   input.value = d?.text || '';
   clearConvAttach();
   if (H.upload) { H.file = H.upload.file; paintConvFile(0); }
@@ -1155,9 +1177,9 @@ function convPutBack({ conv, text, image }) {
     return false;
   }
   const input = $('#cv-input');
-  if (input.value.trim() || H.attach || H.file) return false;
+  if (input.value.trim() || H.attach || (H.file && !H.upload)) return false;
   input.value = text;
-  if (pic) showConvAttach(pic);
+  if (pic && !H.upload) showConvAttach(pic);
   return true;
 }
 function convSend() {
@@ -1165,20 +1187,18 @@ function convSend() {
   const c = H.convs.get(H.open);
   const input = $('#cv-input');
   const text = input.value.trim();
-  if (H.upload) return; // one file at a time
   if (!H.on) return toast('Your chats are reconnecting. Your message is still here: send it in a moment.', true);
-  if (c && H.file) {
-    sendConvFile(c, H.file, text, H.reply?.id || null);
-  } else {
-    if (!c || (!text && !H.attach)) return;
-    convPost(c.id, text, H.attach || null, H.reply?.id || null);
-  }
-  if (H.upload) return markRead(c.id);
+  // (While a file is on its way, what you write goes by itself.)
+  const busy = !!H.upload;
+  if (!c || (!text && (busy || (!H.attach && !H.file)))) return;
+  const file = !busy && H.file;
+  if (file) sendConvFile(c, file, text, H.reply);
+  else convPost(c.id, text, busy ? null : H.attach || null, H.reply?.id || null);
   input.value = '';
   input.style.height = '';
   H.reply = null;
   paintConvReply();
-  clearConvAttach();
+  if (!busy && !file) clearConvAttach();
   markRead(c.id);
 }
 function showConvAttach(data) {
@@ -1230,15 +1250,25 @@ function paintConvFile(pct = null) {
   box.hidden = false;
 }
 function cancelConvFile() {
-  if (H.upload) { invoke('home_upload_cancel', { token: H.upload.token }).catch(() => {}); H.upload.cancelled = true; convUps.delete(convDraftAt); }
+  if (H.upload) { invoke('home_upload_cancel', { token: H.upload.token }).catch(() => {}); H.upload.cancelled = true; convUpBack(H.upload); }
   clearConvAttach();
 }
+/// A file that didn't go out: the words sent with it are yours again, before what you wrote since.
+function convUpBack(up) {
+  convUps.delete(up.conv);
+  const join = (now) => [up.text, now].filter((x) => x?.trim()).join('\n');
+  if (convDraftAt !== up.conv) return void convDrafts.set(up.conv, { text: join(convDrafts.get(up.conv)?.text), image: null });
+  const input = $('#cv-input');
+  input.value = join(input.value);
+  input.style.height = '';
+  input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
+  if (up.reply && !H.reply) { H.reply = up.reply; paintConvReply(); }
+}
 /// Uploads (sealed for the members) and sends.
-async function sendConvFile(c, file, text, replyTo) {
-  const up = { tag: `cvup:${Date.now()}`, token: null, cancelled: false, conv: c.id, file };
+async function sendConvFile(c, file, text, reply) {
+  const up = { tag: `cvup:${Date.now()}`, token: null, cancelled: false, conv: c.id, file, text, reply };
   convUps.set(c.id, up);
   paintConvFile(0);
-  const input = $('#cv-input');
   try {
     up.token = await invoke('home_upload_begin', { conv: c.id, size: file.size, tag: up.tag });
     for (let at = 0; at < file.size; at += UPLOAD_PIECE) {
@@ -1247,24 +1277,16 @@ async function sendConvFile(c, file, text, replyTo) {
       await invoke('home_upload_chunk', piece, { headers: { 'x-token': up.token } });
     }
     if (up.cancelled) return;
-    await invoke('home_upload_finish', { token: up.token, conv: c.id, name: file.name, text, replyTo });
+    await invoke('home_upload_finish', { token: up.token, conv: c.id, name: file.name, text, replyTo: reply?.id || null });
     if (convUps.get(c.id) === up) {
       convUps.delete(c.id);
-      // Its text went with it; in another chat, what you're typing there stays.
-      if (convDraftAt !== c.id) convDrafts.delete(c.id);
-      else {
-        clearConvAttach();
-        input.value = '';
-        input.style.height = '';
-        H.reply = null;
-        paintConvReply();
-      }
+      if (convDraftAt === c.id) clearConvAttach(); // what you've written meanwhile stays
     }
   } catch (e) {
     if (convUps.get(c.id) === up) {
-      convUps.delete(c.id);
+      convUpBack(up);
       if (convDraftAt === c.id) paintConvFile();
-      else convDrafts.set(c.id, { text: convDrafts.get(c.id)?.text || '', file });
+      else convDrafts.get(c.id).file = file;
     }
     if (!up.cancelled) toast(errText(e), true);
   }
@@ -1303,11 +1325,6 @@ function wireConvo() {
   };
   $('#cv-reply-x').onclick = () => { H.reply = null; paintConvReply(); };
   $('#cv-new').onclick = newConversation;
-  $('#cv-msgs').addEventListener('dragover', (e) => e.preventDefault());
-  $('#cv-msgs').addEventListener('drop', (e) => {
-    const f = [...(e.dataTransfer?.files || [])][0];
-    if (f) { e.preventDefault(); if (!H.upload) attachToConv(f); }
-  });
   window.addEventListener('focus', () => { if (convShown() && H.open && H.unread.has(H.open)) { markRead(H.open); renderConvList(); } });
 }
 
@@ -1586,6 +1603,18 @@ function callDropped(reason) {
 }
 
 // Ringing
+/// Connected again: one that ended meanwhile stops ringing, one that began meanwhile rings.
+function welcomeRing(before) {
+  const over = H.ring && H.calls.get(H.ring.conv);
+  if (H.ring && (!over || over.people.includes(S.myId))) hideRing();
+  if (H.ring || inCall() || H.callConnecting) return;
+  // (Began just now: since a short drop, or at the start by the clock.)
+  const gap = H.downAt && Date.now() - H.downAt < 60_000;
+  for (const c of H.calls.values()) {
+    if (before.has(c.conv) || c.by === S.myId || H.blocked.has(c.by) || !c.people.length || c.people.includes(S.myId)) continue;
+    if (gap || Math.abs(Date.now() - c.started) < 45_000) return showRing(c);
+  }
+}
 function showRing(ev) {
   if (S.call?.conv === ev.conv) return;
   const c = H.convs.get(ev.conv);
@@ -1600,7 +1629,7 @@ function showRing(ev) {
     h('button', { class: 'ring-no', title: 'Decline', onclick: () => { homeReq({ t: 'call_decline', conv: ev.conv }); hideRing(); } }, '✕'),
     h('button', { class: 'ring-yes', title: 'Answer', onclick: () => answerRing() }, '📞'));
   box.hidden = false;
-  const ringOnce = () => { if (H.ring === ev) ringTone(); };
+  const ringOnce = () => { if (H.ring === ev && !phoneQuiet()) ringTone(); };
   ringOnce();
   H.ringTimer = setInterval(ringOnce, 2500);
   H.ringEnd = setTimeout(() => { if (H.ring === ev) hideRing(); }, 45000);
@@ -1609,7 +1638,8 @@ function showRing(ev) {
 function answerRing() {
   const ev = H.ring;
   if (!ev) return;
-  const go = () => joinCall(ev);
+  // (One learned of on connecting has no way in yet: asked for, like Join call.)
+  const go = () => { if (ev.invite) return joinCall(ev); hideRing(); startCall(ev.conv); };
   if ((S.call && S.call.conv !== ev.conv) || (H.callConnecting && H.callConnecting !== ev.conv)) { hideRing(); confirmAction('Leave your call?', 'Answering ends the call you are in.', async () => { await hangUp(); go(); }); return; }
   go();
 }
