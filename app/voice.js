@@ -174,6 +174,16 @@ export class Voice {
       b.output.connect(this.outGain);
     } else this.play.connect(this.outGain);
     this.outGain.connect(this.ctx.destination);
+    // A phone freezes a page that's out of sight and silent for a minute or more, connections
+    // and all: in voice it never is quite silent. (Far too low and quiet to hear.)
+    if (window.WF_SHELL || /Android/i.test(navigator.userAgent)) {
+      const hum = this.ctx.createOscillator();
+      const low = this.ctx.createGain();
+      hum.frequency.value = 20;
+      low.gain.value = 0.0015; // -60 dB: it counts as sound from -72 dB
+      hum.connect(low).connect(this.ctx.destination);
+      hum.start();
+    }
     const out = await deviceId('audiooutput', st.output_device);
     if (out && this.ctx.setSinkId) await this.ctx.setSinkId(out).catch((e) => console.warn('[voice] speakers', e));
     this.stillWanted();
