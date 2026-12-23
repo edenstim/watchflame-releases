@@ -389,6 +389,16 @@ button.choice.warn { border-color: color-mix(in srgb, var(--danger) 45%, transpa
 .auth-card .wide:not(.primary) { width: 100%; margin-top: 8px; padding: 9px; }
 .auth-card .switch { text-align: center; margin-top: 14px; font-size: 13px; color: var(--muted); }
 .auth-card .switch button { padding: 0 2px; }
+.auth-picks { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 4px; }
+.auth-pick { display: flex; flex-direction: column; justify-content: flex-start; align-items: flex-start; gap: 4px; padding: 10px 12px; text-align: left; white-space: normal; border: 1px solid var(--line); border-radius: 12px; background: transparent; }
+.auth-pick span { font-size: 12px; font-weight: 400; line-height: 1.4; color: var(--muted); }
+.auth-pick.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.auth-list { margin-top: 12px; font-size: 13px; }
+.auth-list ul { margin: 4px 0 0; padding: 0; list-style: none; }
+.auth-list li { padding: 2px 0 2px 20px; position: relative; color: var(--muted); }
+.auth-list li::before { position: absolute; left: 2px; }
+.auth-list.yes li::before { content: '✓'; color: var(--ok); }
+.auth-list.no li::before { content: '✕'; }
 .auth-card .err { color: #ff9c96; font-size: 13px; margin-top: 10px; min-height: 1em; }
 .code-box { font-family: ui-monospace, Consolas, monospace; font-size: 19px; letter-spacing: .06em; text-align: center; background: var(--bg0); border: 1px dashed var(--accent); border-radius: 10px; padding: 14px; margin: 14px 0 8px; user-select: all; }
 .auth-card input[type=checkbox] { width: auto; margin: 0 8px 0 0; }
