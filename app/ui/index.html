@@ -445,7 +445,7 @@
       <div class="bind-row"><div><b>Toggle mute</b></div><button class="bind" data-bind="mute_key"></button><button class="icon-btn" data-clear="mute_key" title="Clear">✕</button></div>
       <div class="bind-row"><div><b>Toggle deafen</b></div><button class="bind" data-bind="deafen_key"></button><button class="icon-btn" data-clear="deafen_key" title="Clear">✕</button></div>
       <div class="bind-row app-only"><div><b>Whisper</b><div class="muted small">Hold to talk only to the person or channel you picked (right-click them → Whisper)</div></div><button class="bind" data-bind="whisper_key"></button><button class="icon-btn" data-clear="whisper_key" title="Clear">✕</button></div>
-      <div class="bind-row app-only"><div><b>Save instant replay</b><div class="muted small">Saves the last 30 seconds of your screen share to Videos\Watchflame</div></div><button class="bind" data-bind="replay_key"></button><button class="icon-btn" data-clear="replay_key" title="Clear">✕</button></div>
+      <div class="bind-row app-only"><div><b>Save instant replay</b><div class="muted small" id="s-replay-help"></div></div><button class="bind" data-bind="replay_key"></button><button class="icon-btn" data-clear="replay_key" title="Clear">✕</button></div>
       <p class="muted small">Click a bind, then press any key or mouse side button. Esc cancels.</p>
       <p class="muted small web-only">In the browser, these keys work only while the Watchflame tab is in front, and not while you type in a text box.</p>
     </div>
@@ -516,6 +516,7 @@
       <label class="check app-only"><input type="checkbox" id="s-lan" /> LAN party mode: let PCs on my network see the servers I host here (they still need an invite if a server is invite-only)</label>
       <label class="check app-only"><input type="checkbox" id="s-squad" /> Squad up: when friends on a server play the same game as me, offer a voice room for it</label>
       <label class="check app-only"><input type="checkbox" id="s-squad-back" /> When my game closes, take me back out of its room to where I was</label>
+      <label class="check"><input type="checkbox" id="s-recap" /> Show a recap after voice sessions</label>
       <label class="check app-only"><input type="checkbox" id="s-steam" /> Let friends join my Steam games (shares my Steam profile with the game, for a Join button)</label>
       <label class="app-only">Ringtone <span class="muted small">— when someone calls you in a DM or group chat</span></label>
       <div class="row-inline app-only">
