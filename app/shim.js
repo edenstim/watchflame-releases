@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.137';
+export const VERSION = '0.1.138';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -255,9 +255,9 @@ const imageKeys = new Map();
 function openDm(m) {
   try {
     const body = JSON.parse(wf.openDm(key, m.from_id, m.to_id, m.enc));
-    m.text = body.text;
+    m.text = body.t || ''; // (named as in crypto.rs DmBody)
     m.e2e = true;
-    if (m.image && body.image_key) imageKeys.set(m.image, body.image_key);
+    if (m.image && body.k) imageKeys.set(m.image, body.k);
   } catch {
     m.text = 'This message could not be decrypted.';
     m.e2e = false;
