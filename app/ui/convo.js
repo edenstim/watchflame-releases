@@ -279,14 +279,14 @@ function onHome(ev) {
         if (!looking) {
           H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
           // Message requests come in quietly.
-          if (c && !isRequest(m.conv)) alertUser(c.group ? `${person(m.from).name} in ${convTitle(c)}` : person(m.from).name, m.bad ? 'New message' : m.text || (m.image?.startsWith('data:audio/') ? 'Sent a voice message' : m.image ? 'Sent a picture' : m.file ? `Sent ${m.file.name}` : 'New message'), m.conv);
+          if (c && !isRequest(m.conv)) alertUser(c.group ? `${person(m.from).name} in ${convTitle(c)}` : person(m.from).name, m.bad ? 'New message' : m.text || (m.image?.startsWith('data:audio/') ? 'Sent a voice message' : m.image ? 'Sent a picture' : m.file ? `Sent ${m.file.name}` : 'New message'), m.conv, { at: m.ts });
         } else markRead(m.conv);
       } else if (m.from === S.myId) { gotConvSent(m); markRead(m.conv); }
       // A call you weren't in: a missed call when nobody picked up.
       const call = m.sys?.k === 'call' && m.sys;
       if (call && call.by !== S.myId && !(call.declined || []).includes(S.myId) && !(call.joined || []).includes(S.myId) && !looking && !isRequest(m.conv)) {
         H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
-        if (!(call.joined || []).some((x) => x !== call.by)) alertUser('Missed call', `${person(call.by).name}${c?.group ? ` in ${convTitle(c)}` : ''}`, m.conv);
+        if (!(call.joined || []).some((x) => x !== call.by)) alertUser('Missed call', `${person(call.by).name}${c?.group ? ` in ${convTitle(c)}` : ''}`, m.conv, { missed: true });
       }
       if (H.open === m.conv && S.view === 'msgs') renderConvMsgs('new');
       renderConvList();
@@ -852,7 +852,11 @@ function convMsgRef(c, m) {
 function sendConvVoice(data) {
   const c = H.convs.get(H.open);
   if (!c) return;
-  convPost(c.id, '', data, H.reply?.id || null);
+  if (H.on) convPost(c.id, '', data, H.reply?.id || null);
+  else { // it can't go back in the box: sent as soon as the chats are here again
+    convSent.push({ conv: c.id, text: '', image: data, replyTo: H.reply?.id || null, after: (H.msgs.get(c.id) || []).reduce((a, x) => Math.max(a, x.ts), 0), at: Date.now(), lost: true });
+    toast('Your chats are reconnecting. Your voice message is sent once they are back.');
+  }
   H.reply = null;
   paintConvReply();
 }
@@ -1125,7 +1129,10 @@ function convSentCheck(conv, msgs) {
     convSent.splice(convSent.indexOf(e), 1);
     const i = have.findIndex((m) => isConvSent(e, m));
     if (i >= 0) have.splice(i, 1);
-    else if (Date.now() - e.at > LOST_STALE) convPutBack(e);
+    else if (Date.now() - e.at > LOST_STALE) {
+      convPutBack(e);
+      if (e.image?.startsWith('data:audio/')) toast("A voice message from a while ago couldn't be sent.", true);
+    }
     else convPost(conv, e.text, e.image, e.replyTo, newest);
   }
 }
