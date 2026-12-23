@@ -129,8 +129,12 @@ export class Sorter {
 /// One voice session. `send(Uint8Array)` puts a packet on the wire; `getSettings()`
 /// gives the current settings (mode, push-to-talk key, threshold).
 export class Voice {
-  constructor({ send, getSettings }) {
+  constructor({ send, getSettings, rate }) {
     this.sendPacket = send;
+    this.rate = rate || ((own) => own); // the server's rules for the bitrate
+    this.listenOnly = false; // in a stage's audience: nothing is sent
+    this.talking = false;
+    this.whispers = new Map(); // session -> when they last whispered to you
     this.getSettings = getSettings;
     this.muted = false;
     this.deafened = false;
@@ -186,7 +190,7 @@ export class Voice {
         output: (chunk) => this.onEncoded(chunk),
         error: (e) => console.warn('[voice] encoder', e),
       });
-      this.encoder.configure(encoderConfig(st.bitrate_kbps || 64));
+      this.encoder.configure(encoderConfig(this.rate(st.bitrate_kbps || 64)));
       this.inGain = this.ctx.createGain();
       this.cap = new AudioWorkletNode(this.ctx, 'wf-capture', { numberOfOutputs: 0 });
       this.cap.port.onmessage = (e) => this.onFrame(e.data.pcm, e.data.rms);
@@ -296,7 +300,10 @@ export class Voice {
     this.least = (st.jitter_frames ?? 2) + 3;
     this.play?.port.postMessage({ start: this.least * FRAME });
     for (const m of this.meters.values()) m.held = 0;
-    const kbps = st.bitrate_kbps || 64;
+    this.setRate();
+  }
+  setRate() {
+    const kbps = this.rate(this.getSettings().bitrate_kbps || 64);
     if (this.encoder?.state === 'configured' && kbps !== this.kbps) {
       this.encoder.configure(encoderConfig(kbps));
     }
@@ -384,19 +391,22 @@ export class Voice {
     this.level = db;
     const talk = !this.muted && this.wantsToTalk(db);
     this.recTick();
-    if (talk && !this.tx) {
+    const heard = talk && !this.listenOnly;
+    const wanted = heard || (talk && this.rec.state === 1); // (a test clip works in the audience too)
+    if (wanted && !this.talking) {
       // A fresh talk spurt: jump the sequence so listeners start a new buffer.
       this.seq = (this.seq + 16) >>> 0;
       for (const f of this.recent) this.encode(f);
     }
-    this.tx = talk;
-    if (talk) this.encode(pcm);
+    this.tx = heard;
+    this.talking = wanted;
+    if (wanted) this.encode(pcm);
     this.recent.push(pcm);
     if (this.recent.length > OPENING) this.recent.shift();
   }
 
   encode(pcm) {
-    if (this.recorder && this.recSelf) this.play?.port.postMessage({ s: OWN_SESSION, pcm: pcm.slice() });
+    if (this.recorder && this.recSelf && !this.listenOnly) this.play?.port.postMessage({ s: OWN_SESSION, pcm: pcm.slice() });
     if (!this.encoder || this.encoder.state !== 'configured') return;
     const data = new AudioData({ format: 'f32-planar', sampleRate: RATE, numberOfFrames: FRAME, numberOfChannels: 1, timestamp: this.ts, data: pcm });
     this.ts += 10000;
@@ -419,7 +429,7 @@ export class Voice {
       q.set(p.subarray(1), 3);
       this.rec.packets.push([performance.now(), q.buffer]);
     }
-    this.sendPacket(p);
+    if (!this.listenOnly) this.sendPacket(p);
   }
 
   // ----- in -----
@@ -427,6 +437,7 @@ export class Voice {
     const d = new Uint8Array(buf);
     if (d.length < 8 || (d[0] !== DGRAM_VOICE && d[0] !== 2) || this.closed) return;
     const session = (d[1] << 8) | d[2];
+    if (d[0] === 2) this.whispers.set(session, performance.now());
     const seq = ((d[3] << 24) | (d[4] << 16) | (d[5] << 8) | d[6]) >>> 0;
     let m = this.meters.get(session);
     if (!m) {
@@ -536,14 +547,15 @@ export class Voice {
     this.muted = muted;
     this.deafened = deafened;
     this.play?.port.postMessage({ deafened });
-    if (muted) this.tx = false;
+    if (muted) this.tx = this.talking = false;
   }
 
   status() {
     this.recTick();
+    for (const [s, at] of this.whispers) if (performance.now() - at > 400) this.whispers.delete(s);
     return {
       level_db: this.level, gate_db: this.gate ?? -45, transmitting: this.tx, whispering: false,
-      whisper_from: [], speaking: this.deafened ? [] : this.speaking.filter((x) => x !== TEST_SESSION && x !== STREAM_SESSION),
+      whisper_from: [...this.whispers.keys()].sort((a, b) => a - b), speaking: this.deafened ? [] : this.speaking.filter((x) => x !== TEST_SESSION && x !== STREAM_SESSION),
       rec_state: this.rec.state, rec_secs: this.rec.secs,
     };
   }
