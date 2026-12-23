@@ -6,13 +6,13 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.142';
+export const VERSION = '0.1.143';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
 const AWAY_MS = 10 * 60_000;
-// What this client understands (not: Steam games, priority speakers).
-const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 524288 | 1048576 | 2097152
+// What this client understands (not: Steam games).
+const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 262144 | 524288 | 1048576 | 2097152
   | 4194304 | 8388608 | 16777216 | 33554432 | 67108864 | 134217728 | 268435456 | 536870912 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
 const FEATURES2 = 2 | 4 | 8 | 16 | 64 | 128 | 256 | 2048 | 4096;
 const NOT_YET = 'That isn\'t in the browser version yet. Use the Watchflame app for it.';
@@ -36,9 +36,12 @@ async function listen(name, f) {
 // ---------- identity and settings ----------
 // This browser's key: the account key once signed in, else one of its own.
 let key = store.get('wf-key', null);
+// Set as this page goes because you signed out or in as someone else: closing, it must not
+// save the last person's Wrapped counts for the next one.
+let startingOver = false;
 // Signed out (or in as someone else) in another tab: this one starts over too, so nobody
 // stays signed in behind a page you thought you had left.
-window.addEventListener('storage', (e) => { if ((e.key === 'wf-key' || e.key === null) && localStorage.getItem('wf-key') !== (key ? JSON.stringify(key) : null)) location.reload(); });
+window.addEventListener('storage', (e) => { if ((e.key === 'wf-key' || e.key === null) && localStorage.getItem('wf-key') !== (key ? JSON.stringify(key) : null)) { startingOver = true; location.reload(); } });
 // Settings changed in another tab: they're these too (each tab has its own server open).
 // Saving here with the old ones would undo them, everywhere.
 window.addEventListener('storage', (e) => {
@@ -64,7 +67,12 @@ const DEFAULTS = {
   user_volumes: {},
 };
 let settings = { ...DEFAULTS, ...store.get('wf-settings', {}) };
-let servers = store.get('wf-servers', []);
+// A server's `at`: when you last joined it yourself, on any of your devices. The account's list
+// compares that with forgetting it; getting back to it by itself doesn't count.
+const listedAt = (s) => s?.at || s?.last_used || 0;
+// Its `at` when forgotten on another device while you were on it here: gone by the next start.
+const LEAVING = 1;
+let servers = store.get('wf-servers', []).filter((s) => s.at !== LEAVING);
 const saveServers = () => { store.set('wf-servers', servers); emit('wf-servers', servers); };
 const myId = () => wf.idOf(key);
 
@@ -177,7 +185,8 @@ async function vpsDelete({ host, id }) {
 /// Takes a server off this browser's list, and off the account's with the next sync.
 function forget(id) {
   const f = store.get('wf-forgotten', []).filter(([x]) => x !== id);
-  f.push([id, Date.now()]);
+  // (Another device's clock may be ahead.)
+  f.push([id, Math.max(Date.now(), listedAt(servers.find((s) => s.id === id)) + 1)]);
   store.set('wf-forgotten', f);
   servers = servers.filter((s) => s.id !== id);
   if (settings.last_server === id) { settings.last_server = null; store.set('wf-settings', settings); }
@@ -361,6 +370,7 @@ async function voiceStart() {
   v.setState(selfState.muted, selfState.deafened);
   for (const s of idsOf(av()).keys()) v.setVolume(s, volumeFor(s));
   v.setStreamVolume(streamVolume);
+  v.setPriority(priority);
   v.recordFlags(recFlags.exclude, recFlags.me);
   startStatus();
   if (v.micError) emit('wf-msg', { t: 'notice', text: v.micError });
@@ -575,7 +585,10 @@ async function soundEncode(pcm) {
 let recFlags = { exclude: [], me: true };
 let recName = '';
 let pendingRec = null;
-function setVoiceFlags({ noRecord, meRecorded }) {
+let priority = [];
+function setVoiceFlags({ priority: prio, noRecord, meRecorded }) {
+  priority = prio || [];
+  voice?.setPriority(priority);
   recFlags = { exclude: noRecord || [], me: meRecorded !== false };
   voice?.recordFlags(recFlags.exclude, recFlags.me);
 }
@@ -669,7 +682,8 @@ async function openServer(inv, password) {
   return { ws, server, streams, first };
 }
 
-async function connect({ target, password }) {
+/// `auto`: getting back to it by itself, rather than you choosing it.
+async function connect({ target, password, auto }) {
   let inv;
   const saved = servers.find((s) => s.id === target);
   if (saved) inv = { id: saved.id, code: null, name: saved.name };
@@ -728,9 +742,11 @@ async function connect({ target, password }) {
   // The microphone and headphones as you have them now (it only knows a fresh connection).
   if (selfState.muted || selfState.deafened) ws.send(JSON.stringify({ t: 'set_state', muted: selfState.muted, deafened: selfState.deafened }));
   if (away) sendStatus();
-  // Remember it, newest first.
+  // Remember it, newest first. (Only joining it yourself counts as newer than having
+  // forgotten it on another device; see `connect` in the app's main.rs.)
+  const at = (auto && listedAt(servers.find((s) => s.id === first.server_id))) || Date.now();
   servers = servers.filter((s) => s.id !== first.server_id);
-  servers.unshift({ id: first.server_id, name: first.server_name || inv.name || 'Server', addr: { id: first.server_id, addrs: [] }, last_used: Date.now(), icon: first.icon ?? null, dedicated: !!first.dedicated, mine: first.role === 'owner' });
+  servers.unshift({ id: first.server_id, name: first.server_name || inv.name || 'Server', addr: { id: first.server_id, addrs: [] }, last_used: Date.now(), at, icon: first.icon ?? null, dedicated: !!first.dedicated, mine: first.role === 'owner' });
   saveServers();
   settings.last_server = first.server_id;
   store.set('wf-settings', settings);
@@ -875,6 +891,10 @@ async function passkeySignin({ host }) {
 }
 
 function finishSignin(user, k, list) {
+  if (k !== key) { // (whatever was counted here before isn't theirs)
+    startingOver = true;
+    for (const n of Object.keys(localStorage)) if (n.startsWith('wf-wrapped')) localStorage.removeItem(n);
+  }
   key = k;
   store.set('wf-key', key);
   settings.account = user;
@@ -995,36 +1015,88 @@ function applyProfile(p) {
   }
 }
 
+// ---------- the screen staying on ----------
+let screenOn = false;
+let screenLock = null;
+async function keepScreenOn() {
+  if (window.WF_SHELL) { shell({ t: 'awake', on: screenOn }); return; }
+  if (!screenOn) { screenLock?.release().catch(() => {}); screenLock = null; return; }
+  if (document.hidden || !navigator.wakeLock || (screenLock && !screenLock.released)) return;
+  try { screenLock = await navigator.wakeLock.request('screen'); } catch { return; }
+  if (!screenOn) { screenLock.release().catch(() => {}); screenLock = null; } // stopped meanwhile
+}
+// (The browser lets go of it whenever the tab is hidden.)
+document.addEventListener('visibilitychange', () => { if (screenOn && !window.WF_SHELL) keepScreenOn(); });
+
+// ---------- Wrapped, across your devices ----------
+// Sealed with a key made from the account key, as the app does (wrapped_key in main.rs):
+// the account keeps the counts without being able to read them.
+/// This browser's own name for its counts: random, and new after signing out.
+function wrappedDevice() {
+  let d = store.get('wf-wrapped-dev', null);
+  if (!d) { d = 'web' + [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''); store.set('wf-wrapped-dev', d); }
+  return d;
+}
+const wrappedAt = () => store.get('wf-wrapped-at', {});
+function wrappedParts() {
+  const at = wrappedAt();
+  const out = [];
+  for (const year of Object.keys(at).map(Number).sort((a, b) => b - a).slice(0, 3)) {
+    const text = localStorage.getItem(`wf-wrapped-${year}`);
+    if (text) try { out.push({ device: wrappedDevice(), year, at: at[year], data: wf.sealStore(key, text) }); } catch (e) { console.warn('[wrapped]', e); }
+  }
+  return out;
+}
+/// Keeps your other devices' counts from the account sync.
+function wrappedTake(parts) {
+  const me = wrappedDevice();
+  const out = {};
+  for (const p of parts || []) {
+    if (p.device === me) continue;
+    try { (out[p.year] ||= {})[p.device] = wf.openStore(key, p.data); } catch { /* not ours to read */ }
+  }
+  try { store.set('wf-wrapped-others', out); } catch { /* no room: this browser's own only */ }
+}
+
 /// Merges this browser's server list with the account's, as the app does on each PC.
 async function accountSync({ host }) {
   if (!settings.account) return null;
   const forgotten = store.get('wf-forgotten', []);
   const thumbs = store.get('wf-thumbs', {});
-  const mine = servers.map((s) => ({ id: s.id, name: s.name, at: s.last_used || 0, removed: false, dedicated: !!s.dedicated, mine: !!s.mine, icon: thumbs[s.id] || undefined }));
+  const mine = servers.map((s) => ({ id: s.id, name: s.name, at: listedAt(s), removed: false, dedicated: !!s.dedicated, mine: !!s.mine, icon: thumbs[s.id] || undefined }));
   for (const [id, at] of forgotten) if (!servers.some((s) => s.id === id)) mine.push({ id, name: '', at, removed: true, dedicated: false, mine: false });
   const profile = {
     name: settings.display_name || '', name_at: settings.name_at || 0,
     avatar: settings.avatar || null, avatar_at: settings.avatar_at || 0,
     color: settings.name_color || null, color_at: settings.color_at || 0,
   };
-  const r = await mgr(host, { op: 'sync', servers: mine, profile });
+  const r = await mgr(host, { op: 'sync', servers: mine, profile, wrapped: wrappedParts() });
   if (r.t !== 'synced') return null;
+  wrappedTake(r.wrapped);
   if (r.profile) applyProfile(r.profile);
   let changed = false;
+  // As it is now: you may have forgotten one while the account was answering.
+  const forgot = store.get('wf-forgotten', []);
   for (const m of r.servers || []) {
     const i = servers.findIndex((s) => s.id === m.id);
     if (m.removed) {
-      if (i >= 0 && (servers[i].last_used || 0) < m.at) { servers.splice(i, 1); changed = true; }
+      if (i < 0 || listedAt(servers[i]) >= m.at) continue;
+      // (The one you're on stays until you leave it.)
+      if (m.id !== settings.last_server) { servers.splice(i, 1); changed = true; }
+      else if (servers[i].at !== LEAVING) { servers[i].at = LEAVING; changed = true; }
+    } else if (i < 0 && forgot.some(([id, at]) => id === m.id && at >= m.at)) {
+      // The next sync tells the account.
     } else if (i < 0 && wf.validId(m.id)) {
-      servers.push({ id: m.id, name: m.name, addr: { id: m.id, addrs: [] }, last_used: m.at, icon: m.icon || null, dedicated: !!m.dedicated, mine: !!m.mine });
+      servers.push({ id: m.id, name: m.name, addr: { id: m.id, addrs: [] }, last_used: m.at, at: m.at, icon: m.icon || null, dedicated: !!m.dedicated, mine: !!m.mine });
       changed = true;
     } else if (i >= 0) {
+      if (listedAt(servers[i]) < m.at) { servers[i].at = m.at; changed = true; } // joined on another device since
       if (m.mine && !servers[i].mine) { servers[i].mine = true; changed = true; }
       if (!servers[i].icon && m.icon) { servers[i].icon = m.icon; changed = true; }
     }
   }
   // Tombstones the account now has don't need keeping here.
-  store.set('wf-forgotten', forgotten.filter(([id, at]) => !(r.servers || []).some((m) => m.id === id && m.removed && m.at >= at)));
+  store.set('wf-forgotten', forgot.filter(([id, at]) => !(r.servers || []).some((m) => m.id === id && m.removed && m.at >= at)));
   if (changed) { servers.sort((a, b) => (b.last_used || 0) - (a.last_used || 0)); saveServers(); }
   return null;
 }
@@ -1544,6 +1616,7 @@ const commands = {
   },
   account_devices: async ({ host, out }) => (await mgr(host, out ? { op: 'device_out', id: out === 'all' ? null : out } : { op: 'devices' })).list || [],
   account_signout: () => {
+    startingOver = true;
     shell({ t: 'push_off' });
     // Everything this browser kept for you goes, saved messages and private chats included:
     // the next person at a shared computer must not find any of it. Only how the page
@@ -1659,10 +1732,15 @@ const commands = {
   record_stop: recordStop,
   record_track_names: () => null,
   transcribe_ready: () => false,
-  wrapped_others: () => [],
-  wrapped_save: ({ year, data }) => { localStorage.setItem(`wf-wrapped-${year}`, data); },
+  wrapped_others: ({ year }) => Object.values(store.get('wf-wrapped-others', {})[year] || {}),
+  wrapped_save: ({ year, data }) => {
+    if (startingOver) return;
+    localStorage.setItem(`wf-wrapped-${year}`, data);
+    store.set('wf-wrapped-at', { ...wrappedAt(), [year]: Date.now() });
+  },
   save_text: async ({ name, text }) => { await saveBlob(new Blob([text]), name); return name; },
   save_replay: async (mp4, { headers }) => { const name = `${headers['x-name']}.mp4`; await saveBlob(new Blob([mp4], { type: 'video/mp4' }), name); return name; },
+  keep_awake: ({ on }) => { screenOn = !!on; keepScreenOn(); },
   // A page can't read other sites, so links show without a preview.
   link_preview: () => null,
   steam_open: ({ user }) => {
