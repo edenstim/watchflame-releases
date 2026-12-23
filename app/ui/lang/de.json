@@ -2083,5 +2083,9 @@
  "Everyone here sees a red recording sign, and anyone can choose to be left out. The recording is saved to your downloads.": "Alle hier sehen ein rotes Aufnahmezeichen, und jeder kann sich ausnehmen lassen. Die Aufnahme wird in deinen Downloads gespeichert.",
  "↪ The original isn't shown here (it's older, or was deleted)": "↪ Das Original wird hier nicht angezeigt (es ist älter oder wurde gelöscht)",
  "That file isn't there anymore.": "Diese Datei ist nicht mehr da.",
- "The update didn't install. Try again, or restart your PC first.": "Das Update wurde nicht installiert. Versuch es noch einmal oder starte zuerst deinen PC neu."
+ "The update didn't install. Try again, or restart your PC first.": "Das Update wurde nicht installiert. Versuch es noch einmal oder starte zuerst deinen PC neu.",
+ "Added up from all your devices: each counts what you do in Watchflame, and PCs also count the games you play. Your account keeps the counts encrypted, so only your devices can read them.": "Zusammengezählt von all deinen Geräten: Jedes zählt, was du in Watchflame machst, und PCs zählen auch die Spiele, die du spielst. Dein Konto bewahrt die Zahlen verschlüsselt auf, sodass nur deine Geräte sie lesen können.",
+ "Counted on this device from what you do in Watchflame. Sign in to a Watchflame account to add up all your devices.": "Auf diesem Gerät gezählt, aus dem, was du in Watchflame machst. Melde dich bei einem Watchflame-Konto an, um all deine Geräte zusammenzuzählen.",
+ "Counted since {0} {1}.": "Gezählt seit {1}. {0}.",
+ "Nobody else can see it unless you share it.": "Niemand sonst kann es sehen, außer du teilst es."
 }
