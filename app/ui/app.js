@@ -1807,6 +1807,29 @@ const RINGS = {
   bells: { wave: 'sine', notes: [[1568, 0, 0.6], [1175, 0.22, 0.6], [1319, 0.44, 0.8]] },
   pulse: { wave: 'square', notes: [[660, 0, 0.08], [660, 0.14, 0.08], [660, 0.28, 0.08], [990, 0.42, 0.16]] },
 };
+/// What the caller hears: one soft "it's ringing over there". Returns how to stop it.
+function callingTone() {
+  try {
+    audioCtx ||= new AudioContext();
+    const t = audioCtx.currentTime;
+    const g = audioCtx.createGain();
+    const peak = Math.max(0.07 * ringPrefs().vol, 0.0002);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + 0.04);
+    g.gain.setValueAtTime(peak, t + 1.4);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 1.5);
+    g.connect(audioCtx.destination);
+    const tones = [440, 480].map((f) => {
+      const o = audioCtx.createOscillator();
+      o.frequency.value = f;
+      o.connect(g);
+      o.start(t);
+      o.stop(t + 1.52);
+      return o;
+    });
+    return () => { g.disconnect(); for (const o of tones) try { o.stop(); } catch {} };
+  } catch { return () => {}; }
+}
 /// Plays one ring of the chosen ringtone.
 function ringTone() {
   const { sound, vol } = ringPrefs();
@@ -6351,7 +6374,15 @@ async function openSettings() {
     $('#s-auto-update-row', m).hidden = pol.updates !== 'auto';
     $('#s-auto-update', m).checked = autoUpdateOn();
     $('#s-auto-update', m).onchange = (e) => localStorage.setItem('wf-auto-update', e.target.checked ? '1' : '0');
-    if (window.WF_SHELL) $('#s-web-about', m).textContent = 'The Watchflame app for Android.';
+    if (window.WF_SHELL) {
+      const about = $('#s-web-about', m);
+      about.textContent = 'The Watchflame app for Android.';
+      // For a call that dropped while the phone was locked: when what went. No names or messages.
+      about.after(h('button', { class: 'small', onclick: () => {
+        window.wfLog = copy;
+        window.WfNative.postMessage(JSON.stringify({ t: 'log_read' }));
+      } }, 'Copy connection log'));
+    }
     if (noBuying()) {
       for (const id of BUYING_IDS) { const el = $(`#${id}`, m); if (el) el.hidden = true; }
       $('.support-box', m)?.setAttribute('hidden', '');
@@ -8266,8 +8297,14 @@ async function pumpShare(s) {
     }
     rollShareStats(s);
     // Even sizes, within the chosen quality.
-    const w = Math.min(frame.displayWidth, s.q.w) & ~1;
-    const hh = Math.min(frame.displayHeight, s.q.h) & ~1;
+    let w = Math.min(frame.displayWidth, s.q.w) & ~1;
+    let hh = Math.min(frame.displayHeight, s.q.h) & ~1;
+    if (s.camera && frame.displayHeight > frame.displayWidth) {
+      // A phone held upright: the same quality, on its side.
+      const fit = Math.min(1, s.q.h / frame.displayWidth, s.q.w / frame.displayHeight);
+      w = Math.round(frame.displayWidth * fit) & ~1;
+      hh = Math.round(frame.displayHeight * fit) & ~1;
+    }
     if (frame.timestamp < s.due - slack || !w || !hh) { frame.close(); continue; }
     if (!s.enc || s.enc.state === 'closed' || w !== s.w || hh !== s.h) makeEncoder(s, w, hh);
     if (s.enc.encodeQueueSize > 2) { s.st.busy++; frame.close(); continue; }
@@ -9386,7 +9423,7 @@ function wire() {
   $('#btn-mute').onclick = toggleMute;
   $('#btn-deafen').onclick = toggleDeafen;
   $('#btn-settings').onclick = openSettings;
-  $('#vb-leave').onclick = () => (S.call || H.callConnecting || H.callBack ? hangUp() : send({ t: 'leave_voice' }));
+  $('#vb-leave').onclick = () => (S.call || H.dialing || H.callConnecting || H.callBack ? hangUp() : send({ t: 'leave_voice' }));
   $('#vb-chan').onclick = () => { if (S.call) openConv(S.call.conv); };
   $('#vb-sounds').onclick = openSoundboard;
   $('#vb-rec').onclick = toggleRecording;
