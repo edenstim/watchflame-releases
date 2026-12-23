@@ -2136,5 +2136,14 @@
  "Watchflame is very busy right now. Try calling again in a few minutes.": "O Watchflame está muito ocupado agora. Tente ligar de novo em alguns minutos.",
  "You're connecting too often. Wait a minute and try again.": "Você está se conectando com muita frequência. Espere um minuto e tente de novo.",
  "You've started a lot of calls. Leave some of them first.": "Você iniciou muitas chamadas. Saia de algumas primeiro.",
- "Your PC's sound isn't being shared anymore. ({0})": "O som do seu PC não está mais sendo compartilhado. ({0})"
+ "Your PC's sound isn't being shared anymore. ({0})": "O som do seu PC não está mais sendo compartilhado. ({0})",
+ "Backup saved to {0}": "Backup salvo em {0}",
+ "That couldn't be reported: the message or the person isn't on this server any more.": "Não foi possível denunciar: a mensagem ou a pessoa não está mais neste servidor.",
+ "The call dropped. Getting you back in…": "A chamada caiu. Reconectando você…",
+ "The word filter holds up to {0} words or phrases. This list has {1}.": "O filtro de palavras aceita até {0} palavras ou frases. Esta lista tem {1}.",
+ "The word filter holds up to 500 words or phrases. This list has {0}.": "O filtro de palavras aceita até 500 palavras ou frases. Esta lista tem {0}.",
+ "You're back in the call.": "Você voltou para a chamada.",
+ "Another of your servers is moving right now. Try again when it's done.": "Outro dos seus servidores está sendo movido agora. Tente de novo quando terminar.",
+ "It couldn't be moved, so it stays where it was. {0}": "Não foi possível mover, então ele fica onde estava. {0}",
+ "Stay out": "Ficar de fora"
 }
