@@ -2161,5 +2161,8 @@
  "You moved before that was ready, so it wasn't shared.": "Tu as changé d'endroit avant que ce soit prêt, donc rien n'a été partagé.",
  "That's a lot of changes to group chats. Try again in a few minutes.": "Ça fait beaucoup de changements dans les groupes. Réessaie dans quelques minutes.",
  "That's a lot of tries. Try again in an hour.": "Ça fait beaucoup d'essais. Réessaie dans une heure.",
- "Too big to preview. Download it to see it.": "Trop gros pour l'aperçu. Télécharge-le pour le voir."
+ "Too big to preview. Download it to see it.": "Trop gros pour l'aperçu. Télécharge-le pour le voir.",
+ "This message can't be shown.": "Ce message ne peut pas être affiché.",
+ "A message from a while ago couldn't be sent.": "Un message d'il y a un moment n'a pas pu être envoyé.",
+ "A picture from a while ago couldn't be sent.": "Une image d'il y a un moment n'a pas pu être envoyée."
 }
