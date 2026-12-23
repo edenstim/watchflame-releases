@@ -14,7 +14,7 @@ const OPENING = 3; // frames from just before you started, so first sounds aren'
 const dbOf = (rms) => (rms > 0 ? 20 * Math.log10(rms) : -100);
 const TEST_MAX_MS = 15000; // a test clip is up to 15 seconds
 const TEST_SESSION = 65535; // the test clip plays back as this "person"
-const STREAM_SESSION = 65534; // a watched screen share's sound
+const STREAM_SESSION = 65536; // plus who shares: a watched screen share's sound (people's own numbers end below)
 const OWN_SESSION = 65533; // your own voice, for your recording only
 
 /// The browser's id for a device the app knows by name (labels need the microphone allowed first).
@@ -148,6 +148,7 @@ export class Voice {
     this.decoders = new Map(); // session -> AudioDecoder
     this.meters = new Map(); // session -> { meter, sorter, held }
     this.volumes = new Map(); // session -> volume
+    this.streamVolume = 1; // of every share you watch
     this.pttDown = false;
     this.pttUntil = 0;
     this.ts = 0;
@@ -190,7 +191,8 @@ export class Voice {
     // Voice was turned off while the browser asked about the microphone: let it go at once.
     if (this.closed) this.stream?.getTracks().forEach((t) => t.stop());
     this.stillWanted();
-    if (this.stream) {
+    // (Firefox can refuse a microphone that runs at another rate: hearing goes on without it.)
+    if (this.stream) try {
       this.encoder = new AudioEncoder({
         output: (chunk) => this.onEncoded(chunk),
         error: (e) => console.warn('[voice] encoder', e),
@@ -201,6 +203,11 @@ export class Voice {
       this.cap.port.onmessage = (e) => this.onFrame(e.data.pcm, e.data.rms);
       this.inGain.connect(this.cap);
       this.useMic(this.stream);
+    } catch (e) {
+      this.micError = `Could not open your microphone: ${e?.message || e}. You can still hear everyone.`;
+      this.stream.getTracks().forEach((t) => t.stop());
+      try { this.encoder?.close(); } catch {}
+      this.stream = this.encoder = this.inGain = this.cap = this.src = null;
     }
     // Plugged in or out: the speakers you chose, or the usual ones while they're gone.
     this.sink = out && this.ctx.setSinkId ? out : '';
@@ -507,17 +514,24 @@ export class Voice {
     });
   }
 
-  /// A watched screen share's sound: one Opus packet, 48 kHz mono.
-  streamPacket(pkt) {
+  /// A watched screen share's sound: one Opus packet, 48 kHz mono. Each sharer has their own
+  /// decoder and buffer (a call can have several).
+  streamPacket(sharer, pkt) {
     if (this.closed) return;
-    const dec = this.decoder(STREAM_SESSION);
+    const dec = this.decoder(STREAM_SESSION + sharer);
     if (dec.state !== 'configured') return;
     try { dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: 0, data: pkt })); } catch {}
   }
-  streamStop() { this.forget(STREAM_SESSION); }
+  /// Stops one share's sound, or all of it.
+  streamStop(sharer = null) {
+    for (const s of [...this.decoders.keys()]) if (sharer == null ? s >= STREAM_SESSION : s === STREAM_SESSION + sharer) this.forget(s);
+  }
   /// Priority speakers (by session): while one talks, everyone else is turned down.
   setPriority(list) { this.play?.port.postMessage({ priority: list }); }
-  setStreamVolume(v) { this.setVolume(STREAM_SESSION, v); }
+  setStreamVolume(v) {
+    this.streamVolume = v;
+    for (const s of this.decoders.keys()) if (s >= STREAM_SESSION) this.play?.port.postMessage({ s, vol: v });
+  }
 
   decoder(session) {
     let dec = this.decoders.get(session);
@@ -533,7 +547,8 @@ export class Voice {
     });
     dec.configure({ codec: 'opus', sampleRate: RATE, numberOfChannels: 1 });
     this.decoders.set(session, dec);
-    if (this.volumes.has(session)) this.play?.port.postMessage({ s: session, vol: this.volumes.get(session) });
+    const vol = session >= STREAM_SESSION ? this.streamVolume : this.volumes.get(session);
+    if (vol != null) this.play?.port.postMessage({ s: session, vol });
     return dec;
   }
 
@@ -562,7 +577,7 @@ export class Voice {
     for (const [s, at] of this.whispers) if (performance.now() - at > 400) this.whispers.delete(s);
     return {
       level_db: this.level, gate_db: this.gate ?? -45, transmitting: this.tx, whispering: false,
-      whisper_from: [...this.whispers.keys()].sort((a, b) => a - b), speaking: this.deafened ? [] : this.speaking.filter((x) => x !== TEST_SESSION && x !== STREAM_SESSION),
+      whisper_from: [...this.whispers.keys()].sort((a, b) => a - b), speaking: this.deafened ? [] : this.speaking.filter((x) => x < STREAM_SESSION && x !== TEST_SESSION),
       rec_state: this.rec.state, rec_secs: this.rec.secs,
     };
   }
