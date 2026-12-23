@@ -421,11 +421,22 @@
     window.WfNative.postMessage(JSON.stringify({ t: 'opened' }));
   }
   // Looking at it again: whatever dropped meanwhile comes back now, not at the next retry.
-  document.addEventListener('visibilitychange', () => {
+  // (A moment later: tries that got stuck meanwhile are given up first, in web/shim.js.)
+  const wake = () => setTimeout(() => {
     if (document.hidden) return;
-    if (S.reconnect) tryReconnect();
-    if (!H.on && S.settings?.account) { clearTimeout(H.retryTimer); homeConnect(); }
+    if (S.reconnect) { S.reconnect.attempt = 0; tryReconnect(); }
+    if (!H.on && S.settings?.account) { H.retry = 0; clearTimeout(H.retryTimer); homeConnect(); }
+  }, 60);
+  let goneAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { goneAt ||= Date.now(); return; }
+    if (goneAt && Date.now() - goneAt > 5000) S.wokeAt = Date.now();
+    goneAt = 0;
+    wake();
+    // Only said if it takes a while: it's back in a second or two, as a rule.
+    if (S.reconnect) renderReconnect();
   });
+  window.addEventListener('online', wake);
   PHONE.addEventListener('change', apply);
   setInterval(paintStrip, 400);
   apply();
