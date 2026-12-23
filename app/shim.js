@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.150';
+export const VERSION = '0.1.151';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -155,11 +155,31 @@ function patient(ws, ms, giveUp) {
 }
 /// Opens a WebSocket to a server ('server') or the account host ('account').
 /// Resolves with { ws, device, server } once the VPS has reached it.
-function pipe(id, to) {
+/// The ones to the chats, or back to a server, that aren't in use yet. (Not a server you chose
+/// yourself: nothing would try that again.)
+const opening = new Set();
+/// The phone was locked: a try that began then may never get an answer, and would keep a new one
+/// waiting until it gives up (35 s). It fails now instead.
+function dropStuck() {
+  for (const ws of opening) {
+    if (ws === conn?.ws || ws === call?.ws || ws === home?.ws || ws.readyState > 1) { opening.delete(ws); continue; }
+    if (longComing(ws)) continue; // (an answer is on its way)
+    opening.delete(ws);
+    const gone = ws.onclose;
+    ws.onclose = null;
+    try { ws.close(); } catch {}
+    gone?.();
+  }
+}
+function pipe(id, to, again = to === 'home') {
   return new Promise((resolve, reject) => {
     let ws;
     try { ws = new WebSocket(GATEWAY); } catch (e) { return reject(String(e)); }
     ws.binaryType = 'arraybuffer';
+    if (again) {
+      opening.add(ws);
+      ws.addEventListener('close', () => opening.delete(ws));
+    }
     const fail = (m) => { clearTimeout(t); ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(); } catch {} reject(m); };
     const t = setTimeout(() => fail('Timed out reaching the server. Is it online?'), 35000);
     // Testing on one PC only: direct addresses for ids (the VPS ignores them).
@@ -750,8 +770,8 @@ function closeConn() {
 }
 
 /// Reaches a server through the pipe and says hello; resolves once welcomed.
-async function openServer(inv, password) {
-  const { ws, device, server, streams } = await pipe(inv.id, 'server');
+async function openServer(inv, password, again = false) {
+  const { ws, device, server, streams } = await pipe(inv.id, 'server', again);
   ws.send(JSON.stringify({
     t: 'hello', version: PROTOCOL_VERSION, name: settings.display_name || settings.account || 'Player',
     password: password || null, invite: inv.code, features: FEATURES, features2: FEATURES2,
@@ -780,7 +800,7 @@ async function connect({ target, password, auto }) {
   else inv = decodeInvite(target);
   const g = ++gen;
   closeConn();
-  const { ws, server, streams, first } = await openServer(inv, password);
+  const { ws, server, streams, first } = await openServer(inv, password, !!auto);
   if (g !== gen) { ws.close(); throw 'Canceled.'; }
   const c = { ws, server, session: first.session, features: first.features || 0, features2: first.features2 || 0, pings: [], sent: new Map(), n: 0, inVoice: false };
   c.mux = streams ? new Mux(ws, (st) => onServerStream(c, st), streams > 1) : null;
@@ -1938,8 +1958,10 @@ export async function start() {
     if (document.hidden) { hiddenAt ||= Date.now(); return; } // (the phone app may say so twice)
     const long = hiddenAt && Date.now() - hiddenAt > 5000;
     hiddenAt = 0;
+    if (long) dropStuck();
     if (long) for (const c of [conn, call, home]) if (c?.ws) stillThere(c.ws);
   });
+  window.addEventListener('online', dropStuck);
   window.addEventListener('keydown', onHotkey);
   window.addEventListener('mousedown', onHotkey);
   window.__TAURI__ = { core: { invoke, Channel }, event: { listen } };
