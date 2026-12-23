@@ -2031,7 +2031,7 @@
  "📞 You declined a call from {0}.": "📞 Rechazaste una llamada de {0}.",
  "Could not reach the server. It may be turned off, or there's a problem with the internet connection.": "No se pudo conectar con el servidor. Puede que esté apagado o que haya un problema con la conexión a internet.",
  "Your files in chats take up 2 GB together, the most one account can keep. Delete some of them first.": "Tus archivos en los chats ocupan 2 GB en total, el máximo por cuenta. Elimina algunos primero.",
- "{0} is signed out on this device. They can connect again right away; use \"Sign out and block\" for a lost or stolen PC. A browser or phone gets a new number each time it connects, so blocking one doesn't keep it out: ban the person, or have them sign that device out in their own Settings.": "Se cierra la sesión de {0} en este dispositivo. Puede volver a conectarse enseguida; usa «Cerrar sesión y bloquear» si se perdió o robaron un PC. Un navegador o teléfono recibe un número nuevo cada vez que se conecta, así que bloquearlo no lo deja fuera: expulsa a la persona, o que cierre la sesión de ese dispositivo en sus propios Ajustes.",
+ "{0} is signed out on this device. They can connect again right away; use \"Sign out and block\" for a lost or stolen PC. A browser or phone gets a new number each time it connects, so blocking one doesn't keep it out: ban the person, or have them sign that device out in their own Settings.": "Se cierra la sesión de {0} en este dispositivo. Puede volver a conectarse enseguida; usa «Cerrar sesión y bloquear» si se perdió o robaron un PC. Un navegador o teléfono recibe un número nuevo cada vez que se conecta, así que bloquearlo no lo deja fuera: banea a la persona, o que cierre la sesión de ese dispositivo en sus propios Ajustes.",
  "An earlier move of this server isn't finished yet. Try again in a few minutes.": "Un traslado anterior de este servidor aún no ha terminado. Inténtalo de nuevo en unos minutos.",
  "Android app": "App de Android",
  "Capture: native, {0}×{1}{2} on {3}, encoded by {4}": "Captura: nativa, {0}×{1}{2} en {3}, codificada por {4}",
@@ -2161,5 +2161,8 @@
  "You moved before that was ready, so it wasn't shared.": "Te moviste antes de que estuviera listo, así que no se compartió.",
  "That's a lot of changes to group chats. Try again in a few minutes.": "Son muchos cambios en chats de grupo. Inténtalo de nuevo en unos minutos.",
  "That's a lot of tries. Try again in an hour.": "Son muchos intentos. Inténtalo de nuevo en una hora.",
- "Too big to preview. Download it to see it.": "Demasiado grande para la vista previa. Descárgalo para verlo."
+ "Too big to preview. Download it to see it.": "Demasiado grande para la vista previa. Descárgalo para verlo.",
+ "This message can't be shown.": "No se puede mostrar este mensaje.",
+ "A message from a while ago couldn't be sent.": "No se pudo enviar un mensaje de hace un rato.",
+ "A picture from a while ago couldn't be sent.": "No se pudo enviar una imagen de hace un rato."
 }
