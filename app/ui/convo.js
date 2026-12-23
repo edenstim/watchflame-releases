@@ -97,6 +97,15 @@ async function homeConnect() {
 /// This device was signed out from another one: it forgets the account, once.
 function signedOutElsewhere(why) {
   if (!/signed out of this device/i.test(why || '')) return false;
+  if (S.settings?.restored) {
+    // From a backup: its key may be the only way back into the account, so it's kept.
+    if (!H.goneOut) {
+      H.goneOut = true;
+      showAuth('signin');
+      toast('Your account came from a backup, and it was signed out everywhere since. Sign in once to use it on this PC.', true);
+    }
+    return true;
+  }
   if (!H.goneOut) {
     H.goneOut = true;
     toast('You were signed out of this device from another one.', true);
@@ -197,6 +206,8 @@ function onHome(ev) {
   switch (ev.t) {
     case 'welcome': {
       H.on = true;
+      // Let in: from now on this is a PC like any other.
+      if (S.settings.restored) { S.settings.restored = false; invoke('save_settings', { settings: S.settings }).catch(() => {}); }
       H.me = ev.me;
       H.convs = new Map(ev.convs.map((c) => [c.id, c]));
       for (const p of [ev.me, ...ev.people]) H.people.set(p.id, p);
