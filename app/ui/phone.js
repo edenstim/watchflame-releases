@@ -328,6 +328,7 @@
       return (lastLabel = call ? 'Call' : `${chanOf(v)?.name || ''} · ${S.conn.serverName}`);
     }
     if (told == null || !S.conn) return null;
+    if (S.reconnect && S.reconnect.voice == null) holdUntil = 0; // left meanwhile
     if (S.reconnect?.voice != null) {
       droppedAt ||= now;
       holdUntil = now - droppedAt < 600_000 ? now + 10_000 : 0;
