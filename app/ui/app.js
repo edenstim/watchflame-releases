@@ -1136,9 +1136,11 @@ function renderMe() {
   $('#btn-deafen').classList.toggle('engaged', S.deafened);
 }
 
+/// The video your voice channel is watching together, while you have it open.
+const togetherUp = () => (!watch && S.conn && S.tgOpen ? S.together?.get(me()?.voice) : null) || null;
 /// Is the server's chat what's on screen? Not while you're in your chats, nor (on a phone)
-/// on the list of channels.
-const chatShown = () => S.view !== 'msgs' && !(document.body.classList.contains('phone') && document.body.dataset.pane === 'nav');
+/// on the list of channels, nor while a stream or video has the screen to itself.
+const chatShown = () => S.view !== 'msgs' && (stageChat || !(watch || togetherUp())) && !(document.body.classList.contains('phone') && document.body.dataset.pane === 'nav');
 /// Back at the channel (or private messages) you had open: what came in meanwhile is read
 /// now, with the "new messages" line before it. True if there was any.
 function seeOpenChat() {
@@ -1160,7 +1162,7 @@ function renderMain() {
   $('#home').hidden = !!S.conn;
   const showStage = !!S.conn && !!watch;
   // Watch together: the video your voice channel is watching (unless you hid it).
-  const tg = !showStage && S.conn && S.tgOpen ? S.together?.get(me()?.voice) : null;
+  const tg = togetherUp();
   const showTg = !!tg;
   const showChat = !!S.conn && (!(showStage || showTg) || stageChat) && (S.textChannel != null || S.dmWith != null);
   $('#stage').hidden = !showStage;
@@ -2229,7 +2231,7 @@ async function tryReconnect() {
     onWelcome(w, at);
     if (images) for (const [k, v] of images) if (v) S.images.set(k, v);
     askLost();
-    if (r.voice != null && !S.call && !H.callConnecting && S.conn.channels.some((c) => c.id === r.voice)) { lastBack.voice = r.voice; joinVoice(r.voice); }
+    if (r.voice != null && !S.call && !H.callConnecting && !H.callBack && S.conn.channels.some((c) => c.id === r.voice)) { lastBack.voice = r.voice; joinVoice(r.voice); }
     if (cached?.length && S.textChannel === at.text && !S.messages.get(at.text)?.length) { S.messages.set(at.text, cached); renderMain(); }
     if (!r.starting) toast(`Reconnected to ${S.conn.serverName}.`);
     renderAll();
@@ -2238,7 +2240,7 @@ async function tryReconnect() {
     S.connecting = false;
     const msg = errText(e);
     // Retrying can't fix these.
-    if (/banned|PASSWORD_REQUIRED|Wrong password|invite|Version mismatch|doesn't look like/i.test(msg)) {
+    if (/banned|PASSWORD_REQUIRED|Wrong password|invite|Version mismatch|doesn't look like|signed this PC out|Could not verify your account|false identity/i.test(msg)) {
       cancelReconnect();
       toast(msg, true);
       return;
@@ -2287,7 +2289,7 @@ function renderReconnect() {
   bar.innerHTML = '';
   bar.append(
     h('span', { class: 'spin' }),
-    h('span', { class: 'grow' }, h('b', {}, `${r.starting ? 'Connecting' : 'Reconnecting'} to ${r.name}…`), ' ', h('span', { class: 'muted' }, status)),
+    h('span', { class: 'grow' }, h('b', {}, `${r.starting ? 'Connecting' : 'Reconnecting'} to ${r.name}…`), ' ', h('span', { class: 'muted', title: r.lastError || '' }, status)),
     h('button', { onclick: () => tryReconnect(), disabled: r.trying }, 'Try now'),
     h('button', { onclick: () => cancelReconnect() }, 'Cancel'),
   );
@@ -2340,10 +2342,11 @@ async function connect(target, password = null, woke = false, auto = false) {
     }
     await backToServer();
     toast(msg, true);
-    return;
+    return /banned|invite|Version mismatch|doesn't look like/i.test(msg) ? 'no' : false; // ('no': trying again is no use)
   }
   S.connecting = false;
   renderAll();
+  return true;
 }
 /// Going to another server didn't work, and the one you were on was left for it: back to that.
 async function backToServer() {
@@ -2668,12 +2671,14 @@ function gotSent(x) {
   if (e.back && e.back.value === e.msg.text) { e.back.value = ''; e.back.dispatchEvent(new Event('input')); }
 }
 /// The server said no right after you sent something: your text isn't lost.
-function sentRefused() {
+function sentRefused(why = '') {
   const d = dmSent.findLast((x) => x.serverId === S.conn?.serverId && !x.lost && Date.now() - x.at < 5000);
   if (d && !sentBox.some((x) => x.at > d.at)) { dmBack(d); return; }
   const e = sentBox.findLast((x) => x.serverId === S.conn?.serverId && !x.refused && Date.now() - x.at < 5000);
   if (!e) return;
   e.refused = true; // yours to send again
+  // It wasn't posted, so slow mode doesn't count from it.
+  if (!/slow mode/i.test(why)) slowLast.delete(`${e.serverId}:${e.msg.channel}`);
   e.back = putBack(`${e.serverId}:${e.msg.channel}`, e.msg);
 }
 /// Puts a message that didn't go out back where you typed it. Returns the box, if it's on screen.
@@ -2783,13 +2788,14 @@ async function sendNow(msg) {
   return false;
 }
 /// What a form holds: `done` (closing it, say) only once it's out. `again` opens it as it was
-/// if the server then says no.
+/// if the server then says no. `inside`: the form is part of a
+/// window that stays open; says whether it still is.
 let formBusy = false; // (a second click doesn't send it twice)
-let sentForm = null; // { at, again }
-async function sendForm(msg, done, again = null) {
+let sentForm = null; // { at, again, inside }
+async function sendForm(msg, done, again = null, inside = null) {
   if (formBusy) return;
   formBusy = true;
-  const mine = sentForm = again && { at: Date.now(), again };
+  const mine = sentForm = again && { at: Date.now(), again, inside };
   try {
     if (await send(msg)) { if (!mine?.refused) done(); } // (refused already: it's still open)
     else if (sentForm === mine) sentForm = null;
@@ -3057,6 +3063,8 @@ function onSquadRoom(m) {
 
 function joinVoice(id) {
   if (me()?.voice === id) return;
+  // Here now, not back in a call that dropped. (One you've only just asked for still goes ahead.)
+  if (!S.call && !H.callConnecting && H.callBack) H.callBack = H.callWant = null;
   // The mic is the call's while you're in one.
   if (S.call || H.callConnecting) return confirmAction('Leave your call?', 'Joining a voice channel hangs up your call.', async () => { await hangUp(); send({ t: 'join_voice', channel: id }); });
   send({ t: 'join_voice', channel: id });
@@ -3068,6 +3076,19 @@ const DM_READ_KEY = 'wf-dm-read';
 function dmMarks() { try { return JSON.parse(localStorage.getItem(DM_READ_KEY) || '{}') || {}; } catch { return {}; } }
 const dmPlace = () => `${S.conn?.serverId}|${S.myId}`;
 function saveDmMarks(all) { try { localStorage.setItem(DM_READ_KEY, JSON.stringify(all)); } catch {} }
+/// Your other devices needn't show it as new. (Offline: dmNews tells the server once it's back.)
+const FEAT2_DMREAD = 16384;
+function tellDmRead(id, ts) {
+  if (S.conn && !S.reconnect && (S.conn.features2 || 0) & FEAT2_DMREAD) send({ t: 'dm_read', with: id, ts });
+}
+/// Another device of yours read it.
+function dmReadElsewhere(id, ts) {
+  const all = dmMarks();
+  const mine = all[dmPlace()];
+  if (mine && ts > (mine[id] || 0)) { mine[id] = ts; saveDmMarks(all); }
+  const newest = (S.dms.get(id) || []).reduce((a, x) => Math.max(a, x.ts), S.dmLast?.get(id) || 0);
+  if (newest <= ts && S.unread.delete(id)) { renderSidebar(); if (S.showMembers) renderMembers(); }
+}
 /// The private messages on screen are read.
 function dmSeen() {
   const id = S.dmWith;
@@ -3075,7 +3096,7 @@ function dmSeen() {
   const ts = (S.dms.get(id) || []).reduce((a, x) => Math.max(a, x.ts), S.dmLast?.get(id) || 0);
   const all = dmMarks();
   const mine = all[dmPlace()] ||= { '': ts };
-  if (ts > (mine[id] || 0)) { mine[id] = ts; saveDmMarks(all); }
+  if (ts > (mine[id] || 0)) { mine[id] = ts; saveDmMarks(all); tellDmRead(id, ts); }
   return S.unread.delete(id);
 }
 /// The server's word on the newest from each person: what came while you were away is new.
@@ -3091,6 +3112,8 @@ function dmNews(last) {
     if (id === S.myId || H.blocked.has(id)) continue;
     if (ts > Math.max(mine[id] || 0, mine[''] || 0)) S.unread.set(id, S.unread.get(id) || 1);
     else S.unread.delete(id);
+    // Read here, which the server hadn't heard.
+    if ((mine[id] || 0) >= ts) tellDmRead(id, mine[id]);
   }
   dmSeen();
   renderSidebar();
@@ -3280,8 +3303,10 @@ function onServerMsgInner(m) {
       if (m.user.session === c.session && was?.voice !== m.user.voice && !S.together?.get(m.user.voice)) syncTogether(null);
       if (m.user.session === c.session) c.role = m.user.role;
       if (m.user.game !== was?.game) setTimeout(squadCheck, 50);
+      const moved = m.user.session === c.session && was?.voice !== m.user.voice;
       if (m.user.session === c.session || m.user.voice === me()?.voice || was?.voice === me()?.voice) setTimeout(voiceTrack, 0);
       renderSidebar();
+      if (moved && S.tgOpen) renderMain(); // the video together makes way for the chat, or comes up
       paintPresDots();
       if (S.showMembers) renderMembers();
       break;
@@ -3345,6 +3370,9 @@ function onServerMsgInner(m) {
     }
     case 'dm_last':
       dmNews(m.last);
+      break;
+    case 'dm_read':
+      dmReadElsewhere(m.with, m.ts);
       break;
     case 'dm_history': {
       S.dmAsked.add(m.with);
@@ -3534,6 +3562,7 @@ function onServerMsgInner(m) {
       break;
     case 'integrations':
       S.conn.integrations = m;
+      if (sentForm?.inside) sentForm = null; // it worked
       window.dispatchEvent(new CustomEvent('wf-integrations', { detail: m }));
       break;
     case 'integration_token':
@@ -3561,7 +3590,8 @@ function onServerMsgInner(m) {
     }
     case 'text_deleted': {
       const arr = S.messages.get(m.channel);
-      if (arr) S.messages.set(m.channel, arr.filter((x) => x.id !== m.id));
+      if (!arr?.some((x) => x.id === m.id)) break; // (not loaded here: nothing to redraw)
+      S.messages.set(m.channel, arr.filter((x) => x.id !== m.id));
       if (S.editing === m.id) S.editing = null;
       if (m.channel === S.textChannel) renderMessages();
       break;
@@ -3618,8 +3648,8 @@ function onServerMsgInner(m) {
       const f = sentForm;
       sentForm = null;
       if (f) f.refused = true;
-      if (f && Date.now() - f.at < 5000) { if ($('#modal-root').hidden || eventsPanel) f.again(); }
-      else sentRefused();
+      if (f && Date.now() - f.at < 5000 && (!f.inside || f.inside())) { if (f.inside || $('#modal-root').hidden || eventsPanel) f.again(); }
+      else sentRefused(m.message);
       toast(m.message, true);
       break;
     }
@@ -4171,7 +4201,8 @@ function openIntegrations() {
         const gone = (it?.channels || []).length && !it.channels.some((c) => texts().some((x) => x.id === c));
         if (gone && !msg.channels.length && !confirm('The channels it could use were deleted. Let it use every channel everyone can see?')) return;
         if (!it) made = { kind, name: n };
-        sendForm(it ? { t: 'edit_integration', id: it.id, ...msg } : { t: 'make_integration', kind, ...msg }, () => { box.remove(); adders.hidden = false; });
+        sendForm(it ? { t: 'edit_integration', id: it.id, ...msg } : { t: 'make_integration', kind, ...msg }, () => { box.remove(); adders.hidden = false; },
+          () => { made = null; if (!adders.hidden) { adders.hidden = true; adders.after(box); } }, () => adders.isConnected);
       } }, it ? 'Save' : kind === 'bot' ? 'Make bot' : 'Make webhook');
       const cancel = h('button', { onclick: () => { box.remove(); adders.hidden = false; } }, 'Cancel');
       box.append(h('h3', {}, it ? `Edit ${it.name}` : kind === 'bot' ? 'New bot' : 'New webhook'), h('label', {}, 'Name', name));
@@ -5284,7 +5315,9 @@ function openWordFilter() {
       ta,
       h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), h('button', { class: 'primary', onclick: () => {
         if (ta.disabled) return;
-        sendForm({ t: 'set_word_filter', words: ta.value.split('\n').map((w) => w.trim()).filter(Boolean) }, () => { toast('Word filter saved.'); close(); });
+        const words = [...new Set(ta.value.split('\n').map((w) => w.trim()).filter(Boolean))];
+        if (words.length > 500) return toast(`The word filter holds up to 500 words or phrases. This list has ${words.length}.`, true);
+        sendForm({ t: 'set_word_filter', words }, () => { toast('Word filter saved.'); close(); });
       } }, 'Save')),
     );
   });
@@ -5928,6 +5961,7 @@ async function openSettings() {
     $('#s-noise', m).onchange = (e) => { s.noise = e.target.value; save(); };
     // Backup tab
     const autoStatus = (a) => {
+      if (!$('#b-auto-status', m)) return; // another window took its place
       const on = !!a.dir;
       $('#b-auto-status', m).textContent = !on ? 'Off.'
         : a.last_error ? `Saving to ${a.dir}. Last attempt failed: ${a.last_error}`
@@ -5940,10 +5974,9 @@ async function openSettings() {
     $('#b-save', m).onclick = async () => {
       const pw = await askPassword({ title: 'Choose a backup password', note: "You'll need it to restore. Watchflame can't recover it if you forget it.", confirm: true });
       if (!pw) return;
-      const st = $('#b-save-status', m);
-      st.textContent = 'Saving…';
-      try { const p = await invoke('backup_save', { password: pw }); st.textContent = p ? `Saved to ${p}` : ''; }
-      catch (e) { st.textContent = ''; toast(errText(e), true); }
+      // (Asking for the password took this window's place, so it's said in a note.)
+      try { const p = await invoke('backup_save', { password: pw }); if (p) toast(`Backup saved to ${p}`, false, 10000); }
+      catch (e) { toast(errText(e), true); }
     };
     $('#b-auto-on', m).onclick = async () => {
       const pw = await askPassword({ title: 'Password for automatic backups', note: "Every automatic backup is locked with this. You'll need it to restore. Watchflame can't recover it if you forget it.", confirm: true });
@@ -6092,6 +6125,7 @@ async function openSettings() {
     };
     const paintPic = () => {
       const box = $('#s-avatar', m);
+      if (!box) return; // closed meanwhile
       box.innerHTML = '';
       box.append(avatar(s.display_name, S.myId));
       $('#s-avatar-remove', m).hidden = !s.avatar;
@@ -6857,6 +6891,7 @@ async function signOut() {
     if (!window.WF_WEB) [localStorage, sessionStorage].forEach((s, i) => { for (const [k, v] of had[i]) try { s.setItem(k, v); } catch {} });
     toast(errText(e), true);
     signingOut = false;
+    backToServer();
   }
 }
 async function agreeTerms(account) {
@@ -6894,6 +6929,13 @@ async function checkTerms() {
 
 const REPORT_REASONS = ['Spam or scam', 'Harassment or bullying', 'Threats or violence', 'Hate speech', 'Sexual content', 'Child safety', 'Self-harm', 'Something else illegal', 'Something else'];
 /// Reports a person, or one message (`ref`), to the server's moderators and to Watchflame.
+/// Does the server refuse what was just sent it? It answers only then, so: within a moment.
+const refusedSoon = (ms = 1500) => new Promise((res) => {
+  const done = (v) => { clearTimeout(t); window.removeEventListener('wf-refused', no); res(v); };
+  const no = () => done(true);
+  const t = setTimeout(() => done(false), ms);
+  window.addEventListener('wf-refused', no);
+});
 function openReport({ about, name, place, server = false, ref = null, conv = null }) {
   const canMods = server && !!S.conn && !!((S.conn.features2 || 0) & FEAT2_REPORT) && (!ref || ref.serverId === S.conn.serverId);
   const signedIn = !!S.settings.account;
@@ -6922,7 +6964,13 @@ function openReport({ about, name, place, server = false, ref = null, conv = nul
       btn.disabled = true;
       try {
         // The moderators first: if that fails, nothing went out yet and trying again is safe.
-        if (toMods && !modsGot) { await invoke('send', { msg: { t: 'report', id: about, channel: ref?.channel ?? null, msg: ref?.id ?? null, reason: why.value, note: note.value.trim() } }); modsGot = true; }
+        if (toMods && !modsGot) {
+          const no = refusedSoon();
+          await invoke('send', { msg: { t: 'report', id: about, channel: ref?.channel ?? null, msg: ref?.id ?? null, reason: why.value, note: note.value.trim() } });
+          // The server may still say no (it says why itself).
+          if (await no) { btn.disabled = false; return; }
+          modsGot = true;
+        }
         if (signedIn && us.checked) {
           const said = ref ? [{ name: ref.author, at: ref.ts || 0, text: ref.text || mediaLabel(ref) }] : [];
           await invoke('report_send', { host: (await getCloudHost()).id, report: { about: about || '', about_name: name, place, reason: why.value, note: note.value.trim(), messages: [...(ctx.checked ? before : []), ...said] } });
@@ -7058,12 +7106,19 @@ function showRecovery(code) {
 }
 
 /// The server an organization's settings name, opened once: at the start, or right after
-/// choosing how to use Watchflame.
+/// choosing how to use Watchflame. No network yet, say: again at the next starts, a few times.
 function joinOrgServer() {
   const invite = S.policy?.default_invite;
   if (!invite || localStorage.getItem('wf-org-invite') === invite || !(S.settings.account || usingNoAccount())) return;
-  localStorage.setItem('wf-org-invite', invite);
-  setTimeout(() => connect(invite).catch((e) => toast(errText(e), true)), 1500);
+  const done = () => { localStorage.setItem('wf-org-invite', invite); localStorage.removeItem('wf-org-tries'); };
+  const go = async (waits = 30) => {
+    // (Getting back to your last server first: that gets a minute.)
+    if (S.connecting && waits > 0) return void setTimeout(go, 2000, waits - 1);
+    const tries = Number(localStorage.getItem('wf-org-tries') || 0) + 1;
+    localStorage.setItem('wf-org-tries', tries);
+    if (await connect(invite) || tries >= 5) done();
+  };
+  setTimeout(go, 1500);
 }
 
 async function authDone() {
@@ -7327,6 +7382,7 @@ function dropUpload(up) {
   if (uploads.get(up.place) === up) uploads.delete(up.place);
   if (S.upload === up) S.upload = null;
   // It had a message waiting for it: you get that back.
+  if (up.pending) slowLast.delete(up.place);
   if (up.pending?.text) putBack(up.place, { ...up.pending, image: null });
 }
 /// All of them: they go with the connection. True if there were any.
@@ -8019,9 +8075,10 @@ function makeEncoder(s, w, h) {
 /// Your own connection can't keep up while you share (packets lost, or the ping climbs
 /// because too much waits to go out): shares go out smaller until it's calm again, so your
 /// voice gets through. Called every 2 s.
-const linkCap = { percent: 100, bad: 0, good: 0, base: null };
-function linkCheck(ping, loss) {
+const linkCap = { percent: 100, bad: 0, good: 0, base: null, by: null };
+function linkCheck(ping, loss, by) {
   const l = linkCap;
+  if (l.by !== by) { l.by = by; l.base = null; l.bad = l.good = 0; } // another connection, with a ping of its own
   if (ping == null || !((share && !share.replayOnly) || camShare)) {
     if (l.percent !== 100) { l.percent = 100; capShares(); }
     l.bad = l.good = 0;
@@ -9110,7 +9167,7 @@ function restartWouldHurt() {
   const typed = $('#composer-input').value.trim() || $('#cv-input').value.trim() || $('#thread-input').value.trim() || $('.msg textarea') || drafts.size || convDrafts.size || threadDrafts.size;
   // Signing up or in: the recovery code is shown once, and waiting in line goes on by itself.
   const auth = !$('#auth').hidden && ($('#auth .code-box, #auth .waiting') || $$('#auth input').some((i) => i.type !== 'checkbox' && i.value));
-  return !!(authWaits || auth || H.file || convUps.size || me()?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0);
+  return !!(authWaits || auth || H.callBack || H.file || convUps.size || [...downloads.values()].some((d) => d.busy) || me()?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0);
 }
 const othersHere = () => runningHosts().reduce((n, x) => n + Math.max(0, x.status.users - (S.conn?.serverId === x.id ? 1 : 0)), 0);
 /// Installs a waiting update when it bothers nobody: you're away from the PC, or have only
@@ -9562,10 +9619,15 @@ async function main() {
 
   setInterval(async () => {
     if (S.conn) {
-      const info = await invoke('connection_info');
+      const info = await invoke('connection_info').catch(() => null);
       S.rtt = info?.rtt_ms ?? null;
-      linkCheck(S.rtt, info?.loss);
+      if (!S.call) linkCheck(S.rtt, info?.loss, 'server');
       renderMe();
+    }
+    // In a call, what you share goes through that.
+    if (S.call) {
+      const info = await invoke('call_link').catch(() => null);
+      if (S.call) linkCheck(info?.rtt_ms ?? null, info?.loss, 'call');
     }
     if (runningHosts().length) refreshHosts();
   }, 2000);
