@@ -1644,7 +1644,15 @@ async function joinCall(ev) {
   renderAll();
   S.callPre = [];
   try {
-    const w = await invoke('call_connect', { target: ev.invite, password: ev.password });
+    const go = () => invoke('call_connect', { target: ev.invite, password: ev.password });
+    // (Its room is only just there: once more before giving up.)
+    const w = await go().catch(async (e) => {
+      if (back || H.callTry !== mine || !H.calls.has(ev.conv)) throw e;
+      await new Promise((r) => setTimeout(r, 1500));
+      if (H.callTry !== mine || !H.calls.has(ev.conv)) throw e;
+      S.callPre = [];
+      return go();
+    });
     if (H.callTry !== mine) return;
     // You've gone on with it on another device meanwhile: not both.
     if (back && w.users.some((u) => u.id === S.myId && u.voice != null && u.session !== w.session && !back.mine.has(u.session))) return void hangUp(false);
