@@ -5998,6 +5998,10 @@ async function openSettings() {
     $('#s-avatar-remove', m).onclick = async () => { s.avatar = null; await save(); paintPic(); renderAll(); };
     paintPic();
     $('#s-account', m).textContent = S.settings.account || '(not signed in)';
+    $('#s-in-row', m).hidden = !S.settings.account;
+    $('#s-none-row', m).hidden = !!S.settings.account;
+    $('#s-none-up', m).onclick = () => { closeModal(); showAuth('signup'); };
+    $('#s-none-in', m).onclick = () => { closeModal(); showAuth('signin'); };
     $('#s-pass', m).onclick = async () => {
       const p1 = await prompt2({ title: 'Change password', label: 'New password (at least 8 characters)', type: 'password', ok: 'Next' });
       if (!p1) return;
@@ -6080,6 +6084,8 @@ async function openSettings() {
       catch (e) { toast(errText(e), true); }
     };
     $$('[data-tip]', m).forEach((b) => (b.onclick = () => tip(Number(b.dataset.tip))));
+    $('#p-join-up', m).onclick = () => { closeModal(); showAuth('signup'); };
+    $('#p-join-in', m).onclick = () => { closeModal(); showAuth('signin'); };
     $('#p-tip-go', m).onclick = () => tip(Math.round(Number($('#p-tip-other', m).value) * 100));
     paintPlusTab = () => {
       const p = S.plus || {};
@@ -6090,9 +6096,11 @@ async function openSettings() {
       else st.textContent = window.WF_SHELL ? 'You don\'t have Plus.' : 'Support Watchflame and stand out on every server.';
       const note = $('#p-note', m);
       note.textContent = window.WF_SHELL ? (on ? 'Your Plus works in this app too.' : "Plus can't be bought in this app.")
-        : S.policy?.no_purchases ? 'Purchases are turned off by your organization.' : !S.settings.account ? 'Sign in to a Watchflame account (Profile tab) to get Plus. It follows your account to every PC.'
+        : S.policy?.no_purchases ? 'Purchases are turned off by your organization.' : !S.settings.account ? (canSkipAccount() ? 'Plus belongs to an account, so you never lose it with a PC. The account is free, your servers stay on this PC, and Plus works on them too.' : 'Sign in to a Watchflame account (Profile tab) to get Plus. It follows your account to every PC.')
         : p.available === false && !on ? "Plus isn't on sale yet. Check back soon." : plusPoll ? 'Finish paying in your browser. Plus turns on here by itself within a minute.' : '';
-      $('#p-buy', m).hidden = (!!p.subscribed && on) || noBuying();
+      const join = canSkipAccount() && !noBuying();
+      $('#p-join', m).hidden = !join;
+      $('#p-buy', m).hidden = join || (!!p.subscribed && on) || noBuying();
       $$('#p-buy button', m).forEach((b) => (b.disabled = !S.settings.account || p.available === false));
       $('#p-manage-row', m).hidden = !p.subscribed || noBuying();
       colorOn.disabled = color.disabled = !on;
@@ -6393,6 +6401,7 @@ function showInviteCode(code) {
 }
 
 function openAddVps() {
+  if (!needAccount("Servers on our VPS run around the clock and belong to an account. Servers on this PC don't need one.")) return;
   openModal((m, close) => {
     const nameIn = h('input', { placeholder: 'e.g. DTL', maxlength: 64 });
     const btn = h('button', { class: 'primary' }, 'Create');
@@ -6471,6 +6480,18 @@ function openAddVps() {
 // ---------- accounts ----------
 const FLAME = '<svg viewBox="0 0 24 24"><path d="M12 2c1.4 3.6 5.5 5.8 5.5 11a5.5 5.5 0 0 1-11 0c0-2.7 1.3-4.4 2.7-5.8.2 2 1.1 3.2 2.3 3.7-.7-3.2.3-6.5.5-8.9z"/></svg>';
 
+/// While an account is being made or signed in to, that screen stays: the answer may be the
+/// recovery code, or start Watchflame again.
+let authWaits = 0;
+async function authBusy(fn) {
+  authWaits++;
+  try { return await fn(); } finally { authWaits--; }
+}
+function authStays() {
+  if (authWaits) toast('One moment, still working on it…');
+  return authWaits > 0 || (!$('#auth').hidden && !!$('#auth .code-box'));
+}
+
 /// Creates an account. While Watchflame is full it waits here in line, asking again every
 /// minute; the place is kept if they close it and come back.
 async function signUpInLine(args, btn, note) {
@@ -6478,7 +6499,7 @@ async function signUpInLine(args, btn, note) {
   for (;;) {
     let r;
     try {
-      r = await invoke('account_signup', { ...args, line: localStorage.getItem('wf-line') || '' });
+      r = await authBusy(() => invoke('account_signup', { ...args, line: localStorage.getItem('wf-line') || '' }));
       failed = 0;
     } catch (e) {
       // Already waiting: one bad connection doesn't lose the wait.
@@ -6500,8 +6521,37 @@ async function signUpInLine(args, btn, note) {
   }
 }
 
-/// Full-screen sign in / create account / recover. mode: signin | signup | recover
+// ---------- without an account ----------
+// The app on a PC works without one: servers on a PC, yours or a friend's. This PC's own
+// key is who you are; making an account later keeps it. (Not in the browser and phone
+// versions: they only reach servers through Watchflame's VPS.)
+const NO_ACCOUNT = 'wf-no-account';
+const canSkipAccount = () => !window.WF_WEB && !S.settings?.account;
+const usingNoAccount = () => canSkipAccount() && localStorage.getItem(NO_ACCOUNT) === '1';
+/// Something only accounts have. True if there is one; else offers to make it.
+function needAccount(why) {
+  if (S.settings?.account) return true;
+  openModal((m, close) => {
+    m.append(
+      h('div', { class: 'modal-head' }, h('h2', {}, 'This needs an account')),
+      h('p', { class: 'muted' }, why),
+      h('p', { class: 'muted small' }, 'Making one is free, and you keep your servers, roles and name.'),
+      h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Not now'), h('button', { class: 'primary', onclick: () => { close(); showAuth('signup'); } }, 'Create an account')),
+    );
+  }, true);
+  return false;
+}
+/// The first choice when signing up: an account, or none.
+function accountChoice(mode) {
+  const pick = (to, title, text) => h('button', { class: `auth-pick${mode === to ? ' on' : ''}`, type: 'button', 'aria-pressed': String(mode === to), onclick: () => mode !== to && showAuth(to) }, h('b', {}, title), h('span', {}, text));
+  return h('div', { class: 'auth-picks' },
+    pick('signup', 'With an account', 'Everything: always-on servers, private chats, friends, and the same servers on all your devices.'),
+    pick('none', 'Without an account', S.policy?.no_hosting ? 'Join friends\' servers with an invite link. No username or password.' : 'Host servers on your own PC and join friends\' servers. No username or password.'));
+}
+
+/// Full-screen sign in / create account / no account / recover. mode: signin | signup | none | recover
 function showAuth(mode) {
+  if (authStays()) return;
   const box = $('#auth');
   box.hidden = false;
   box.innerHTML = '';
@@ -6513,7 +6563,9 @@ function showAuth(mode) {
   const err = h('div', { class: 'err' });
   const input = (attrs) => h('input', { spellcheck: 'false', autocomplete: 'off', ...attrs });
   const link = (text, fn) => h('button', { class: 'link-btn', type: 'button', onclick: fn }, text);
-  const hasStuff = S.servers.length > 0 || S.hosts.length > 0;
+  const hasStuff = S.servers.length > 0 || S.hosts.length > 0 || usingNoAccount();
+  // Already using it without an account: they can go back. (Emptied: waiting in line stops.)
+  const back = () => (usingNoAccount() ? h('div', { class: 'switch' }, link('Not now, go back', () => { if (authStays()) return; box.replaceChildren(); box.hidden = true; })) : '');
 
   const run = async (btn, label, fn) => {
     err.textContent = '';
@@ -6529,7 +6581,7 @@ function showAuth(mode) {
     const pass = input({ type: 'password', placeholder: 'Password' });
     const btn = h('button', { class: 'primary wide' }, 'Sign in');
     const go = () => run(btn, 'Signing in…', async () => {
-      const restarting = await invoke('account_signin', { host: await host(), username: user.value, password: pass.value });
+      const restarting = await authBusy(async () => invoke('account_signin', { host: await host(), username: user.value, password: pass.value }));
       if (!restarting) await authDone();
     });
     btn.onclick = go;
@@ -6549,13 +6601,15 @@ function showAuth(mode) {
         return pk;
       })() : '',
       h('div', { class: 'switch' }, 'New here? ', link('Create an account', () => showAuth('signup')), ' · ', link('Forgot password?', () => showAuth('recover'))),
-      legalLinks(),
+      canSkipAccount() && !usingNoAccount() ? h('button', { class: 'wide', type: 'button', onclick: () => showAuth('none') }, S.policy?.no_hosting ? 'Use without an account' : 'Use without an account (host only on your PC)') : '',
+      usingNoAccount() && S.servers.length ? h('p', { class: 'muted small' }, 'Signing in to an account you already have replaces the servers you joined on this PC with that account\'s. To keep them, create a new account instead.') : '',
+      back(), legalLinks(),
     );
     setTimeout(() => user.focus(), 0);
   } else if (mode === 'signup') {
     const user = input({ placeholder: 'e.g. nightowl', maxlength: 24 });
     // What everyone sees. Starts empty: the Windows profile name is rarely what people want.
-    const shown = input({ placeholder: 'e.g. Night Owl', maxlength: 32 });
+    const shown = input({ placeholder: 'e.g. Night Owl', maxlength: 32, value: usingNoAccount() ? S.settings.display_name || '' : '' });
     const pass = input({ type: 'password', placeholder: 'At least 8 characters' });
     const pass2 = input({ type: 'password', placeholder: 'Type it again' });
     const agree = h('input', { type: 'checkbox' });
@@ -6587,6 +6641,7 @@ function showAuth(mode) {
     pass2.addEventListener('keydown', (e) => e.key === 'Enter' && go());
     card.append(
       h('h2', {}, hasStuff ? 'Create your account' : 'Create an account'),
+      canSkipAccount() && !usingNoAccount() ? accountChoice('signup') : '',
       h('p', { class: 'muted small' }, hasStuff
         ? 'Your current Watchflame ID, servers and roles stay with this account. Then sign in with it on your other PCs.'
         : 'Pick a username and password. Sign in with them on any PC.'),
@@ -6595,9 +6650,37 @@ function showAuth(mode) {
       h('label', {}, 'Password', pass), h('label', {}, 'Confirm password', pass2),
       growing, inviteRow,
       h('label', { class: 'check' }, agree, h('span', {}, "I'm 13 or older, and I agree to the terms and the privacy policy.")), legalLinks(), err, btn,
-      h('div', { class: 'switch' }, 'Already have an account? ', link('Sign in', () => showAuth('signin'))),
+      h('div', { class: 'switch' }, 'Already have an account? ', link('Sign in', () => showAuth('signin'))), back(),
     );
     setTimeout(() => user.focus(), 0);
+  } else if (mode === 'none') {
+    const shown = input({ placeholder: 'e.g. Night Owl', maxlength: 32, value: hasStuff ? S.settings?.display_name || '' : '' });
+    const agree = h('input', { type: 'checkbox' });
+    const btn = h('button', { class: 'primary wide' }, 'Start without an account');
+    const go = () => run(btn, 'Starting…', async () => {
+      if (!shown.value.trim()) throw new Error('Choose a display name: it is what everyone sees.');
+      if (!agree.checked) throw new Error('Please read and agree to the terms first.');
+      S.settings.display_name = shown.value.trim();
+      await invoke('save_settings', { settings: S.settings });
+      localStorage.setItem(NO_ACCOUNT, '1');
+      box.hidden = true;
+      renderAll();
+      joinOrgServer();
+    });
+    btn.onclick = go;
+    shown.addEventListener('keydown', (e) => e.key === 'Enter' && go());
+    const list = (cls, title, ...items) => h('div', { class: `auth-list ${cls}` }, h('b', {}, title), h('ul', {}, ...items.map((x) => h('li', {}, x))));
+    card.append(
+      h('h2', {}, 'Use Watchflame without an account'),
+      accountChoice('none'),
+      list('yes', 'What you can do', ...(S.policy?.no_hosting ? [] : ['Host servers on this PC']), 'Join friends\' servers with an invite link', 'Voice, screen sharing, text channels and files on those servers'),
+      list('no', 'What needs an account', 'Your own always-on server on our VPS', 'Chats and calls outside a server, and a friends list', 'Your servers on your phone, in a browser or on another PC', 'Watchflame Plus (your servers can stay on your PC)'),
+      h('p', { class: 'muted small' }, 'Your roles and servers are tied to this PC. If it is lost or reset, nobody can get them back for you, so turn on backups in the settings. You can create an account any time and keep everything.'),
+      h('label', {}, 'Display name', h('span', { class: 'muted small' }, ' (what everyone sees; change it any time)'), shown),
+      h('label', { class: 'check' }, agree, h('span', {}, "I'm 13 or older, and I agree to the terms and the privacy policy.")), legalLinks(), err, btn,
+      h('div', { class: 'switch' }, 'Already have an account? ', link('Sign in', () => showAuth('signin'))),
+    );
+    setTimeout(() => shown.focus(), 0);
   } else if (mode === 'recover') {
     const user = input({ placeholder: 'Username' });
     const code = input({ placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX' });
@@ -6608,7 +6691,7 @@ function showAuth(mode) {
       if (pass.value !== pass2.value) throw new Error("The passwords don't match.");
       // (Asked at the next start, where setting it starts Watchflame again.)
       localStorage.setItem('wf-ask-out', '1');
-      const restarting = await invoke('account_recover', { host: await host(), username: user.value, code: code.value, password: pass.value }).catch((e) => { localStorage.removeItem('wf-ask-out'); throw e; });
+      const restarting = await authBusy(async () => invoke('account_recover', { host: await host(), username: user.value, code: code.value, password: pass.value })).catch((e) => { localStorage.removeItem('wf-ask-out'); throw e; });
       if (!restarting) { localStorage.removeItem('wf-ask-out'); await authDone(); toast('Password changed.'); askOthersOut(); }
     });
     btn.onclick = go;
@@ -6825,6 +6908,8 @@ async function openDeleteAccount() {
 
 function showRecovery(code) {
   const box = $('#auth');
+  closeModal(); // nothing on top of it: it's shown only once
+  box.hidden = false;
   box.innerHTML = '';
   const brand = h('div', { class: 'brand' });
   brand.innerHTML = FLAME;
@@ -6843,7 +6928,17 @@ function showRecovery(code) {
   ));
 }
 
+/// The server an organization's settings name, opened once: at the start, or right after
+/// choosing how to use Watchflame.
+function joinOrgServer() {
+  const invite = S.policy?.default_invite;
+  if (!invite || localStorage.getItem('wf-org-invite') === invite || !(S.settings.account || usingNoAccount())) return;
+  localStorage.setItem('wf-org-invite', invite);
+  setTimeout(() => connect(invite).catch((e) => toast(errText(e), true)), 1500);
+}
+
 async function authDone() {
+  localStorage.removeItem(NO_ACCOUNT);
   const st = await invoke('init_state');
   S.myId = st.my_id;
   S.settings = st.settings;
@@ -6854,6 +6949,7 @@ async function authDone() {
   syncAccount();
   homeConnect();
   checkTerms();
+  joinOrgServer();
 }
 
 // ---------- small icons for the account's server list ----------
@@ -7024,6 +7120,7 @@ function moveServer(to, x) {
   const toVps = to === 'vps';
   if (toVps && S.policy?.no_cloud_servers) return toast("Your organization has turned off making servers on Watchflame's VPS.", true);
   if (!toVps && S.policy?.no_hosting) return toast('Your organization has turned off hosting servers on this PC.', true);
+  if (toVps && !needAccount("Servers on our VPS run around the clock and belong to an account. Servers on this PC don't need one.")) return;
   openModal((m, close) => {
     const bar = h('div', { class: 'move-bar' }, h('i'));
     const note = h('p', { class: 'muted small' });
@@ -9312,17 +9409,14 @@ async function main() {
   }, 2000);
 
   renderAll();
-  if (!S.settings.account) showAuth((S.servers.length || S.hosts.length) && !window.WF_WEB ? 'signup' : 'signin');
+  if (usingNoAccount()) { /* their choice: straight in */ }
+  else if (!S.settings.account) showAuth((S.servers.length || S.hosts.length) && !window.WF_WEB ? 'signup' : 'signin');
   else { syncAccount(2000); setTimeout(checkTerms, 1000); setTimeout(nudgeReports, 8000); setInterval(nudgeReports, 30 * 60000); }
   if (localStorage.getItem('wf-ask-out')) {
     localStorage.removeItem('wf-ask-out');
     if (S.settings.account) setTimeout(() => { toast('Password changed.'); askOthersOut(); }, 1500);
   }
-  const orgInvite = S.policy?.default_invite;
-  if (orgInvite && localStorage.getItem('wf-org-invite') !== orgInvite && S.settings.account) {
-    localStorage.setItem('wf-org-invite', orgInvite);
-    setTimeout(() => connect(orgInvite).catch((e) => toast(errText(e), true)), 1500);
-  }
+  joinOrgServer();
   setTimeout(() => checkForUpdate(), 4000);
   setTimeout(() => checkGone(), 5000);
   setInterval(() => checkGone(), 10 * 60_000);
@@ -9333,7 +9427,7 @@ async function main() {
   const last = S.servers.find((x) => x.id === S.settings.last_server);
   const asleep = last?.dedicated && Date.now() - (last.last_used || 0) > 20 * 86400000;
   // (A server hosted on this PC still goes the old way: it has to be started first.)
-  const fast = last && !asleep && S.settings.account && !localById(last.id);
+  const fast = last && !asleep && (S.settings.account || usingNoAccount()) && !localById(last.id);
   if (fast) showLastServer(last);
   const restore = (async () => {
     if (!S.settings.hosting?.length) return;
