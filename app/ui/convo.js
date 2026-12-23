@@ -78,7 +78,7 @@ async function homeInit() {
     homeRetry();
   });
   await listen('wf-call-msg', (e) => onCallMsg(e.payload));
-  await listen('wf-call-closed', (e) => { if (S.callPre) S.callPre.push({ t: 'kicked', reason: e.payload }); else if (S.call) callDropped(e.payload); });
+  await listen('wf-call-closed', (e) => { if (S.callPre) S.callPre.push({ t: 'kicked', reason: e.payload, lost: true }); else if (S.call) callDropped(e.payload, true); });
   wireConvo();
   if (S.settings?.account) homeConnect();
 }
@@ -245,7 +245,7 @@ function onHome(ev) {
       marks[''] = 1;
       saveReadMarks(marks);
       for (const id of H.blocked) S.unread.delete(id);
-      welcomeRing(hadCalls);
+      welcomeRing(hadCalls, new Set(ev.declined || []));
       // Back after a drop: what's loaded may be stale.
       H.msgs.clear();
       H.more.clear();
@@ -315,10 +315,11 @@ function onHome(ev) {
       } else if (m.from === S.myId) { gotConvSent(m); markRead(m.conv); }
       // A call you weren't in: a missed call when nobody picked up.
       const call = m.sys?.k === 'call' && m.sys;
-      if (call && call.by !== S.myId && !(call.declined || []).includes(S.myId) && !(call.joined || []).includes(S.myId) && !looking && !isRequest(m.conv)) {
+      const missed = call && call.by !== S.myId && !(call.declined || []).includes(S.myId) && !(call.joined || []).includes(S.myId) && !looking;
+      if (missed && !isRequest(m.conv)) {
         H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
         if (!(call.joined || []).some((x) => x !== call.by)) alertUser('Missed call', `${person(call.by).name}${c?.group ? ` in ${convTitle(c)}` : ''}`, m.conv, { missed: true });
-      }
+      } else if (!m.from && !missed && (looking || !H.unread.has(m.conv))) markRead(m.conv); // "X left", a call's end: nothing new by itself
       if (H.open === m.conv && S.view === 'msgs') renderConvMsgs('new');
       renderConvList();
       paintMsgsRail();
@@ -375,7 +376,7 @@ function onHome(ev) {
       break;
     case 'call':
       if (ev.ring) showRing(ev);
-      else joinCall(ev);
+      else if (H.callWant === ev.conv) joinCall(ev);
       return;
     case 'call_state':
       if (ev.call) {
@@ -392,7 +393,8 @@ function onHome(ev) {
       break;
     case 'call_declined':
       if (ev.by === S.myId) { if (H.ring?.conv === ev.conv) hideRing(); return; }
-      if (S.call?.conv === ev.conv) {
+      // (They may be quicker than your own way in.)
+      if (S.call?.conv === ev.conv || H.callConnecting === ev.conv || H.callWant === ev.conv) {
         const c = H.convs.get(ev.conv);
         toast(`${person(ev.by).name} declined the call.`);
         if (c && !c.group) hangUp();
@@ -1476,16 +1478,27 @@ function groupPeople(c) {
 // ---------- calls ----------
 function startCall(conv) {
   if (!H.on) return toast('Messages are connecting. Try again in a moment.', true);
-  if ((S.call && S.call.conv !== conv) || (H.callConnecting && H.callConnecting !== conv)) return confirmAction('Leave your call?', 'You can only be in one call at a time.', async () => { await hangUp(); homeReq({ t: 'call_start', conv }); });
+  if ((S.call && S.call.conv !== conv) || (H.callConnecting && H.callConnecting !== conv)) return confirmAction('Leave your call?', 'You can only be in one call at a time.', async () => { await hangUp(); askCall(conv); });
   if (H.callConnecting === conv) return;
-  homeReq({ t: 'call_start', conv });
+  H.callBack = null; // (by hand now)
+  askCall(conv);
+}
+/// Asks for the way into a call. An answer that comes when you've gone elsewhere is ignored.
+/// `back`: only into the call that began then, never a new one.
+function askCall(conv, back = null) {
+  H.callWant = conv;
+  homeReq({ t: 'call_start', conv, back });
 }
 
 async function joinCall(ev) {
   // Already in it, or getting in (a second "join" would knock the first one out).
   if (S.call?.conv === ev.conv || H.callConnecting === ev.conv) return;
   hideRing();
+  // Getting back in after a drop: you stay where you are on screen.
+  const back = H.callBack?.conv === ev.conv ? H.callBack : null;
   if (S.call || H.callConnecting) await hangUp();
+  H.callBack = back;
+  H.callWant = null;
   const mine = H.callTry = {}; // (this attempt: hanging up or another call replaces it)
   stopCallVideo();
   if (share || camShare) stopShare();
@@ -1495,27 +1508,35 @@ async function joinCall(ev) {
   // So is what the channel was watching together.
   S.tgOpen = false;
   syncTogether(null);
-  S.view = 'msgs';
-  H.open = ev.conv;
-  H.spot = null;
-  syncConvDraft();
+  if (!back) {
+    S.view = 'msgs';
+    H.open = ev.conv;
+    H.spot = null;
+    syncConvDraft();
+  }
   H.callConnecting = ev.conv;
   renderAll();
   S.callPre = [];
   try {
     const w = await invoke('call_connect', { target: ev.invite, password: ev.password });
     if (H.callTry !== mine) return;
-    S.call = { conv: ev.conv, by: ev.by, session: w.session, features: w.features || 0, users: new Map(w.users.map((u) => [u.session, u])) };
+    // You've gone on with it on another device meanwhile: not both.
+    if (back && w.users.some((u) => u.id === S.myId && u.voice != null && u.session !== w.session && !back.mine.has(u.session))) return void hangUp();
+    if (back) { back.at = Date.now(); H.callBack = null; }
+    S.call = { conv: ev.conv, back, by: ev.by, session: w.session, features: w.features || 0, users: new Map(w.users.map((u) => [u.session, u])) };
     const early = S.callPre || [];
     S.callPre = null;
     H.callConnecting = false;
     for (const m of early) onCallMsg(m);
     if (!S.call) return; // dropped right away
+    if (back) toast('You\'re back in the call.');
     // Without the call's voice there's no call (a browser that can't do it, say): out, and why.
     invoke('call_send', { msg: { t: 'join_voice', channel: 1 } }).catch((e) => { if (H.callTry === mine && S.call) { toast(errText(e), true); hangUp(); } });
     const c = H.convs.get(ev.conv);
     clearTimeout(H.noAnswer);
-    if (ev.by === S.myId && c && !c.group) {
+    // Back in, and nobody else comes back: it's over.
+    if (back) H.noAnswer = setTimeout(() => { if (S.call?.back === back && !(H.calls.get(ev.conv)?.people || []).some((p) => p !== S.myId)) { hangUp(); toast('The call ended.', true); } }, 45000);
+    else if (ev.by === S.myId && c && !c.group) {
       H.noAnswer = setTimeout(() => {
         const call = H.calls.get(ev.conv);
         if (S.call?.conv === ev.conv && !(call?.people || []).some((p) => p !== S.myId)) { toast(`${convTitle(c)} didn't answer.`); hangUp(); }
@@ -1524,10 +1545,10 @@ async function joinCall(ev) {
   } catch (e) {
     if (H.callTry !== mine) return;
     S.callPre = null;
-    toast(errText(e), true);
+    if (!H.callBack) toast(errText(e), true); // (getting back in tries again)
   }
   H.callConnecting = false;
-  if (H.open) loadHistory(H.open);
+  if (H.open && !back) loadHistory(H.open);
   renderAll();
 }
 
@@ -1561,11 +1582,15 @@ function onCallMsg(m) {
     case 'cam_watchers':
       if (camShare) camShare.watchers = m.count;
       return;
+    case 'share_cap':
+      { const s = m.cam ? camShare : share; if (s) s.srvCap = m.percent; }
+      capShares();
+      return;
     case 'error':
       toast(m.message, true);
       return;
     case 'kicked':
-      callDropped(m.reason);
+      callDropped(m.reason, !!m.lost);
       return;
     default:
       return;
@@ -1577,7 +1602,9 @@ function onCallMsg(m) {
 
 /// Leaves the call. The server you're on was connected all along.
 async function hangUp() {
-  if (!S.call && !H.callConnecting) return;
+  const waiting = H.callBack;
+  H.callBack = H.callWant = null;
+  if (!S.call && !H.callConnecting) { if (waiting) renderAll(); return; }
   H.callTry = null;
   H.callConnecting = false;
   S.callPre = null;
@@ -1588,30 +1615,59 @@ async function hangUp() {
   await invoke('call_disconnect').catch(() => {});
   renderAll();
 }
-/// The call's connection dropped.
-function callDropped(reason) {
-  const conv = S.call?.conv;
-  if (!conv) return;
+/// The call's connection dropped. `lost`: the network's doing, so you're put back in by itself
+/// while it's still going on.
+function callDropped(reason, lost = false) {
+  const was = S.call;
+  if (!was) return;
+  const conv = was.conv;
   H.callTry = null;
   clearTimeout(H.noAnswer);
   stopCallVideo();
   if (share || camShare) stopShare();
   S.call = null;
   invoke('call_disconnect').catch(() => {});
-  toast(H.calls.has(conv) ? 'You were disconnected from the call. Click Join call to get back in.' : reason || 'The call ended.', true);
+  const on = H.calls.get(conv);
+  // (Back only just now, and gone again: that's still the same try.)
+  const last = was.back && Date.now() - was.back.at < 30_000 ? was.back : null;
+  const until = last?.until ?? Date.now() + 60_000;
+  if (lost && on && Date.now() < until) {
+    const b = H.callBack = { conv, started: on.started, until, mine: (last?.mine || new Set()).add(was.session) };
+    toastAction('The call dropped. Getting you back in…', 'Stay out', () => { if (H.callBack === b) hangUp(); }, 15000);
+    setTimeout(callBackIn, 1000, b);
+  } else {
+    H.callBack = null;
+    toast(on ? 'You were disconnected from the call. Click Join call to get back in.' : reason || 'The call ended.', true);
+  }
   renderAll();
+}
+/// Tries to get back into a call that dropped, every few seconds for a minute.
+function callBackIn(b) {
+  if (H.callBack !== b) return; // back in, hung up, or another call
+  const call = H.calls.get(b.conv);
+  // (Without the chats' connection nobody can say whether the call is still on.)
+  const over = H.on && call?.started !== b.started;
+  if (over || (Date.now() > b.until && !H.callConnecting)) {
+    hangUp();
+    toast(over ? 'The call ended.' : 'You were disconnected from the call. Click Join call to get back in.', true);
+    renderAll();
+    return;
+  }
+  if (H.on && !H.callConnecting) askCall(b.conv, b.started);
+  setTimeout(callBackIn, 5000, b);
 }
 
 // Ringing
 /// Connected again: one that ended meanwhile stops ringing, one that began meanwhile rings.
-function welcomeRing(before) {
+/// (`declined`: turned down on another device.)
+function welcomeRing(before, declined = new Set()) {
   const over = H.ring && H.calls.get(H.ring.conv);
-  if (H.ring && (!over || over.people.includes(S.myId))) hideRing();
+  if (H.ring && (!over || declined.has(H.ring.conv) || over.people.includes(S.myId))) hideRing();
   if (H.ring || inCall() || H.callConnecting) return;
   // (Began just now: since a short drop, or at the start by the clock.)
   const gap = H.downAt && Date.now() - H.downAt < 60_000;
   for (const c of H.calls.values()) {
-    if (before.has(c.conv) || c.by === S.myId || H.blocked.has(c.by) || !c.people.length || c.people.includes(S.myId)) continue;
+    if (before.has(c.conv) || declined.has(c.conv) || c.by === S.myId || H.blocked.has(c.by) || !c.people.length || c.people.includes(S.myId)) continue;
     if (gap || Math.abs(Date.now() - c.started) < 45_000) return showRing(c);
   }
 }
@@ -1685,11 +1741,12 @@ function renderCallPanel(c) {
   const call = H.calls.get(c.id);
   panel.innerHTML = '';
   if (!inCall(c.id)) {
-    const getting = H.callConnecting === c.id;
+    const back = H.callBack?.conv === c.id;
+    const getting = back || H.callConnecting === c.id;
     panel.hidden = !call && !getting;
     panel.classList.remove('live');
     if (getting) {
-      panel.append(h('div', { class: 'call-banner' }, h('span', {}, call?.by === S.myId || !call ? `📞 Calling ${convTitle(c)}…` : '📞 Joining the call…')));
+      panel.append(h('div', { class: 'call-banner' }, h('span', {}, back ? 'The call dropped. Getting you back in…' : call?.by === S.myId || !call ? `📞 Calling ${convTitle(c)}…` : '📞 Joining the call…'), back ? h('span', { class: 'grow' }) : null, back ? h('button', { onclick: () => hangUp() }, 'Stay out') : null));
     } else if (call) {
       panel.append(h('div', { class: 'call-banner' }, h('span', {}, '📞 A call is going on'), h('span', { class: 'call-people' }, ...call.people.slice(0, 6).map((id) => personAv(id))), h('span', { class: 'grow' }), h('button', { class: 'primary', onclick: () => startCall(c.id) }, 'Join call')));
     }
