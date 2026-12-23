@@ -316,16 +316,18 @@
   // Android doesn't let it start again from the background. So it goes on while the app
   // reconnects (up to 10 minutes) and for the moment until you're back in the channel.
   let lastLabel = null;
+  let lastKey = ''; // the same place under a new name
   let droppedAt = 0;
   let holdUntil = 0;
   function voiceLabel() {
     const v = me()?.voice;
     const now = Date.now();
     // (A call still connecting counts: the phone may be locked before it's through.)
-    const call = S.call || H.callConnecting || H.callBack;
+    const call = S.call?.conv || H.dialing || H.callConnecting || H.callBack?.conv;
     if (call || (S.conn && v != null)) {
       droppedAt = holdUntil = 0;
-      return (lastLabel = call ? 'Call' : `${chanOf(v)?.name || ''} · ${S.conn.serverName}`);
+      lastKey = call || `${S.conn.serverId || S.conn.serverName} ${v}`;
+      return (lastLabel = call ? convTitle(H.convs.get(call)) || 'Call' : `${chanOf(v)?.name || ''} · ${S.conn.serverName}`);
     }
     if (told == null || !S.conn) return null;
     if (S.reconnect && S.reconnect.voice == null) holdUntil = 0; // left meanwhile
@@ -338,12 +340,32 @@
   function tellShell() {
     if (!window.WF_SHELL || !S.settings) return;
     const label = voiceLabel();
-    const now = JSON.stringify({ t: 'voice', label, muted: !!(S.muted || S.deafened) });
+    const now = JSON.stringify({ t: 'voice', label, key: lastKey, muted: !!(S.muted || S.deafened) });
     if (now === told || (label == null && told == null)) return;
     told = label == null ? null : now;
     window.WfNative.postMessage(now);
   }
   setInterval(tellShell, 500);
+  // For the connection log (kept on the phone): when a connection went, and whether the page
+  // itself had stopped.
+  if (window.WF_SHELL) {
+    const log = (text) => window.WfNative.postMessage(JSON.stringify({ t: 'log', text }));
+    let beat = Date.now();
+    setInterval(() => {
+      const now = Date.now();
+      if (now - beat > 10_000 && told) log(`page: stood still for ${Math.round((now - beat) / 1000)} s`);
+      beat = now;
+    }, 2000);
+    const { listen } = window.__TAURI__.event;
+    listen('wf-call-closed', () => log('call: connection lost'));
+    listen('wf-disconnected', () => log('server: connection lost'));
+    listen('wf-home-closed', () => log('chats: connection lost'));
+    let was = '';
+    setInterval(() => {
+      const now = `call ${S.call ? 'on' : H.callBack ? 'reconnecting' : 'off'}, server ${S.conn ? 'on' : S.reconnect ? 'reconnecting' : 'off'}, chats ${H.on ? 'on' : 'off'}`;
+      if (now !== was) log(was = now);
+    }, 1000);
+  }
   // Notifications while the app is closed: the account server learns this phone's address
   // (again on every connection, and when notifications are turned off or on).
   let phone = null;
