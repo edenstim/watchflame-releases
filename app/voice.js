@@ -166,7 +166,12 @@ export class Voice {
     // Output 2: what a recording takes (people who opted out are left out).
     this.play = new AudioWorkletNode(this.ctx, 'wf-play', { numberOfInputs: 0, numberOfOutputs: 2, outputChannelCount: [2, 1] });
     this.outGain = this.ctx.createGain();
-    this.play.connect(this.outGain);
+    // (Before the volume, so turning that down still turns everyone down.)
+    if (window.WF_SHELL) {
+      const b = louder(this.ctx);
+      this.play.connect(b.input);
+      b.output.connect(this.outGain);
+    } else this.play.connect(this.outGain);
     this.outGain.connect(this.ctx.destination);
     const out = await deviceId('audiooutput', st.output_device);
     if (out && this.ctx.setSinkId) await this.ctx.setSinkId(out).catch((e) => console.warn('[voice] speakers', e));
@@ -615,6 +620,22 @@ export async function decodeClip(clip) {
 }
 
 let clipCtx = null;
+/// Voices louder, for phones: with the microphone open Android plays everything at call volume,
+/// which is quiet even turned all the way up. About 9 dB more; loud moments are held back so
+/// they don't crackle. (The compressor adds some 4 dB of its own.)
+export function louder(ctx) {
+  const input = ctx.createGain();
+  input.gain.value = 2;
+  const output = ctx.createDynamicsCompressor();
+  output.threshold.value = -8;
+  output.knee.value = 6;
+  output.ratio.value = 12;
+  output.attack.value = 0.002;
+  output.release.value = 0.15;
+  input.connect(output);
+  return { input, output };
+}
+
 /// Plays samples through `voice`'s speakers (and its volume), or the default ones.
 export function playPcm(voice, pcm, volume) {
   let ctx = voice?.ctx, dest = voice?.outGain;
