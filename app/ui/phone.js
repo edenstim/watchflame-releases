@@ -53,7 +53,7 @@
     if (strip.dataset.key === key) return;
     strip.dataset.key = key;
     strip.replaceChildren(
-      h('button', { class: 'ph-v-chan', onclick: () => setPane('nav') }, h('span', { class: 'dot' }), h('span', { 'data-no-i18n': '' }, chanOf(v)?.name || '')),
+      h('button', { class: 'ph-v-chan', onclick: () => setPane('nav') }, h('span', { class: 'dot' }), h('span', { 'data-no-tr': '' }, chanOf(v)?.name || '')),
       h('button', { class: muted ? 'engaged' : '', onclick: () => { toggleMute(); paintStrip(); } }, muted ? 'Unmute' : 'Mute'),
       h('button', { class: 'danger', onclick: () => $('#vb-leave').click() }, 'Leave'));
   }
@@ -317,9 +317,11 @@
   function voiceLabel() {
     const v = me()?.voice;
     const now = Date.now();
-    if (S.call || (S.conn && v != null)) {
+    // (A call still connecting counts: the phone may be locked before it's through.)
+    const call = S.call || H.callConnecting;
+    if (call || (S.conn && v != null)) {
       droppedAt = holdUntil = 0;
-      return (lastLabel = S.call ? 'Call' : `${chanOf(v)?.name || ''} · ${S.conn.serverName}`);
+      return (lastLabel = call ? 'Call' : `${chanOf(v)?.name || ''} · ${S.conn.serverName}`);
     }
     if (told == null || !S.conn) return null;
     if (S.reconnect?.voice != null) {
