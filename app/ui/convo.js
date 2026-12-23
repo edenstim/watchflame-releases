@@ -73,7 +73,7 @@ async function homeInit() {
     if (H.on) H.downAt = Date.now();
     H.on = false;
     // Sent into a connection that had died: looked for once it's back.
-    for (const e of convSent) if (!e.refused && Date.now() - e.at < 90_000) e.lost = true;
+    for (const e of convSent) if (!e.refused && Date.now() - e.at < sentFor(e.image)) e.lost = true;
     renderConvAll();
     homeRetry();
   });
@@ -277,6 +277,7 @@ function onHome(ev) {
       return;
     }
     case 'conv_gone':
+      H.loading.delete(ev.id);
       H.convs.delete(ev.id);
       H.msgs.delete(ev.id);
       H.unread.delete(ev.id);
@@ -494,12 +495,22 @@ function syncConvDraft() {
   if (input.value) input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
   return true;
 }
-/// An older page didn't come: the button works again. (Only those: a chat's first page is asked
-/// for by drawing it, which would ask again at once.)
+/// An older page didn't come: the button works again. A chat's first page has no button, so
+/// that one is asked for again in a while (the pace limit is the likeliest reason).
 function historyRefused() {
   convGoing++;
-  for (const conv of [...H.loading]) if (H.msgs.get(conv)?.length) { H.loading.delete(conv); if (H.open === conv && S.view === 'msgs') renderConvMsgs('keep'); }
+  for (const conv of [...H.loading]) {
+    if (H.more.has(conv)) { H.loading.delete(conv); if (H.open === conv && S.view === 'msgs') renderConvMsgs('keep'); continue; }
+    clearTimeout(firstAgain.get(conv));
+    firstAgain.set(conv, setTimeout(() => {
+      firstAgain.delete(conv);
+      if (!H.on || !H.loading.has(conv) || H.more.has(conv)) return;
+      H.loading.delete(conv);
+      if (H.convs.has(conv)) loadHistory(conv); // (you may be out of it by now)
+    }, 6000 + Math.random() * 4000));
+  }
 }
+const firstAgain = new Map(); // conversation -> timer
 function loadHistory(conv, before = null) {
   if (H.loading.has(conv)) return;
   H.loading.add(conv);
@@ -1004,7 +1015,7 @@ function renderConvMsgs(scroll = 'auto') {
   box.innerHTML = '';
   if (H.more.get(c.id)) {
     box.append(h('button', { class: 'cv-more', onclick: () => loadHistory(c.id, (H.msgs.get(c.id) || [])[0]?.ts) }, H.loading.has(c.id) ? 'Loading…' : 'Load older messages'));
-  } else if (list && !H.loading.has(c.id)) {
+  } else if (list && H.more.has(c.id) && !H.loading.has(c.id)) {
     box.append(h('div', { class: 'muted cv-start' }, c.group
       ? `This is the start of ${convTitle(c)}. Messages, pictures and files are end-to-end encrypted: only the people in this group can read them.`
       : `This is the start of your conversation with ${convTitle(c)}. Messages, pictures and files are end-to-end encrypted: only the two of you can read them.`));
@@ -1177,9 +1188,10 @@ function paintConvReply() {
 // ---------- sending ----------
 // As on servers (see sentBox): what the host hasn't shown back yet.
 const convSent = []; // { conv, text, image, replyTo, after, at, lost, refused, back }
-function convPost(conv, text, image, replyTo, after = 0) {
-  while (convSent.length && !convSent[0].lost && Date.now() - convSent[0].at > 120_000) convSent.shift();
-  const e = { conv, text, image, replyTo, after: (H.msgs.get(conv) || []).reduce((a, x) => Math.max(a, x.ts), after), at: Date.now() };
+/// `first`: when it was first sent, if this is another try.
+function convPost(conv, text, image, replyTo, after = 0, first = Date.now()) {
+  while (convSent.length && !convSent[0].lost && Date.now() - convSent[0].at > sentFor(convSent[0].image)) convSent.shift();
+  const e = { conv, text, image, replyTo, after: (H.msgs.get(conv) || []).reduce((a, x) => Math.max(a, x.ts), after), at: Date.now(), first };
   convSent.push(e);
   invoke('home_send', { conv, text, image, replyTo }).catch((err) => {
     convSent.splice(convSent.indexOf(e), 1);
@@ -1207,11 +1219,11 @@ function convSentCheck(conv, msgs) {
     convSent.splice(convSent.indexOf(e), 1);
     const i = have.findIndex((m) => isConvSent(e, m));
     if (i >= 0) have.splice(i, 1);
-    else if (Date.now() - e.at > LOST_STALE) {
+    else if (Date.now() - (e.first || e.at) > LOST_STALE) {
       convPutBack(e);
       if (e.image?.startsWith('data:audio/')) toast("A voice message from a while ago couldn't be sent.", true);
     }
-    else convPost(conv, e.text, e.image, e.replyTo, newest);
+    else convPost(conv, e.text, e.image, e.replyTo, newest, e.first || e.at);
   }
 }
 /// Back where you typed it. True if that's on the screen.
