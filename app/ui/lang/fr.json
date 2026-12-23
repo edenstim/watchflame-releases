@@ -2068,5 +2068,12 @@
  "You're not on the server this was recorded on right now, so nothing was sent. Go back to it and try again.": "Tu n'es pas en ce moment sur le serveur où cela a été enregistré, donc rien n'a été envoyé. Retournes-y et réessaie.",
  "A voice message from a while ago couldn't be sent.": "Un message vocal d'il y a un moment n'a pas pu être envoyé.",
  "Signed out {0}.": "{0} a été déconnecté.",
- "Your chats are reconnecting. Your voice message is sent once they are back.": "Tes discussions se reconnectent. Ton message vocal sera envoyé dès leur retour."
+ "Your chats are reconnecting. Your voice message is sent once they are back.": "Tes discussions se reconnectent. Ton message vocal sera envoyé dès leur retour.",
+ "You're not connected to this server right now. Your voice message is sent once you're back.": "Tu n'es pas connecté à ce serveur pour le moment. Ton message vocal sera envoyé dès ton retour.",
+ "Your microphone didn't open, so others can't hear you. You can still hear everyone. Watchflame keeps trying.": "Ton micro ne s'est pas ouvert, donc les autres ne t'entendent pas. Toi, tu entends toujours tout le monde. Watchflame continue d'essayer.",
+ "Your account came from a backup, and it was signed out everywhere since. Sign in once to use it on this PC.": "Ton compte vient d'une sauvegarde et a été déconnecté partout depuis. Connecte-toi une fois pour l'utiliser sur ce PC.",
+ "On a stage, only people invited to speak can play sounds.": "Sur une scène, seules les personnes invitées à parler peuvent jouer des sons.",
+ "The connection was lost right away. Try again.": "La connexion a été perdue aussitôt. Réessaie.",
+ "Your account is on this server from too many devices at once.": "Ton compte est sur ce serveur depuis trop d'appareils à la fois.",
+ "Your microphone didn't open. Check that it's plugged in and that Windows lets apps use it.": "Ton micro ne s'est pas ouvert. Vérifie qu'il est branché et que Windows autorise les applications à l'utiliser."
 }
