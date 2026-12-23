@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.145';
+export const VERSION = '0.1.146';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -160,7 +160,7 @@ function thisDevice() {
   return { id, name: window.WfNative ? 'Android app' : os ? `${br} on ${os}` : br };
 }
 
-const SLOW_OPS = new Set(['restore', 'delete', 'account_delete', 'move_region']);
+const SLOW_OPS = new Set(['restore', 'delete', 'account_delete', 'move_region', 'create', 'create_in']);
 async function mgr(host, req) {
   const { ws, device, server } = await pipe(host, 'account');
   return new Promise((resolve, reject) => {
@@ -568,7 +568,7 @@ async function callConnect({ target, password }) {
   const g = ++callGen;
   const { ws, server, streams, first } = await openServer(inv, password);
   if (g !== callGen) { ws.close(); throw 'Canceled.'; }
-  const c = { ws, server, session: first.session, features: first.features || 0, features2: first.features2 || 0, inVoice: false, isCall: true };
+  const c = { ws, server, session: first.session, features: first.features || 0, features2: first.features2 || 0, inVoice: false, isCall: true, pings: [], asked: 0 };
   c.mux = streams ? new Mux(ws, (st) => onServerStream(c, st), streams > 1) : null;
   voiceWatch(c, first);
   call = c;
@@ -581,16 +581,22 @@ async function callConnect({ target, password }) {
     }
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
-    if (m.t === 'pong') return;
+    if (m.t === 'pong') {
+      if (c.asked) c.pings.push(performance.now() - c.asked);
+      c.asked = 0;
+      if (c.pings.length > 5) c.pings.shift();
+      return;
+    }
     voiceWatch(c, m);
     emit('wf-call-msg', m);
   };
   ws.onclose = () => {
     if (call !== c) return;
     closeCall();
+    if (home) stillThere(home.ws); // the way back in goes through the chats' connection: is that gone too?
     emit('wf-call-closed', 'Connection lost.');
   };
-  if (first.pong) c.timer = keepAsking(ws, 5000, 3, () => ws.send(JSON.stringify({ t: 'ping', n: 0 })));
+  if (first.pong) c.timer = keepAsking(ws, 5000, 3, () => { c.asked = performance.now(); ws.send(JSON.stringify({ t: 'ping', n: 0 })); });
   if (selfState.muted || selfState.deafened) ws.send(JSON.stringify({ t: 'set_state', muted: selfState.muted, deafened: selfState.deafened }));
   return first;
 }
@@ -1493,8 +1499,9 @@ async function homeDownload({ conv, id, key: fkey, name, size, tag }) {
   muxOf(home);
   const target = await saveTarget(name);
   if (!target) return null;
-  const s = home.mux.open(true);
+  let s;
   try {
+    s = muxOf(home).open(true); // (gone while you picked where to save it: an error like any other)
     await s.writeMsg({ t: 'get', conv, id });
     s.finish();
     const m = await s.readMsg(30000).catch(() => { throw "The server didn't answer."; });
@@ -1512,7 +1519,7 @@ async function homeDownload({ conv, id, key: fkey, name, size, tag }) {
     }
     opener.free();
     await saveDone(target, name);
-  } catch (e) { s.reset(); await saveAbort(target); throw e; }
+  } catch (e) { s?.reset(); await saveAbort(target); throw e; }
   emit('wf-msg', { t: 'notice', text: `Saved ${name}.` });
   return null;
 }
@@ -1664,6 +1671,11 @@ const commands = {
     const p = [...conn.pings].sort((a, b) => a - b);
     return { rtt_ms: p.length ? p[p.length >> 1] : null, server_id: conn.server, session: conn.session };
   },
+  call_link: () => {
+    if (!call) return null;
+    const p = [...call.pings].sort((a, b) => a - b);
+    return { rtt_ms: p.length ? p[p.length >> 1] : null };
+  },
   account_signin: signin,
   passkey_signin: passkeySignin,
   passkey_add: passkeyAdd,
@@ -1751,7 +1763,8 @@ const commands = {
   notify: ({ title, body, tag, call, at, missed }) => {
     if (document.hasFocus()) return;
     if (window.WF_SHELL) { shell({ t: 'notify', title, body, tag: tag || '', call: !!call, missed: !!missed, at: at || 0 }); return; }
-    if (!('Notification' in window)) return;
+    // (Browsers on Android have it, but only let a page without a service worker ask, never show.)
+    if (!('Notification' in window) || /Android/.test(navigator.userAgent)) return;
     if (seenElsewhere(tag)) return;
     if (Notification.permission === 'granted') return notifyOnce(title, body, tag);
     if (Notification.permission === 'default') askNotify = true;
