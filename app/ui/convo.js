@@ -524,7 +524,7 @@ function chatsSection(outer) {
     return;
   }
   if (!S.settings?.account) {
-    box.append(h('div', { class: 'muted small', style: 'padding:4px 10px' }, 'Sign in to a Watchflame account to message people and start group chats.'));
+    box.append(h('div', { class: 'muted small', style: 'padding:4px 10px' }, 'Sign in to a Watchflame account to message people and start group chats.', ' ', h('button', { class: 'link-btn', onclick: () => showAuth('signup') }, 'Create an account')));
     for (const r of serverDmRows('')) box.append(r);
     return;
   }
@@ -592,7 +592,7 @@ function renderFriendsPop() {
   const box = h('div', { class: 'fp-list' });
   pop.append(box);
   if (!S.settings?.account) {
-    box.append(h('div', { class: 'muted small fp-empty' }, 'Sign in to a Watchflame account to add friends.'));
+    box.append(h('div', { class: 'muted small fp-empty' }, 'Sign in to a Watchflame account to add friends.', ' ', h('button', { class: 'link-btn', onclick: () => { toggleFriendsPop(false); showAuth('signup'); } }, 'Create an account')));
     return;
   }
   if (!H.on) { box.append(h('div', { class: 'muted small fp-empty' }, H.connecting ? 'Connecting…' : 'Not connected. Trying again shortly…')); return; }
@@ -1424,6 +1424,7 @@ function pickPeople({ title, ok, exclude = [], withName = false, onDone }) {
 }
 
 function newConversation() {
+  if (!needAccount('Chats outside a server, and group chats, belong to an account.')) return;
   if (!H.on) return toast('Messages are connecting. Try again in a moment.', true);
   pickPeople({
     title: 'New message',
