@@ -334,6 +334,7 @@ function onHome(ev) {
     case 'deleted': {
       const list = H.msgs.get(ev.conv);
       if (list) H.msgs.set(ev.conv, list.filter((x) => x.id !== ev.id));
+      convGone.add(ev.id);
       if (H.open === ev.conv) renderConvMsgs('keep');
       return;
     }
@@ -410,6 +411,7 @@ function onHome(ev) {
       H.pendingDm = null;
       if (signedOutElsewhere(ev.message)) return;
       convRefused();
+      historyRefused();
       toast(ev.message, true);
       return;
     default:
@@ -492,11 +494,17 @@ function syncConvDraft() {
   if (input.value) input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
   return true;
 }
+/// An older page didn't come: the button works again. (Only those: a chat's first page is asked
+/// for by drawing it, which would ask again at once.)
+function historyRefused() {
+  convGoing++;
+  for (const conv of [...H.loading]) if (H.msgs.get(conv)?.length) { H.loading.delete(conv); if (H.open === conv && S.view === 'msgs') renderConvMsgs('keep'); }
+}
 function loadHistory(conv, before = null) {
   if (H.loading.has(conv)) return;
   H.loading.add(conv);
   if (!H.msgs.has(conv)) H.msgs.set(conv, []);
-  homeReq({ t: 'history', conv, before });
+  invoke('home_req', { req: { t: 'history', conv, before } }).catch((e) => { toast(errText(e), true); historyRefused(); });
 }
 /// "Send message" on someone: your account DM with them, or the server's private chat if they have no account.
 function messageUser(id) {
@@ -1028,7 +1036,7 @@ function renderConvMsgs(scroll = 'auto') {
     if (m.file) body.append(fileEl({ ...m.file, conv: m.conv }));
     if (m.text && !m.bad) { const lp = linkPreviewEl(m.text, mine); if (lp) body.append(lp); }
     if (m.reactions && Object.keys(m.reactions).length) body.append(convReactionsEl(m));
-    if (m.reply_to) body.prepend(convReplyRef(m.reply_to, list));
+    if (m.reply_to) body.prepend(convReplyRef(m.reply_to, list, m.conv));
     const row = h('div', { class: `msg${cont ? ' cont' : ''}`, 'data-id': m.id }, h('div', { class: 'cv-av msg-av' }, personAv(m.from), presDot(m.from)), body);
     const acts = h('div', { class: 'msg-actions' },
       h('button', { title: 'Add reaction', onclick: (e) => { e.stopPropagation(); showCtx(e, emojiPickerItems((x) => convReact(m, x))); } }, '☺'),
@@ -1074,8 +1082,43 @@ function sysRow(m) {
   return h('div', { class: 'cv-sys' }, text, h('span', { class: 'muted' }, ` · ${fmtTime(m.ts)}`));
 }
 
-function convReplyRef(id, list) {
+/// Shows a message of a chat, loading older ones until it's there.
+let convGoing = 0;
+const convGone = new Set(); // messages known to be deleted
+async function convGoTo(conv, id) {
+  const mine = ++convGoing;
+  let waited = 0;
+  for (let pages = 0; pages < 100;) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (mine !== convGoing || H.open !== conv || S.view !== 'msgs') return;
+    const row = $(`#cv-msgs .msg[data-id="${CSS.escape(id)}"]`);
+    if (row) {
+      row.scrollIntoView({ block: 'center' });
+      row.classList.add('flash');
+      setTimeout(() => row.classList.remove('flash'), 1600);
+      return;
+    }
+    const list = H.msgs.get(conv);
+    if (!H.on || !list || H.loading.has(conv)) { if ((waited += 100) > 10_000) break; continue; }
+    if (list.some((x) => x.id === id)) { if ((waited += 100) > 10_000) break; continue; } // drawn in a moment
+    if (!H.more.get(conv)) {
+      convGone.add(id);
+      renderConvMsgs('keep');
+      return toast("That message isn't in this chat any more.");
+    }
+    waited = 0;
+    // (The server hands out so much at a time, and more slowly after that: pictures weigh the most.)
+    const heavy = list.slice(0, 60).reduce((n, x) => n + (x.image?.length || 0), 0) / 1e6;
+    if (pages++ > 5 || heavy > 3) await new Promise((r) => setTimeout(r, 300 + heavy * 220));
+    if (mine !== convGoing || H.open !== conv) return;
+    loadHistory(conv, list[0]?.ts);
+  }
+  toast("That message couldn't be loaded. Try again in a moment.", true);
+}
+
+function convReplyRef(id, list, conv) {
   const o = (list || []).find((x) => x.id === id);
+  if (!o && H.more.get(conv) && !convGone.has(id)) return h('div', { class: 'reply-ref muted', title: 'Jump to the message', onclick: () => convGoTo(conv, id) }, '↪ An older message');
   if (!o) return h('div', { class: 'reply-ref muted' }, '↪ Original message was deleted');
   const snippet = (o.bad ? '🔒' : (o.text || '').replace(/\|\|[\s\S]+?\|\|/g, '▒▒▒').replace(/(\*\*|~~|`)/g, '') || (o.image ? '🖼 Picture' : '')).replace(/\s+/g, ' ').slice(0, 90);
   const el = h('div', { class: 'reply-ref', title: 'Jump to the message' }, '↪ ', h('b', {}, person(o.from).name), ' ', h('span', { class: 'muted' }, snippet));
@@ -1523,7 +1566,7 @@ async function joinCall(ev) {
     // You've gone on with it on another device meanwhile: not both.
     if (back && w.users.some((u) => u.id === S.myId && u.voice != null && u.session !== w.session && !back.mine.has(u.session))) return void hangUp();
     if (back) { back.at = Date.now(); H.callBack = null; }
-    S.call = { conv: ev.conv, back, by: ev.by, session: w.session, features: w.features || 0, users: new Map(w.users.map((u) => [u.session, u])) };
+    S.call = { conv: ev.conv, back, by: ev.by, session: w.session, features: w.features || 0, features2: w.features2 || 0, users: new Map(w.users.map((u) => [u.session, u])) };
     const early = S.callPre || [];
     S.callPre = null;
     H.callConnecting = false;
@@ -1615,6 +1658,10 @@ async function hangUp() {
   await invoke('call_disconnect').catch(() => {});
   renderAll();
 }
+/// When this PC or phone last woke from sleep: hours may have passed since you were in that call.
+let wokeAt = 0;
+let lastTick = Date.now();
+setInterval(() => { const now = Date.now(); if (now - lastTick > 150_000) wokeAt = now; lastTick = now; }, 5000);
 /// The call's connection dropped. `lost`: the network's doing, so you're put back in by itself
 /// while it's still going on.
 function callDropped(reason, lost = false) {
@@ -1631,7 +1678,8 @@ function callDropped(reason, lost = false) {
   // (Back only just now, and gone again: that's still the same try.)
   const last = was.back && Date.now() - was.back.at < 30_000 ? was.back : null;
   const until = last?.until ?? Date.now() + 60_000;
-  if (lost && on && Date.now() < until) {
+  const slept = Date.now() - wokeAt < 60_000 || Date.now() - lastTick > 150_000;
+  if (lost && on && !slept && Date.now() < until) {
     const b = H.callBack = { conv, started: on.started, until, mine: (last?.mine || new Set()).add(was.session) };
     toastAction('The call dropped. Getting you back in…', 'Stay out', () => { if (H.callBack === b) hangUp(); }, 15000);
     setTimeout(callBackIn, 1000, b);
