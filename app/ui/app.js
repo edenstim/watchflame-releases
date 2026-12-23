@@ -1127,7 +1127,7 @@ function renderMe() {
   meAv.style.backgroundImage = pic ? `url("${pic}")` : '';
   meAv.classList.toggle('pic', !!pic);
   let sub = 'Not connected';
-  if (S.reconnect) sub = S.reconnect.starting ? 'Connecting…' : 'Reconnecting…';
+  if (S.reconnect) sub = S.reconnect.starting || justWoke() ? 'Connecting…' : 'Reconnecting…';
   else if (S.connecting) sub = 'Connecting…';
   else if (S.conn) sub = S.rtt != null ? `Connected · ${Math.round(S.rtt)}ms` : 'Connected';
   $('#me-sub').textContent = sub;
@@ -2232,6 +2232,8 @@ function startReconnect(reason) {
   window.dispatchEvent(new Event('wf-refused')); // (what was asked for isn't coming)
   S.speaking.clear();
   scheduleReconnect();
+  // Noticed only after unlocking the phone (it takes some seconds to be sure): straight back in.
+  if (!again && Date.now() - (S.wokeAt || 0) < 10_000) { S.wokeAt = Date.now(); setTimeout(tryReconnect, 0); }
   clearInterval(reconnectTick);
   reconnectTick = setInterval(renderReconnect, 1000);
   renderAll();
@@ -2275,7 +2277,7 @@ async function tryReconnect() {
     askLost();
     if (r.voice != null && !S.call && !H.callConnecting && !H.callBack && S.conn.channels.some((c) => c.id === r.voice)) { lastBack.voice = r.voice; joinVoice(r.voice); }
     if (cached?.length && S.textChannel === at.text && !S.messages.get(at.text)?.length) { S.messages.set(at.text, cached); renderMain(); }
-    if (!r.starting) toast(`Reconnected to ${S.conn.serverName}.`);
+    if (!r.starting && !justWoke()) toast(`Reconnected to ${S.conn.serverName}.`);
     renderAll();
   } catch (e) {
     if (S.reconnect !== r) return;
@@ -2321,10 +2323,13 @@ function cancelReconnect(goHome = true) {
   renderAll();
 }
 
+/// Just back from a locked phone: getting back in is only mentioned if it takes a while.
+const justWoke = () => Date.now() - (S.wokeAt || 0) < 4000;
+
 function renderReconnect() {
   const bar = $('#reconnect');
   const r = S.reconnect;
-  bar.hidden = !r;
+  bar.hidden = !r || justWoke();
   if (!r) return;
   const secs = Math.max(0, Math.ceil((r.nextAt - Date.now()) / 1000));
   const status = r.trying ? 'Trying now…' : `Trying again in ${secs}s`;
