@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.146';
+export const VERSION = '0.1.147';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -123,6 +123,25 @@ const saveServers = () => {
 const myId = () => wf.idOf(key);
 
 // ---------- the pipe ----------
+/// The VPS says when a long message is on its way (kind 8 in server/src/web.rs): nothing else
+/// comes until it's here, which on a slow line takes minutes. Remembers how long that's fine.
+function watchLong(ws) {
+  ws.longUntil = 0;
+  ws.addEventListener('message', (e) => {
+    if (typeof e.data === 'string') { ws.longUntil = 0; return; }
+    const v = new DataView(e.data);
+    // (At 5 KB a second.)
+    if (v.byteLength >= 9 && v.getUint8(0) === 8) ws.longUntil = performance.now() + Math.min(600_000, 15_000 + v.getUint32(5) / 5);
+  });
+}
+const longComing = (ws) => performance.now() < (ws.longUntil || 0);
+/// Calls `giveUp` after `ms`, or once a long message on its way is overdue. Returns how to stop it.
+function patient(ws, ms, giveUp) {
+  let t = setTimeout(function look() {
+    if (longComing(ws)) t = setTimeout(look, 1000); else giveUp();
+  }, ms);
+  return () => clearTimeout(t);
+}
 /// Opens a WebSocket to a server ('server') or the account host ('account').
 /// Resolves with { ws, device, server } once the VPS has reached it.
 function pipe(id, to) {
@@ -134,7 +153,7 @@ function pipe(id, to) {
     const t = setTimeout(() => fail('Timed out reaching the server. Is it online?'), 35000);
     // Testing on one PC only: direct addresses for ids (the VPS ignores them).
     const lab = store.get('wf-lab-addrs', null);
-    ws.onopen = () => ws.send(JSON.stringify(lab?.[id] ? { connect: id, to, streams: 2, addrs: lab[id] } : { connect: id, to, streams: 2 }));
+    ws.onopen = () => ws.send(JSON.stringify({ connect: id, to, streams: 2, long: to !== 'account', addrs: lab?.[id] }));
     ws.onerror = () => fail('Could not reach Watchflame. Check your internet connection and try again.');
     ws.onclose = () => fail('Could not reach the server.');
     ws.onmessage = (e) => {
@@ -144,6 +163,7 @@ function pipe(id, to) {
       if (m.full) return fail(m.error);
       if (m.error) return fail(/timed out|deadline/i.test(m.error) ? 'Timed out reaching the server. Is it online?' : (console.warn('connect', m.error), "Could not reach the server. It may be turned off, or there's a problem with the internet connection."));
       ws.onmessage = ws.onclose = ws.onerror = null;
+      watchLong(ws);
       resolve({ ws, device: m.device, server: m.server, streams: m.streams || 0 });
     };
   });
@@ -728,10 +748,10 @@ async function openServer(inv, password) {
     status: settings.status || 'online', status_text: settings.status_text || undefined,
   }));
   const first = await new Promise((resolve, reject) => {
-    const t = setTimeout(() => { ws.close(); reject('The server did not answer.'); }, 15000);
+    const stop = patient(ws, 15000, () => { ws.close(); reject('The server did not answer.'); });
     // Anything binary before the welcome is ignored.
-    ws.onmessage = (e) => { if (typeof e.data !== 'string') return; clearTimeout(t); try { resolve(JSON.parse(e.data)); } catch { reject('Unexpected reply from server'); } };
-    ws.onclose = () => { clearTimeout(t); reject('The server closed the connection.'); };
+    ws.onmessage = (e) => { if (typeof e.data !== 'string') return; stop(); try { resolve(JSON.parse(e.data)); } catch { reject('Unexpected reply from server'); } };
+    ws.onclose = () => { stop(); reject('The server closed the connection.'); };
   });
   if (first.t === 'rejected') { ws.close(); throw first.reason; }
   if (first.t !== 'welcome') { ws.close(); throw 'Unexpected reply from server'; }
@@ -1225,6 +1245,8 @@ function keepAsking(ws, every, most, ping) {
   let quiet = 0;
   ws.addEventListener('message', () => { quiet = 0; });
   return setInterval(() => {
+    // (Nothing else can come while a long message does.)
+    if (longComing(ws)) quiet = 0;
     if (quiet >= most) return dropNow(ws);
     quiet++;
     ping();
@@ -1237,7 +1259,10 @@ function stillThere(ws) {
   const on = () => { heard = true; };
   ws.addEventListener('message', on);
   try { ws.send(JSON.stringify({ t: 'ping', n: 0 })); } catch {}
-  setTimeout(() => {
+  // (In the middle of a long message: a minute at most.)
+  const until = performance.now() + 60_000;
+  setTimeout(function look() {
+    if (!heard && longComing(ws) && performance.now() < until) { setTimeout(look, 1000); return; }
     ws.removeEventListener('message', on);
     if (!heard) dropNow(ws);
   }, 4000);
@@ -1259,9 +1284,9 @@ async function homeConnect({ host }) {
   if (g !== homeGen) { ws.close(); throw 'Canceled.'; }
   ws.send(JSON.stringify({ version: 1, user: myId(), sig: wf.deviceSig(key, server, device), device: thisDevice(), hidden: settings.status === 'invisible' }));
   const first = await new Promise((resolve, reject) => {
-    const t = setTimeout(() => { ws.close(); reject('The conversations server did not answer.'); }, 15000);
-    ws.onmessage = (e) => { clearTimeout(t); try { resolve(JSON.parse(e.data)); } catch { reject('Unexpected answer.'); } };
-    ws.onclose = () => { clearTimeout(t); reject('Could not reach the conversations server.'); };
+    const stop = patient(ws, 15000, () => { ws.close(); reject('The conversations server did not answer.'); });
+    ws.onmessage = (e) => { if (typeof e.data !== 'string') return; stop(); try { resolve(JSON.parse(e.data)); } catch { reject('Unexpected answer.'); } };
+    ws.onclose = () => { stop(); reject('Could not reach the conversations server.'); };
   });
   if (first.t === 'error') { ws.close(); throw first.message; }
   const me = { ws, timer: null, n: 0, mux: streams ? new Mux(ws, (st) => st.reset(), streams > 1) : null };
@@ -1525,8 +1550,11 @@ async function homeDownload({ conv, id, key: fkey, name, size, tag }) {
 }
 
 function captureBind() {
+  capturing?.(null);
   return new Promise((resolve) => {
+    const over = setTimeout(() => done(null), 10_000);
     const done = (v) => {
+      clearTimeout(over);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('mousedown', onMouse, true);
       capturing = null;
@@ -1622,6 +1650,7 @@ const commands = {
     else e.recCancel();
   },
   capture_bind: captureBind,
+  bind_cancel: () => capturing?.(null),
   set_ui_scale: ({ scale }) => {
     const v = Math.max(0.8, Math.min(1.5, Number(scale) || 1.1));
     applyScale(v);
