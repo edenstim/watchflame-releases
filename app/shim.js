@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.144';
+export const VERSION = '0.1.145';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -19,8 +19,19 @@ const NOT_YET = 'That isn\'t in the browser version yet. Use the Watchflame app 
 
 const store = {
   get: (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-  set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
+  set: (k, v) => keep(k, JSON.stringify(v)),
 };
+/// Saves it. When the browser's storage is full, copies that can be fetched again make room.
+function keep(k, text) {
+  try { return localStorage.setItem(k, text); } catch (e) {
+    for (const spare of ['wf-last-server', 'wf-wrapped-others']) {
+      if (localStorage.getItem(spare) == null) continue;
+      localStorage.removeItem(spare);
+      try { return localStorage.setItem(k, text); } catch { /* still no room */ }
+    }
+    throw e;
+  }
+}
 
 // ---------- events ----------
 const handlers = new Map();
@@ -59,6 +70,37 @@ document.addEventListener('click', () => {
   askNotify = false;
   Notification.requestPermission();
 }, true);
+// Several tabs: each gets every chat message (and a server's, when both are on it). The one
+// you're looking at keeps saying so, with its server, and the others stay quiet about those.
+const TAB = Math.random().toString(36).slice(2);
+function tellTabs() {
+  if (window.WF_SHELL || startingOver) return;
+  try {
+    if (document.hasFocus()) localStorage.setItem('wf-looking', JSON.stringify({ tab: TAB, server: conn?.server || null, at: Date.now() }));
+    else if (store.get('wf-looking', null)?.tab === TAB) localStorage.removeItem('wf-looking');
+  } catch { /* no room: each tab speaks for itself */ }
+}
+setInterval(tellTabs, 4000);
+for (const t of ['focus', 'blur', 'pagehide']) window.addEventListener(t, () => setTimeout(tellTabs, 0));
+/// Whether another tab, in front of you now, shows what this is about (see noteTag in app.js).
+function seenElsewhere(tag) {
+  const l = tag ? store.get('wf-looking', null) : null;
+  if (!l || l.tab === TAB || Math.abs(Date.now() - l.at) > 10_000) return false;
+  return !tag.startsWith('s:') || tag.split(':')[1] === l.server;
+}
+window.wfSeenElsewhere = seenElsewhere;
+/// A browser notification, from one tab only when several have the same to say.
+async function notifyOnce(title, body, tag) {
+  const show = () => { new Notification(title, tag ? { body, tag, renotify: true } : { body }); };
+  if (!tag || !navigator.locks) return show();
+  await navigator.locks.request('wf-notify', () => {
+    const last = store.get('wf-noted', null);
+    // (The same words twice from this tab are two messages.)
+    if (last && last.tab !== TAB && last.tag === tag && last.n === body?.length && Math.abs(Date.now() - last.at) < 3000) return;
+    try { store.set('wf-noted', { tab: TAB, tag, n: body?.length, at: Date.now() }); } catch { /* shown twice at worst */ }
+    show();
+  });
+}
 const DEFAULTS = {
   display_name: '', account: null, input_device: null, output_device: null, mode: 'voice_activity',
   ptt_key: { kind: 'key', value: 'CapsLock' }, ptt_release_ms: 150, mute_key: null, deafen_key: null,
@@ -73,7 +115,11 @@ const listedAt = (s) => s?.at || s?.last_used || 0;
 // Its `at` when forgotten on another device while you were on it here: gone by the next start.
 const LEAVING = 1;
 let servers = store.get('wf-servers', []).filter((s) => s.at !== LEAVING);
-const saveServers = () => { store.set('wf-servers', servers); emit('wf-servers', servers); };
+const saveServers = () => {
+  // (No room to keep it: it's right until the page closes, and being connected goes on.)
+  try { store.set('wf-servers', servers); } catch (e) { console.warn('[servers] not saved', e); }
+  emit('wf-servers', servers);
+};
 const myId = () => wf.idOf(key);
 
 // ---------- the pipe ----------
@@ -419,7 +465,8 @@ function onServerStream(c, st) {
     let head;
     try { head = await st.read(3, 0); } catch { return; }
     if (head[0] !== 1) { st.reset(); return; }
-    watches.set(st, { c, stop: () => st.reset() });
+    const sharer = head[1] | (head[2] << 8);
+    watches.set(st, { c, sharer, stop: () => st.reset() });
     try {
       for (;;) {
         const n = new DataView((await st.read(4, 0)).buffer).getUint32(0, true);
@@ -431,12 +478,17 @@ function onServerStream(c, st) {
         if (c !== av()) continue;
         if (rec[2] & 2) {
           const ml = rec[11] | (rec[12] << 8);
-          voice?.streamPacket(rec.subarray(13 + ml));
+          voice?.streamPacket(sharer, rec.subarray(13 + ml));
           continue;
         }
         try { screenView?.onmessage?.(rec.buffer); } catch (e) { console.error(e); }
       }
-    } catch {} finally { watches.delete(st); st.reset(); }
+    } catch {} finally {
+      watches.delete(st);
+      st.reset();
+      // (Unless it goes on in a newer stream.)
+      if (c === av() && ![...watches.values()].some((w) => w.c === c && w.sharer === sharer)) voice?.streamStop(sharer);
+    }
   })();
 }
 function screenWatch({ session, channel }) {
@@ -749,7 +801,7 @@ async function connect({ target, password, auto }) {
   servers.unshift({ id: first.server_id, name: first.server_name || inv.name || 'Server', addr: { id: first.server_id, addrs: [] }, last_used: Date.now(), at, icon: first.icon ?? null, dedicated: !!first.dedicated, mine: first.role === 'owner' });
   saveServers();
   settings.last_server = first.server_id;
-  store.set('wf-settings', settings);
+  try { store.set('wf-settings', settings); } catch (e) { console.warn('[settings] not saved', e); }
   return decrypt(first);
 }
 
@@ -891,17 +943,27 @@ async function passkeySignin({ host }) {
 }
 
 function finishSignin(user, k, list) {
+  const next = { ...settings, account: user };
+  if (!next.display_name || next.display_name === 'Player') next.display_name = user;
+  const theirs = (list || []).filter((s) => !s.removed).map((s) => ({ id: s.id, name: s.name, addr: { id: s.id, addrs: [] }, last_used: s.at, icon: s.icon || null, dedicated: !!s.dedicated, mine: !!s.mine }));
+  // All of it or none: a new key with the old account's id couldn't connect to anything.
+  const before = ['wf-key', 'wf-settings', 'wf-servers'].map((n) => [n, localStorage.getItem(n)]);
+  try {
+    store.set('wf-key', k);
+    store.set('wf-settings', next);
+    store.set('wf-servers', theirs);
+  } catch {
+    for (const [n] of before) localStorage.removeItem(n);
+    for (const [n, v] of before) if (v != null) localStorage.setItem(n, v);
+    throw "This browser is out of storage space, so you couldn't be signed in. Free up some space and try again.";
+  }
   if (k !== key) { // (whatever was counted here before isn't theirs)
     startingOver = true;
     for (const n of Object.keys(localStorage)) if (n.startsWith('wf-wrapped')) localStorage.removeItem(n);
   }
   key = k;
-  store.set('wf-key', key);
-  settings.account = user;
-  if (!settings.display_name || settings.display_name === 'Player') settings.display_name = user;
-  store.set('wf-settings', settings);
-  servers = (list || []).filter((s) => !s.removed).map((s) => ({ id: s.id, name: s.name, addr: { id: s.id, addrs: [] }, last_used: s.at, icon: s.icon || null, dedicated: !!s.dedicated, mine: !!s.mine }));
-  store.set('wf-servers', servers);
+  settings = next;
+  servers = theirs;
   location.reload();
 }
 
@@ -1245,7 +1307,8 @@ async function signup({ host, username, password, name, line, invite }) {
   if (shown) settings.display_name = shown;
   else if (!settings.display_name || settings.display_name === 'Player') settings.display_name = user;
   settings.name_at = Date.now();
-  store.set('wf-settings', settings);
+  // (The account exists now: whatever happens, its recovery code has to be shown.)
+  try { store.set('wf-settings', settings); } catch (e) { console.warn('[settings] not saved', e); }
   try { await accountSync({ host }); } catch { /* next time */ }
   return code;
 }
@@ -1689,8 +1752,9 @@ const commands = {
     if (document.hasFocus()) return;
     if (window.WF_SHELL) { shell({ t: 'notify', title, body, tag: tag || '', call: !!call, missed: !!missed, at: at || 0 }); return; }
     if (!('Notification' in window)) return;
-    if (Notification.permission === 'granted') new Notification(title, { body });
-    else if (Notification.permission === 'default') askNotify = true;
+    if (seenElsewhere(tag)) return;
+    if (Notification.permission === 'granted') return notifyOnce(title, body, tag);
+    if (Notification.permission === 'default') askNotify = true;
   },
   get_autostart: () => false,
   auto_backup_status: () => null,
@@ -1735,7 +1799,7 @@ const commands = {
   wrapped_others: ({ year }) => Object.values(store.get('wf-wrapped-others', {})[year] || {}),
   wrapped_save: ({ year, data }) => {
     if (startingOver) return;
-    localStorage.setItem(`wf-wrapped-${year}`, data);
+    keep(`wf-wrapped-${year}`, data);
     store.set('wf-wrapped-at', { ...wrappedAt(), [year]: Date.now() });
   },
   save_text: async ({ name, text }) => { await saveBlob(new Blob([text]), name); return name; },
