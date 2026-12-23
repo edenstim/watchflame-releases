@@ -468,7 +468,7 @@ function voiceEl(data) {
   if (now) return now;
   const params = Object.fromEntries(data.slice(5, data.indexOf(',')).split(';').slice(1).map((p) => p.split('=')).filter((p) => p.length === 2));
   const dur = Number(params.dur) || 0;
-  const peaks = (params.peaks || '').split('').map((c) => (c.charCodeAt(0) - 97) / 15);
+  const peaks = (params.peaks || '').slice(0, 100).split('').map((c) => (c.charCodeAt(0) - 97) / 15);
   const bars = (peaks.length ? peaks : Array(40).fill(0.3)).map((v) => h('span', { style: `height:${Math.round(12 + Math.max(0, Math.min(1, v)) * 88)}%` }));
   const wave = h('div', { class: 'vm-wave' }, ...bars);
   const time = h('span', { class: 'vm-time' }, fmtDur(dur));
@@ -1241,11 +1241,17 @@ function dayLine(ts) {
 }
 
 // Message rows (the channel, or a thread) into a box.
+/// In place of a message that can't be drawn (a changed app can send anything), so the rest
+/// still shows. `del`: deletes it, if you may.
+function brokenRow(m, del) {
+  return h('div', { class: 'msg', 'data-id': m.id || '' }, h('span'), h('div', {}, h('div', { class: 'body warn' }, tr("This message can't be shown."))),
+    del ? h('div', { class: 'msg-actions' }, h('button', { class: 'danger', title: 'Delete', onclick: del }, '🗑')) : '');
+}
 function msgRows(list, box, { dm = false, canEdit = false, chat2 = false, all = list, inThread = false } = {}) {
   const threads = !dm && (S.conn.features & FEAT_THREADS) !== 0;
   let prev = null;
   let lastDay = '';
-  for (const m of list) {
+  for (const m of list) try {
     // A line at each new day (a thread is short: its replies say the date themselves).
     const day = new Date(m.ts).toDateString();
     if (!inThread && day !== lastDay) { box.append(dayLine(m.ts)); prev = null; }
@@ -1288,6 +1294,11 @@ function msgRows(list, box, { dm = false, canEdit = false, chat2 = false, all = 
     if (acts.childNodes.length) row.append(acts);
     box.append(row);
     prev = m;
+  } catch (e) {
+    console.error(e);
+    const mine = m.author_id === S.myId;
+    box.append(brokenRow(m, canEdit && m.id && (mine || (!dm && isMod())) ? () => deleteMessage(m, mine) : null));
+    prev = null;
   }
 }
 
@@ -1421,6 +1432,8 @@ function findMentions(text) {
 const INLINE = /(`[^`\n]+`)|(\|\|[\s\S]+?\|\|)|(\*\*[\s\S]+?\*\*)|(~~[\s\S]+?~~)|(\*[^*\s][^*]*?\*)|(\b_[^_\s][^_]*?_\b)|(https?:\/\/[^\s<>"]+[^\s<>".,:;'!?)\]])/;
 const FWD = '↪ Forwarded from ';
 function fmtText(text) {
+  // (An app sends 4000 at most. A changed one could send megabytes, which take minutes to draw.)
+  if (text.length > 20_000) text = `${text.slice(0, 20_000)}…`;
   // A forwarded message: its "from" line, then the message in a box.
   if (text.startsWith(FWD) && text.includes('\n')) {
     const nl = text.indexOf('\n');
@@ -1546,7 +1559,7 @@ function replyRefEl(id, list) {
   // Plain text: spoilers hidden, formatting marks dropped.
   const plain = (o.text || '').replace(/\|\|[\s\S]+?\|\|/g, '▒▒▒').replace(/```[\s\S]*?```/g, '[code]').replace(/(\*\*|~~|`)/g, '');
   const snippet = (plain || (o.image ? '🖼 Image' : o.file ? `📎 ${o.file.name}` : '')).replace(/\s+/g, ' ').slice(0, 90);
-  const el = h('div', { class: 'reply-ref', title: 'Jump to the message' }, '↪ ', nameEl('b', '', o.author_name, o.author_id), ' ', h('span', { class: 'muted' }, snippet));
+  const el = h('div', { class: 'reply-ref', title: 'Jump to the message' }, '↪ ', nameEl('b', '', o.author_name, o.author_id), ' ', h('span', { class: 'muted', ...(plain || o.file ? { 'data-no-tr': '' } : {}) }, snippet));
   el.onclick = () => {
     const row = $(`#messages .msg[data-id="${CSS.escape(id)}"]`);
     if (row) { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 1500); }
@@ -2591,26 +2604,31 @@ async function refreshServers() {
 /// `auto`: opening the app, rather than you choosing it.
 async function joinSaved(s, keepView = false, auto = false) {
   if (!keepView && S.view === 'msgs') { S.view = null; renderAll(); }
+  if (!S.connecting) S.connectingId = null; // (one still waking up: not that one any more)
   if (S.reconnect?.serverId === s.id) return tryReconnect();
   if (S.reconnect) cancelReconnect(false);
-  if (S.conn?.serverId === s.id || S.connecting) return;
+  if (S.conn?.serverId === s.id || S.connecting) return renderRail();
   S.connectingId = s.id;
   renderRail();
+  // Starting or waking it takes a while: still the one you want then?
+  const on = S.conn?.serverId;
+  const still = () => S.connectingId === s.id && !S.connecting && (!S.conn || S.conn.serverId === on);
   try {
     const local = localById(s.id);
     if (local) {
       // Hosted on this PC: make sure it's running, then join it.
-      await openLocalInner(local);
+      await openLocalInner(local, still);
     } else {
       // A VPS server unused here for weeks may be asleep: wake it first so joining is quick.
       if (s.dedicated && Date.now() - (s.last_used || 0) > 20 * 86400000) await wakeVps(s.id);
+      if (!still()) return;
       await connect(s.id, null, false, auto);
     }
   } catch (e) {
     toast(errText(e), true);
-    await backToServer();
+    if (S.connectingId === s.id) await backToServer();
   } finally {
-    S.connectingId = null;
+    if (S.connectingId === s.id) S.connectingId = null;
     renderAll();
   }
 }
@@ -2690,24 +2708,42 @@ function sentRefused(why = '') {
   if (!/slow mode/i.test(why)) slowLast.delete(`${e.serverId}:${e.msg.channel}`);
   e.back = putBack(`${e.serverId}:${e.msg.channel}`, e.msg);
 }
+/// What's in a box with a message put back under it. Null (and said so) if it's too much for one.
+function under(was, text) {
+  const all = [was.trimEnd(), text || ''].filter((x) => x.trim()).join('\n');
+  if (all.length <= 4000) return all;
+  toast("A message from a while ago couldn't be sent.", true);
+  return null;
+}
+const picLost = () => toast("A picture from a while ago couldn't be sent.", true);
 /// Puts a message that didn't go out back where you typed it. Returns the box, if it's on screen.
-function putBack(place, msg) {
+/// `add`: it's surely lost, so it goes under what's there by now. (One that was turned down
+/// just now may still show up: that one only goes in an empty box.)
+function putBack(place, msg, add = false) {
   if (msg.thread) {
     const at = `${place.split(':')[0]}:${msg.thread}`;
     const ta = $('#thread-input');
-    if (threadAt !== at) { if (!threadDrafts.has(at)) threadDrafts.set(at, msg.text); return null; }
-    if (ta.value.trim()) return null;
-    ta.value = msg.text;
+    if (!add && (threadAt === at ? ta.value.trim() : threadDrafts.has(at))) return null;
+    const all = under(threadAt === at ? ta.value : threadDrafts.get(at) || '', msg.text);
+    if (all == null) return null;
+    if (threadAt !== at) { if (all) threadDrafts.set(at, all); return null; }
+    ta.value = all;
     return ta;
   }
   if (chatPlace() !== place || draftAt !== place) {
-    if (!drafts.has(place)) drafts.set(place, { text: msg.text || '', image: msg.image && !msg.image.startsWith('data:audio/') ? msg.image : null });
+    const was = drafts.get(place);
+    if (was && !add) return null;
+    const pic = msg.image && !msg.image.startsWith('data:audio/') ? msg.image : null;
+    if (pic && was?.image) picLost();
+    if (!msg.text && !pic) return null;
+    drafts.set(place, { ...was, text: under(was?.text || '', msg.text) ?? was?.text ?? '', image: was?.image || pic });
     return null;
   }
   const box = $('#composer-input');
-  if (box.value.trim() || S.attach) return null;
-  box.value = msg.text || '';
-  if (msg.image && !msg.image.startsWith('data:audio/') && !msg.file) showAttach(msg.image);
+  if (!add && (box.value.trim() || S.attach)) return null;
+  const all = under(box.value, msg.text);
+  if (all != null) box.value = all;
+  if (msg.image && !msg.image.startsWith('data:audio/') && !msg.file) { if (S.attach || S.upload) picLost(); else showAttach(msg.image); }
   box.dispatchEvent(new Event('input'));
   return box;
 }
@@ -2727,10 +2763,10 @@ function sendDm(to, text, image, after = 0, first = Date.now()) {
   return true;
 }
 const isDmSent = (e, x) => x.from_id === S.myId && (x.text || '') === e.text && x.ts > e.after && !!x.image === !!e.image;
-function dmBack(e) {
+function dmBack(e, add = false) {
   dmSent.splice(dmSent.indexOf(e), 1);
   if (e.image?.startsWith('data:audio/')) toast("A voice message from a while ago couldn't be sent.", true);
-  else putBack(`${e.serverId}:dm:${e.to}`, { text: e.text, image: e.image });
+  else putBack(`${e.serverId}:dm:${e.to}`, { text: e.text, image: e.image }, add);
 }
 function gotDm(m) {
   const i = dmSent.findIndex((e) => e.serverId === S.conn?.serverId && e.to === m.to_id && isDmSent(e, m));
@@ -2742,7 +2778,7 @@ function dmCheck(who, msgs) {
   for (const e of dmSent.filter((x) => x.lost && x.serverId === S.conn?.serverId && x.to === who)) {
     const i = have.findIndex((x) => isDmSent(e, x));
     if (i >= 0) { have.splice(i, 1); dmSent.splice(dmSent.indexOf(e), 1); }
-    else if (Date.now() - (e.first || e.at) > LOST_STALE) dmBack(e);
+    else if (Date.now() - (e.first || e.at) > LOST_STALE) dmBack(e, true);
     else { dmSent.splice(dmSent.indexOf(e), 1); sendDm(e.to, e.text, e.image, newest, e.first || e.at); }
   }
 }
@@ -2769,7 +2805,7 @@ function sentCheck(channel, thread, msgs) {
     const i = have.findIndex((x) => isSent(e, x));
     if (i >= 0) have.splice(i, 1);
     else if (Date.now() - (e.first || e.at) > LOST_STALE) {
-      putBack(`${e.serverId}:${channel}`, e.msg);
+      putBack(`${e.serverId}:${channel}`, e.msg, true);
       if (e.msg.image?.startsWith('data:audio/')) toast("A voice message from a while ago couldn't be sent.", true);
     }
     else send(e.msg, newest, e.first || e.at);
@@ -3718,7 +3754,7 @@ function eventsRow() {
   const soon = next && next.when - Date.now() < 3 * 3600000;
   return h('button', { class: `events-row${soon ? ' soon' : ''}`, onclick: openEvents, title: 'Events' },
     h('span', { class: 'ev-ico' }, '📅'),
-    h('span', { class: 'ev-txt' }, next ? h('span', {}, h('b', {}, next.title), h('span', { class: 'muted small' }, ` · ${eventWhen(next)}`)) : 'Events'),
+    h('span', { class: 'ev-txt' }, next ? h('span', {}, h('b', { 'data-no-tr': '' }, next.title), h('span', { class: 'muted small' }, ` · ${eventWhen(next)}`)) : 'Events'),
     list.length ? h('span', { class: 'ev-count' }, String(list.length)) : null);
 }
 
@@ -3741,7 +3777,7 @@ function openEvents() {
         const canCancel = e.by === S.myId || isMod();
         const live = e.when <= Date.now();
         body.append(h('div', { class: `ev-card${live ? ' live' : ''}` },
-          h('div', { class: 'ev-head' }, h('b', {}, e.title), e.weekly ? h('span', { class: 'ev-weekly', title: 'Every week' }, '🔁 Weekly') : null, h('span', { class: 'muted small' }, eventWhen(e) + (e.minutes ? ` · ${e.minutes < 60 ? `${e.minutes} min` : `${+(e.minutes / 60).toFixed(1)} h`}` : ''))),
+          h('div', { class: 'ev-head' }, h('b', { 'data-no-tr': '' }, e.title), e.weekly ? h('span', { class: 'ev-weekly', title: 'Every week' }, '🔁 Weekly') : null, h('span', { class: 'muted small' }, eventWhen(e) + (e.minutes ? ` · ${e.minutes < 60 ? `${e.minutes} min` : `${+(e.minutes / 60).toFixed(1)} h`}` : ''))),
           e.note ? h('div', { class: 'ev-note' }, e.note) : null,
           h('div', { class: 'muted small' }, [ch ? `🔊 ${ch.name}` : null, going.length ? `Going: ${going.join(', ')}` : 'Nobody going yet', maybe.length ? `Maybe: ${maybe.join(', ')}` : null].filter(Boolean).join(' · ')),
           h('div', { class: 'ev-actions' },
@@ -6495,13 +6531,15 @@ async function createLocal() {
   }
 }
 
-async function openLocalInner(x) {
+/// `still`: whether it's still the one you want, once it runs.
+async function openLocalInner(x, still = () => true) {
   if (!localById(x.id)?.status) {
     $('#me-sub').textContent = `Starting ${x.name}…`;
     await invoke('host_start', { key: x.key });
     await refreshHosts();
   }
   const link = await invoke('host_self_link', { key: x.key });
+  if (!still()) return;
   if (link) await connect(link); else await backToServer();
 }
 
@@ -7566,11 +7604,12 @@ function docBody(kind, text) {
   if (kind === 'sheet') {
     return pages.map((p, i) => {
       const lines = p.split('\n');
-      const title = lines[0]?.startsWith('# ') ? lines.shift().slice(2) : `Sheet ${i + 1}`;
-      return h('section', { class: 'doc-page' }, h('h3', {}, title), lines.length && lines.some(Boolean) ? sheetTable(lines.map((l) => l.split('\t')), room) : h('div', { class: 'muted small' }, 'Empty sheet'));
+      lines.title = lines[0]?.startsWith('# ');
+      const title = lines.title ? lines.shift().slice(2) : `Sheet ${i + 1}`;
+      return h('section', { class: 'doc-page' }, h('h3', lines.title ? { 'data-no-tr': '' } : {}, title), lines.length && lines.some(Boolean) ? sheetTable(lines.map((l) => l.split('\t')), room) : h('div', { class: 'muted small' }, 'Empty sheet'));
     });
   }
-  if (kind === 'slides') return pages.map((p, i) => h('section', { class: 'doc-page doc-slide' }, h('div', { class: 'muted small' }, `Slide ${i + 1}`), ...p.split('\n').map((l, j) => h(j === 0 ? 'h3' : 'p', {}, l))));
+  if (kind === 'slides') return pages.map((p, i) => h('section', { class: 'doc-page doc-slide' }, h('div', { class: 'muted small' }, `Slide ${i + 1}`), ...p.split('\n').map((l, j) => h(j === 0 ? 'h3' : 'p', { 'data-no-tr': '' }, l))));
   return [h('div', { class: 'doc-text' }, text)];
 }
 function openDocPreview(f) {
@@ -8907,7 +8946,9 @@ async function saveReplay() {
     const ch = S.conn && (S.conn.features & FEAT_FILES) ? clipChannel() : null;
     const chName = S.conn?.channels.find((x) => x.id === ch)?.name;
     const text = `🎬 ${me()?.game || 'Clip'} · ${secs} seconds`;
-    if (ch != null && clipAuto()) {
+    // (Not over a picture or file waiting to be sent there: then you choose.)
+    const place = `${S.conn?.serverId}:${ch}`;
+    if (ch != null && clipAuto() && !uploads.has(place) && !drafts.get(place)?.image && !(chatPlace() === place && S.attach)) {
       const saved = `🎬 Saved the last ${secs} seconds, and posting it to #${chName}.`;
       if (window.WF_WEB) toast(saved, false, 8000);
       else toastAction(saved, 'Show', () => invoke('show_in_folder', { path }).catch(() => {}));
@@ -9088,7 +9129,7 @@ function msgCard(m, { channel = false, words = [], actions = [], note = '', snip
   if (m.text) { const b = h('div', { class: 'body' }, fmtText(m.text)); highlight(b, words); body.append(b); }
   if (m.image) body.append(imageEl(m.image));
   if (m.file) body.append(fileEl(m.file));
-  if (snip) { const b = h('div', { class: 'mc-snip' }, h('span', { class: 'muted' }, 'In the file: '), snip); highlight(b, words); body.append(b); }
+  if (snip) { const b = h('div', { class: 'mc-snip' }, h('span', { class: 'muted' }, 'In the file: '), h('span', { 'data-no-tr': '' }, snip)); highlight(b, words); body.append(b); }
   if (note) body.append(h('div', { class: 'muted small' }, note));
   return h('div', { class: 'msg-card' }, avatar(m.author_name, m.author_id), body, actions.length ? h('div', { class: 'mc-acts' }, ...actions) : null);
 }
@@ -9238,7 +9279,7 @@ function restartWouldHurt() {
   const typed = $('#composer-input').value.trim() || $('#cv-input').value.trim() || $('#thread-input').value.trim() || $('.msg textarea') || drafts.size || convDrafts.size || threadDrafts.size;
   // Signing up or in: the recovery code is shown once, and waiting in line goes on by itself.
   const auth = !$('#auth').hidden && ($('#auth .code-box, #auth .waiting') || $$('#auth input').some((i) => i.type !== 'checkbox' && i.value));
-  return !!(authWaits || auth || share || camShare || H.callBack || H.file || convUps.size || [...downloads.values()].some((d) => d.busy) || me()?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0);
+  return !!(authWaits || auth || share || camShare || H.callBack || H.file || convUps.size || [...downloads.values()].some((d) => d.busy) || me()?.voice != null || S.reconnect?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0);
 }
 const othersHere = () => runningHosts().reduce((n, x) => n + Math.max(0, x.status.users - (S.conn?.serverId === x.id ? 1 : 0)), 0);
 /// Installs a waiting update when it bothers nobody: you're away from the PC, or have only
