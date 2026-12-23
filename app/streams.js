@@ -5,10 +5,13 @@
 // Binary messages start with a kind byte: 0 voice packet; then [id u32 BE] for
 // 1 open, 2 data, 3 finished, 4 dropped, 5/6 a stream the server opened (one-way/both).
 
-const K_DGRAM = 0, K_OPEN = 1, K_DATA = 2, K_FIN = 3, K_RESET = 4, K_UNI_IN = 5, K_BI_IN = 6;
+const K_DGRAM = 0, K_OPEN = 1, K_DATA = 2, K_FIN = 3, K_RESET = 4, K_UNI_IN = 5, K_BI_IN = 6, K_ACK = 7;
 const PIECE = 60 << 10;
 /// Waits while this much is still queued to go out, so a big upload can't swamp voice.
-const HIGH_WATER = 2 << 20;
+const HIGH_WATER = 192 << 10;
+/// On its way to the server at most, of one stream and of all: past that it would pile up
+/// at the VPS, with voice behind it.
+const FLIGHT = 1 << 20, FLIGHT_ALL = 3 << 20;
 
 function frame(kind, id, body) {
   const b = new Uint8Array(5 + (body ? body.length : 0));
@@ -27,6 +30,7 @@ export class Stream {
     this.have = 0;
     this.ended = false;
     this.failed = false;
+    this.flight = 0; // sent, and not passed on yet
     this.wake = null;
     this.closed = false;
   }
@@ -86,8 +90,10 @@ export class Stream {
     if (this.closed) throw 'The transfer was canceled.';
     for (let at = 0; at < u8.length; at += PIECE) {
       if (this.ended && this.failed) throw 'The transfer was interrupted.';
-      await this.mux.room();
-      this.mux.ws.send(frame(K_DATA, this.id, u8.subarray(at, at + PIECE)));
+      await this.mux.room(this);
+      const piece = u8.subarray(at, at + PIECE);
+      this.mux.ws.send(frame(K_DATA, this.id, piece));
+      if (this.mux.acks) this.flight += piece.length;
     }
   }
   writeMsg(obj) {
@@ -118,8 +124,10 @@ export class Stream {
 
 export class Mux {
   /// `onIncoming(stream)`: a stream the server opened (stream.bi says which kind).
-  constructor(ws, onIncoming) {
+  /// `acks`: the VPS says what it passed on.
+  constructor(ws, onIncoming, acks = false) {
     this.ws = ws;
+    this.acks = acks;
     this.onIncoming = onIncoming;
     this.streams = new Map();
     this.next = 1;
@@ -131,9 +139,17 @@ export class Mux {
     b.set(u, 1);
     this.ws.send(b);
   }
-  async room() {
-    while (this.ws.bufferedAmount > HIGH_WATER) {
+  full(s) {
+    if (this.ws.bufferedAmount > HIGH_WATER) return true;
+    if (!this.acks || !s.flight) return false;
+    let all = 0;
+    for (const x of this.streams.values()) all += x.flight;
+    return s.flight >= FLIGHT || all >= FLIGHT_ALL;
+  }
+  async room(s) {
+    while (this.full(s)) {
       if (this.ws.readyState !== 1) throw 'The connection was lost.';
+      if (s.closed || (s.ended && s.failed)) throw 'The transfer was interrupted.';
       await new Promise((r) => setTimeout(r, 15));
     }
     if (this.ws.readyState !== 1) throw 'The connection was lost.';
@@ -163,6 +179,7 @@ export class Mux {
     const s = this.streams.get(id);
     if (!s) return null;
     if (kind === K_DATA) s._push(u.slice(5));
+    else if (kind === K_ACK) s.flight = Math.max(0, s.flight - new DataView(u.buffer, u.byteOffset).getUint32(5));
     else if (kind === K_FIN || kind === K_RESET) {
       s._end(kind === K_RESET);
       if (s.closed || kind === K_RESET) this.streams.delete(id);
