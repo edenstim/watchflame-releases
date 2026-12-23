@@ -2075,5 +2075,12 @@
  "On a stage, only people invited to speak can play sounds.": "En un escenario, solo las personas invitadas a hablar pueden reproducir sonidos.",
  "The connection was lost right away. Try again.": "La conexión se perdió enseguida. Inténtalo de nuevo.",
  "Your account is on this server from too many devices at once.": "Tu cuenta está en este servidor desde demasiados dispositivos a la vez.",
- "Your microphone didn't open. Check that it's plugged in and that Windows lets apps use it.": "No se pudo abrir tu micrófono. Comprueba que esté conectado y que Windows permita que las apps lo usen."
+ "Your microphone didn't open. Check that it's plugged in and that Windows lets apps use it.": "No se pudo abrir tu micrófono. Comprueba que esté conectado y que Windows permita que las apps lo usen.",
+ "Allow the camera for this site (the icon in the address bar).": "Permite la cámara para este sitio (el icono de la barra de direcciones).",
+ "Allow the camera for Watchflame in your phone's settings.": "Permite la cámara para Watchflame en los ajustes del teléfono.",
+ "Allow the microphone for this site (the icon in the address bar).": "Permite el micrófono para este sitio (el icono de la barra de direcciones).",
+ "Allow the microphone for Watchflame in your phone's settings.": "Permite el micrófono para Watchflame en los ajustes del teléfono.",
+ "Everyone here sees a red recording sign, and anyone can choose to be left out. The recording is saved to your downloads.": "Todos aquí ven una señal roja de grabación y cualquiera puede elegir quedar fuera. La grabación se guarda en tus descargas.",
+ "↪ The original isn't shown here (it's older, or was deleted)": "↪ El original no se muestra aquí (es más antiguo o se eliminó)",
+ "That file isn't there anymore.": "Ese archivo ya no está ahí."
 }
