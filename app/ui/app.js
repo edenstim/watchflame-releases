@@ -1817,11 +1817,13 @@ function uiSound(name, force = false) {
 
 /// Which place on this server a notification is about (as the servers' own, convo.rs).
 const noteTag = (channel = '') => `s:${S.conn?.serverId}:${channel}`;
-/// `tag`: which chat it's about (the phone keeps one notification per chat).
-function alertUser(title, body, tag) {
+/// `tag`: which chat it's about (the phone keeps one notification per chat). `more`: for
+/// account chats, when it was sent (`at`) or that it's a missed call: the phone also hears of
+/// those from the account server, and shows each once.
+function alertUser(title, body, tag, more = {}) {
   if (S.settings?.notify === false || S.settings?.status === 'dnd') return;
   chime();
-  if (!document.hasFocus()) invoke('notify', { title, body, tag }).catch(() => {});
+  if (!document.hasFocus()) invoke('notify', { title, body, tag, ...more }).catch(() => {});
 }
 
 // Your status: menu on your name in the bottom left.
@@ -4387,7 +4389,7 @@ function openEmojiManager() {
 
 // Pick a picture, shrink it to 64 px (animated GIFs are kept as they are if small), name it.
 function addEmoji() {
-  const input = h('input', { type: 'file', accept: 'image/png,image/gif,image/webp,image/jpeg' });
+  const input = h('input', { type: 'file', accept: 'image/*' });
   input.onchange = async () => {
     const f = input.files[0];
     if (!f) return;
@@ -5924,7 +5926,7 @@ async function openSettings() {
         const list = items.map((d) => h('div', { class: 'row' },
           h('span', { class: 'grow' }, h('b', { 'data-no-tr': '' }, d.name || 'Device'), h('span', { class: 'muted small' }, ' · '), h('span', { class: 'muted small' }, d.here ? 'This device' : `last used ${new Date(d.seen).toLocaleDateString()}`)),
           d.here ? '' : h('button', { onclick: () => confirmAction(`Sign out ${d.name || 'that device'}?`, 'It forgets your account the next time it connects. If someone else may have it, change your password too.', async () => {
-            try { paint(await deviceCall(d.id)); } catch (e) { toast(errText(e), true); }
+            try { paint(await deviceCall(d.id)); toast(`Signed out ${d.name || 'that device'}.`); } catch (e) { toast(errText(e), true); }
           }) }, 'Sign out')));
         devBox.replaceChildren(h('h4', {}, 'Signed-in devices'), ...list,
           items.some((d) => !d.here) ? h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { onclick: () => askOthersOut(paint) }, 'Sign out everywhere else')) : '');
