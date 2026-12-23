@@ -2068,5 +2068,12 @@
  "You're not on the server this was recorded on right now, so nothing was sent. Go back to it and try again.": "Você não está agora no servidor onde isto foi gravado, então nada foi enviado. Volte para ele e tente de novo.",
  "A voice message from a while ago couldn't be sent.": "Uma mensagem de voz de um tempo atrás não pôde ser enviada.",
  "Signed out {0}.": "{0} foi desconectado.",
- "Your chats are reconnecting. Your voice message is sent once they are back.": "Suas conversas estão se reconectando. Sua mensagem de voz será enviada assim que elas voltarem."
+ "Your chats are reconnecting. Your voice message is sent once they are back.": "Suas conversas estão se reconectando. Sua mensagem de voz será enviada assim que elas voltarem.",
+ "You're not connected to this server right now. Your voice message is sent once you're back.": "Você não está conectado a este servidor agora. Sua mensagem de voz será enviada assim que você voltar.",
+ "Your microphone didn't open, so others can't hear you. You can still hear everyone. Watchflame keeps trying.": "Seu microfone não abriu, então os outros não ouvem você. Você continua ouvindo todos. O Watchflame continua tentando.",
+ "Your account came from a backup, and it was signed out everywhere since. Sign in once to use it on this PC.": "Sua conta veio de um backup e desde então foi desconectada em todos os lugares. Entre uma vez para usá-la neste PC.",
+ "On a stage, only people invited to speak can play sounds.": "Em um palco, só as pessoas convidadas a falar podem tocar sons.",
+ "The connection was lost right away. Try again.": "A conexão caiu logo em seguida. Tente de novo.",
+ "Your account is on this server from too many devices at once.": "Sua conta está neste servidor em dispositivos demais ao mesmo tempo.",
+ "Your microphone didn't open. Check that it's plugged in and that Windows lets apps use it.": "Seu microfone não abriu. Verifique se ele está conectado e se o Windows permite que os apps o usem."
 }
