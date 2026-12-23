@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.136';
+export const VERSION = '0.1.137';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -43,8 +43,11 @@ window.addEventListener('storage', (e) => { if ((e.key === 'wf-key' || e.key ===
 // Saving here with the old ones would undo them, everywhere.
 window.addEventListener('storage', (e) => {
   if (e.key !== 'wf-settings' || !e.newValue) return;
+  const { status, status_text } = settings;
   try { settings = { ...settings, ...JSON.parse(e.newValue), last_server: settings.last_server }; } catch { return; }
   emit('wf-settings', settings);
+  // Invisible has to be so on every connection, or you're still seen on this tab's.
+  if (settings.status !== status || settings.status_text !== status_text) sendStatus();
 });
 // Browsers only let a page ask to show notifications after a click.
 let askNotify = false;
@@ -77,7 +80,7 @@ function pipe(id, to) {
     const t = setTimeout(() => fail('Timed out reaching the server. Is it online?'), 35000);
     // Testing on one PC only: direct addresses for ids (the VPS ignores them).
     const lab = store.get('wf-lab-addrs', null);
-    ws.onopen = () => ws.send(JSON.stringify(lab?.[id] ? { connect: id, to, streams: 1, addrs: lab[id] } : { connect: id, to, streams: 1 }));
+    ws.onopen = () => ws.send(JSON.stringify(lab?.[id] ? { connect: id, to, streams: 2, addrs: lab[id] } : { connect: id, to, streams: 2 }));
     ws.onerror = () => fail('Could not reach Watchflame. Check your internet connection and try again.');
     ws.onclose = () => fail('Could not reach the server.');
     ws.onmessage = (e) => {
@@ -87,7 +90,7 @@ function pipe(id, to) {
       if (m.full) return fail(m.error);
       if (m.error) return fail(/timed out|deadline/i.test(m.error) ? 'Timed out reaching the server. Is it online?' : (console.warn('connect', m.error), "Could not reach the server. It may be turned off, or there's a problem with the internet connection."));
       ws.onmessage = ws.onclose = ws.onerror = null;
-      resolve({ ws, device: m.device, server: m.server, streams: !!m.streams });
+      resolve({ ws, device: m.device, server: m.server, streams: m.streams || 0 });
     };
   });
 }
@@ -449,7 +452,7 @@ function screenFrame(data, opts) {
   const key = h['x-key'] === '1';
   if (o.gap && !key) return true;
   // Behind: drop this frame rather than queue it (voice must keep flowing).
-  if (o.c.ws.bufferedAmount > 300 << 10) { o.gap = true; return true; }
+  if (o.c.ws.bufferedAmount > 300 << 10 || o.s.flight > 512 << 10) { o.gap = true; return true; }
   const frame = bytesOf(data);
   const meta = new TextEncoder().encode(String(h['x-meta'] || '')).subarray(0, 200);
   const rec = new Uint8Array(15 + meta.length + frame.length);
@@ -484,7 +487,7 @@ async function callConnect({ target, password }) {
   const { ws, server, streams, first } = await openServer(inv, password);
   if (g !== callGen) { ws.close(); throw 'Canceled.'; }
   const c = { ws, server, session: first.session, features: first.features || 0, features2: first.features2 || 0, inVoice: false, isCall: true };
-  c.mux = streams ? new Mux(ws, (st) => onServerStream(c, st)) : null;
+  c.mux = streams ? new Mux(ws, (st) => onServerStream(c, st), streams > 1) : null;
   voiceWatch(c, first);
   call = c;
   freshSessions(conn, c);
@@ -656,7 +659,7 @@ async function connect({ target, password }) {
   const { ws, server, streams, first } = await openServer(inv, password);
   if (g !== gen) { ws.close(); throw 'Canceled.'; }
   const c = { ws, server, session: first.session, features: first.features || 0, features2: first.features2 || 0, pings: [], sent: new Map(), n: 0, inVoice: false };
-  c.mux = streams ? new Mux(ws, (st) => onServerStream(c, st)) : null;
+  c.mux = streams ? new Mux(ws, (st) => onServerStream(c, st), streams > 1) : null;
   conn = c;
   voiceWatch(c, first);
   ws.onmessage = (e) => {
@@ -1098,7 +1101,7 @@ async function homeConnect({ host }) {
     ws.onclose = () => { clearTimeout(t); reject('Could not reach the conversations server.'); };
   });
   if (first.t === 'error') { ws.close(); throw first.message; }
-  const me = { ws, timer: null, n: 0, mux: streams ? new Mux(ws, (st) => st.reset()) : null };
+  const me = { ws, timer: null, n: 0, mux: streams ? new Mux(ws, (st) => st.reset(), streams > 1) : null };
   home = me;
   emit('wf-home', homeEvent(first));
   ws.onmessage = (e) => {
@@ -1472,6 +1475,9 @@ const commands = {
       // Switched servers while the microphone prompt was open: joining now would put you
       // in a voice channel on the other server that you never picked.
       if (conn !== c) return;
+      // Turned away (the channel is full, say): the microphone doesn't stay on.
+      const n = c.joins = (c.joins || 0) + 1;
+      setTimeout(() => { if (c.joins === n && voice && !c.inVoice && !call && (conn === c || !conn)) voiceStop(); }, 8000);
     }
     send(msg);
   },
@@ -1583,9 +1589,9 @@ const commands = {
   report_send: ({ host, report }) => mgr(host, { op: 'report', report }).then(() => null),
   reports: async ({ host, id, suspend }) => (await mgr(host, id ? { op: 'report_done', id, suspend: suspend ?? null } : { op: 'reports' })).list || [],
   open_link: ({ url }) => { window.open(url, '_blank', 'noopener'); },
-  notify: ({ title, body, tag, call }) => {
+  notify: ({ title, body, tag, call, at, missed }) => {
     if (document.hasFocus()) return;
-    if (window.WF_SHELL) { shell({ t: 'notify', title, body, tag: tag || '', call: !!call }); return; }
+    if (window.WF_SHELL) { shell({ t: 'notify', title, body, tag: tag || '', call: !!call, missed: !!missed, at: at || 0 }); return; }
     if (!('Notification' in window)) return;
     if (Notification.permission === 'granted') new Notification(title, { body });
     else if (Notification.permission === 'default') askNotify = true;
