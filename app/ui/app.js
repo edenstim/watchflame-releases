@@ -1021,6 +1021,8 @@ function paintVoiceBar() {
     $('#vb-screen').title = share ? 'Stop sharing' : 'Share your screen';
     $('#vb-rec').hidden = true;
     $('#vb-sounds').hidden = true;
+    $('#vb-tg').hidden = true;
+    $('#vb-hand').hidden = true;
     return;
   }
   $('#vb-chan').title = '';
@@ -1621,7 +1623,7 @@ function mentionPopup() {
   const pop = $('#mention-pop');
   const mq = S.dmWith == null && S.conn ? mentionQuery() : null;
   let list = mq ? mentionables().filter((p) => p.id !== S.myId && p.name.toLowerCase().startsWith(mq.q)).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 6) : [];
-  if (mq && isMod()) {
+  if (mq && (isMod() || hasPerm(8))) {
     const all = [{ id: '@everyone', name: 'everyone', sub: 'Everyone on the server' }, { id: '@here', name: 'here', sub: 'Everyone online now' }].filter((p) => p.name.startsWith(mq.q));
     list = [...all, ...list].slice(0, 6);
   }
@@ -1736,7 +1738,7 @@ function openNotifySettings() {
         opt('mentions', 'Only @mentions', 'When someone @mentions you or replies to you. Everything else just shows as unread.'),
         opt('none', 'Nothing', 'No sounds or pop-ups from this server. Unread counts still show.')),
       h('label', { class: 'check-row' }, ev, h('span', {}, 'Count ', h('b', {}, '@everyone'), ' and ', h('b', {}, '@here'), ' as mentioning me')),
-      h('p', { class: 'muted small' }, 'Only admins and moderators can use @everyone (the whole server) and @here (everyone online). These settings are kept on this PC.'),
+      h('p', { class: 'muted small' }, 'Only admins, moderators and roles that allow it can use @everyone (the whole server) and @here (everyone online). These settings are kept on this PC.'),
       h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), h('button', { class: 'primary', onclick: () => {
         setNotifyPrefs({ level: m.querySelector('input[name=nlevel]:checked')?.value || 'mentions', everyone: ev.checked });
         close();
@@ -2769,6 +2771,11 @@ function sentCheck(channel, thread, msgs) {
 
 /// Resolves to false when it didn't go out.
 function send(msg, after) {
+  // Left while it's reconnecting (the phone's notification has Leave then): you stay out.
+  if (msg.t === 'leave_voice') {
+    if (lastBack) lastBack.voice = null;
+    if (S.reconnect) S.reconnect.voice = null;
+  }
   if (S.reconnect) {
     if (!ASKED_AGAIN.has(msg.t) && Date.now() - offlineSaid > 3000) {
       offlineSaid = Date.now();
@@ -2776,7 +2783,6 @@ function send(msg, after) {
     }
     return Promise.resolve(false);
   }
-  if (msg.t === 'leave_voice' && lastBack) lastBack.voice = null;
   if (msg.t === 'send_text') { wrBump('messages'); noteSent(msg, after); }
   return invoke('send', { msg }).then(() => true, (e) => { toast(errText(e), true); return false; });
 }
@@ -2916,7 +2922,7 @@ async function postClip(clip, channel, text) {
   const server = S.conn.serverId;
   const thumb = await clipThumb(clip.blob);
   if (S.conn?.serverId !== server) return;
-  await startUpload(new File([clip.blob], clip.name, { type: 'video/mp4' }), channel, { t: 'send_text', channel, text, image: thumb });
+  return startUpload(new File([clip.blob], clip.name, { type: 'video/mp4' }), channel, { t: 'send_text', channel, text, image: thumb });
 }
 /// Where a clip goes: the text channel you have open, else #clips, else the first one.
 function clipChannel() {
@@ -2932,7 +2938,7 @@ function showRecap(v) {
     const clips = v.clips.map((c) => {
       const pick = h('select', {}, ...texts.map((x) => h('option', { value: x.id }, `#${x.name}`)));
       const post = h('button', { class: 'small primary' }, 'Post');
-      post.onclick = async () => { post.disabled = true; post.textContent = 'Posting…'; await postClip(c, Number(pick.value), `🎬 From our session: ${[...v.games][0] || [...v.rooms][0]}`); post.textContent = 'Posted'; };
+      post.onclick = async () => { post.disabled = true; post.textContent = 'Posting…'; const ok = await postClip(c, Number(pick.value), `🎬 From our session: ${[...v.games][0] || [...v.rooms][0]}`); post.textContent = ok ? 'Posted' : 'Post'; post.disabled = !!ok; };
       return h('div', { class: 'recap-clip' }, h('span', { class: 'recap-clip-ico' }, '🎬'),
         h('div', { class: 'grow' }, h('div', {}, c.name.replace(/\.mp4$/, '')), h('div', { class: 'muted small' }, `${c.secs} seconds`)),
         window.WF_WEB ? null : h('button', { class: 'small', onclick: () => invoke('show_in_folder', { path: c.path }).catch(() => {}) }, 'Show'),
@@ -3333,7 +3339,8 @@ function onServerMsgInner(m) {
       window.dispatchEvent(new CustomEvent('wf-roles'));
       break;
     case 'roles':
-      c.roles = m.roles;
+      // (A color ends up in a style: nothing but a color, whatever the server says.)
+      c.roles = m.roles.map((r) => ({ ...r, color: /^#[0-9a-f]{6}$/i.test(r.color || '') ? r.color : null }));
       if (S.showMembers) renderMembers();
       renderSidebar();
       if (S.textChannel != null && S.dmWith == null) renderMessages();
@@ -3386,6 +3393,10 @@ function onServerMsgInner(m) {
     }
     case 'channels':
       c.channels = m.channels;
+      // One you can't see any more: what's said there meanwhile doesn't reach you, so it's asked
+      // for afresh if you're let back in.
+      for (const id of [...S.messages.keys()]) if (!c.channels.some((x) => x.id === id)) { S.messages.delete(id); S.chUnread.delete(id); }
+      if (S.thread && !c.channels.some((x) => x.id === S.thread.channel)) closeThread();
       if (S.textChannel != null && !c.channels.some((x) => x.id === S.textChannel)) S.textChannel = null;
       renderSidebar();
       renderMain();
@@ -4646,7 +4657,7 @@ function overlayTick() {
   const mine = S.conn && me();
   const voice = mine?.voice;
   let people = null;
-  if (mode !== 'off' && voice != null && (mode === 'voice' || mine.game)) {
+  if (mode !== 'off' && voice != null && (mode === 'voice' || mine.game || S.localGame)) {
     people = [...S.conn.users.values()].filter((u) => u.voice === voice).sort((a, b) => a.name.localeCompare(b.name)).map((u) => {
       const isMe = u.session === S.conn.session;
       return { name: u.name, speaking: isMe ? !!S.transmitting : S.speaking.has(u.session), muted: !!u.muted, deafened: !!u.deafened, color: /^#[0-9a-f]{6}$/i.test(u.color || '') ? u.color : null };
@@ -4774,7 +4785,7 @@ function userMenu(e, u) {
 function channelMenu(e, c) {
   const muteBtn = c.kind === 'text' ? ctxBtn(isMutedCh(c.id) ? 'Unmute channel' : 'Mute channel', () => { setMutedCh(c.id, !isMutedCh(c.id)); renderSidebar(); }) : null;
   const whisper = c.kind === 'voice' && c.id !== me()?.voice ? whisperItems({ channel: c.id, name: c.name }) : [];
-  const seatBtn = c.kind === 'voice' && c.id === me()?.voice ? ctxBtn('🎧 Arrange voices (stereo)…', openSeating) : null;
+  const seatBtn = c.kind === 'voice' && c.id === me()?.voice && !window.WF_WEB ? ctxBtn('🎧 Arrange voices (stereo)…', openSeating) : null;
   // A role that manages channels: these three are what it's for. The rest is for admins.
   const admin = isAdmin();
   if (!canChannels()) { if (muteBtn || whisper.length || seatBtn) showCtx(e, [h('div', { class: 'menu-label' }, c.name), muteBtn, seatBtn, ...whisper].filter(Boolean)); return; }
@@ -4897,13 +4908,7 @@ async function openSavedItem(x) {
   if (x.kind === 'conv') {
     if (!H.convs.has(x.conv)) return toast("You're no longer in that chat.", true);
     openConv(x.conv);
-    let tries = 30;
-    const go = () => {
-      const row = $(`#cv-msgs .msg[data-id="${CSS.escape(x.id)}"]`);
-      if (row) { row.scrollIntoView({ block: 'center' }); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 1600); }
-      else if (tries-- > 0) setTimeout(go, 150);
-    };
-    setTimeout(go, 100);
+    convGoTo(x.conv, x.id);
     return;
   }
   if (S.conn?.serverId !== x.serverId) {
@@ -5490,6 +5495,7 @@ async function restoreFlow() {
         choice('Use my account on this PC too', `Brings over your account, settings and saved servers. Your other PC keeps working, and you can be on both at the same time.${srv ? ` "${srv}" stays hosted on the other PC.` : ''}`, 'device', ''),
         choice('Replace this PC with the backup', `Everything comes back${srv ? `, including hosting "${srv}" with its history` : ''}. Use this after reinstalling Windows or moving to a new PC.${srv ? ' If the old PC is still running the server, close Watchflame there first.' : ''}`, 'replace', 'warn'),
       ),
+      h('p', { class: 'muted small' }, "Saved messages, reminders, muted channels, pinned chats and your ringtone aren't part of a backup: each PC keeps its own."),
       h('p', { class: 'muted small' }, "This PC's current data is kept in a folder next to it, in case you need it back."),
     );
   });
@@ -5823,12 +5829,15 @@ async function openSettings() {
   const tpl = $('#tpl-settings').content.cloneNode(true);
   const s = structuredClone(S.settings);
   let testing = false;
+  let bindN = 0; // the key being picked
   openModal((m) => {
     m.append(tpl);
     settingsOpen = true;
     langPicker();
     m.onclose = () => {
       settingsOpen = false; paintPlusTab = null; settingsNews = null;
+      bindN++;
+      invoke('bind_cancel').catch(() => {});
       if (testing) invoke('mic_test', { on: false });
       if (window.WF_WEB) invoke('web_settings', { open: false }).catch(() => {});
     };
@@ -6011,6 +6020,9 @@ async function openSettings() {
     $('#s-squad', m).onchange = (e) => localStorage.setItem('wf-squad', e.target.checked ? '1' : '0');
     $('#s-squad-back', m).checked = squadBackOn();
     $('#s-squad-back', m).onchange = (e) => localStorage.setItem('wf-squad-back', e.target.checked ? '1' : '0');
+    $('#s-recap', m).checked = recapOn();
+    $('#s-recap', m).onchange = (e) => localStorage.setItem('wf-recap', e.target.checked ? '1' : '0');
+    $('#s-replay-help', m).textContent = `Saves the last ${replaySecs()} seconds of your screen share to Videos\\Watchflame`;
     $('#s-steam', m).checked = s.share_steam !== false;
     $('#s-steam', m).onchange = (e) => { s.share_steam = e.target.checked; save(); };
     invoke('get_autostart').then((on) => ($('#s-autostart', m).checked = on)).catch(() => {});
@@ -6037,14 +6049,21 @@ async function openSettings() {
     const paintBinds = () => $$('[data-bind]', m).forEach((b) => (b.textContent = bindLabel(s[b.dataset.bind])));
     paintBinds();
     $$('[data-bind]', m).forEach((b) => (b.onclick = async () => {
+      // One at a time: another one clicked, or Settings closed, and this one is off.
+      const mine = ++bindN;
+      await invoke('bind_cancel').catch(() => {});
+      if (mine !== bindN) return;
+      $$('[data-bind]', m).forEach((x) => x.classList.remove('waiting'));
+      paintBinds();
       b.classList.add('waiting');
       b.textContent = 'Press a key…';
-      const bind = await invoke('capture_bind');
+      const bind = await invoke('capture_bind').catch(() => null);
+      if (mine !== bindN) return;
       b.classList.remove('waiting');
       if (bind) { s[b.dataset.bind] = bind; await save(); }
       paintBinds();
     }));
-    $$('[data-clear]', m).forEach((b) => (b.onclick = async () => { s[b.dataset.clear] = null; await save(); paintBinds(); }));
+    $$('[data-clear]', m).forEach((b) => (b.onclick = async () => { bindN++; invoke('bind_cancel').catch(() => {}); $$('[data-bind]', m).forEach((x) => x.classList.remove('waiting')); s[b.dataset.clear] = null; await save(); paintBinds(); }));
 
     // record test
     const recBtn = $('#s-rec', m);
@@ -6316,7 +6335,7 @@ const DEFAULT_SCALE = 1.1;
 async function setUiScale(v) {
   try {
     const got = await invoke('set_ui_scale', { scale: v });
-    if (S.settings) S.settings.ui_scale = got;
+    if (S.settings) { const was = { ...S.settings }; S.settings.ui_scale = got; settingsNews?.(was, S.settings); }
     paintScale();
   } catch (e) { toast(errText(e), true); }
 }
@@ -7666,9 +7685,10 @@ async function startUpload(file, channel = S.textChannel, pending = null) {
     up.id = id;
     if (up.pending) {
       if (S.reconnect || `${S.conn?.serverId}:${channel}` !== place) throw 'The file reached the server, but the connection dropped before your message did. Send it again.';
-      send({ ...up.pending, file: id });
+      const sent = send({ ...up.pending, file: id });
       up.pending = null;
       if (S.upload === up) clearAttach(); else dropUpload(up);
+      return sent;
     } else if (S.upload === up) paintUpload();
   } catch (e) {
     if (up.off) return; // (dropped with its connection, which put its text back)
@@ -7716,7 +7736,7 @@ function screenButton(e) {
   const plus = hasPlus();
   const items = [h('div', { class: 'menu-label' }, 'Share your screen')];
   for (const [k, q] of Object.entries(SCREEN_Q)) {
-    if (q.f2 && !((S.conn?.features2 || 0) & q.f2)) continue;
+    if (q.f2 && !(((S.call || S.conn)?.features2 || 0) & q.f2)) continue;
     const locked = q.plus && !plus;
     items.push(ctxBtn(`${q.label}${locked ? '  · Plus' : ''}`, () => {
       if (locked) toast('1080p, 1440p and 60 fps streams come with Watchflame Plus (Settings > Plus).', true, 6000);
@@ -7844,7 +7864,18 @@ function streamFile() {
   inp.onchange = () => { const f = inp.files[0]; if (f) startShare(hasPlus() ? '1080p60' : '720p30', { file: f }); };
   inp.click();
 }
-async function startShare(qk, { camera = false, replayOnly = false, file = null } = {}) {
+/// One of each kind at a time: a second click while the camera is still opening would leave the
+/// first one on with no button for it.
+const shareStarting = new Map(); // 'cam' | 'screen' -> which start
+async function startShare(qk, opts = {}) {
+  const kind = opts.camera ? 'cam' : 'screen';
+  if (shareStarting.has(kind)) return;
+  const mine = {};
+  shareStarting.set(kind, mine);
+  const done = () => { if (shareStarting.get(kind) === mine) shareStarting.delete(kind); };
+  try { return await startShareNow(qk, opts, done); } finally { done(); }
+}
+async function startShareNow(qk, { camera = false, replayOnly = false, file = null }, started) {
   // A replay buffer only: captured and encoded here, kept for Save, sent nowhere.
   let q = camera ? CAMERA_Q : replayOnly ? (hasPlus() ? { ...SCREEN_Q['1440p60'], kbps: 16000 } : { ...SCREEN_Q['1080p30'], kbps: 8000 }) : SCREEN_Q[qk];
   if (!replayOnly && !S.call && (!S.conn || me()?.voice == null)) return toast('Join a voice channel first.', true);
@@ -7907,6 +7938,7 @@ async function startShare(qk, { camera = false, replayOnly = false, file = null 
   const s = { fileVid, fileName: file?.name || '', surface: file ? 'file' : tset.displaySurface || '', sw: tset.width || 0, sh: tset.height || 0, slot, replayOnly, q, codec, track, camera, sound: wantSound && !soundErr, preview: null, watchers: 0, enc: null, w: 0, h: 0, wantKey: true, lastKey: -1e12, due: -1e12, queue: [], sending: false, dropUntilKey: false, st: newShareStats(), rangeFix, refused: picked?.refused };
   if (slot === 'cam') camShare = s;
   else share = s;
+  started();
   // A file that ends stays on its last picture (press play to go again); only Stop ends the share.
   if (!fileVid) track.onended = () => { if (shareLive(s)) stopShare(s); };
   if (native) {
@@ -8967,7 +8999,7 @@ function paintSharePreview() {
 }
 function wireSharePreview() {
   const el = $('#share-preview');
-  $('#sp-stop').onclick = () => stopShare();
+  $('#sp-stop').onclick = () => { if (share) stopShare(share); };
   $('#sp-copy').onclick = async () => copy(await streamDetails(true));
   $('#sp-mini').onclick = () => {
     const mini = !el.classList.contains('mini');
@@ -9274,7 +9306,7 @@ function wire() {
   $('#btn-mute').onclick = toggleMute;
   $('#btn-deafen').onclick = toggleDeafen;
   $('#btn-settings').onclick = openSettings;
-  $('#vb-leave').onclick = () => (S.call ? hangUp() : send({ t: 'leave_voice' }));
+  $('#vb-leave').onclick = () => (S.call || H.callConnecting || H.callBack ? hangUp() : send({ t: 'leave_voice' }));
   $('#vb-chan').onclick = () => { if (S.call) openConv(S.call.conv); };
   $('#vb-sounds').onclick = openSoundboard;
   $('#vb-rec').onclick = toggleRecording;
@@ -9456,6 +9488,7 @@ function wire() {
     if (e.target.closest('input, textarea, [contenteditable]')) return;
     const k = e.key.toLowerCase();
     if (k === 'c') toggleStageChat();
+    if (k === 'f' && !e.repeat) $('#stage-full').click();
     if (k === 'd' && !$('#stage-draw').hidden) setDrawMode(!DRAW.on);
   });
   $('#stage-full').onclick = () => { const b = $('#stage-body'); if (document.fullscreenElement) document.exitFullscreen(); else b.requestFullscreen().catch(() => {}); };
@@ -9612,6 +9645,8 @@ async function main() {
   });
   await listen('wf-servers', (e) => { S.servers = e.payload; renderRail(); });
   // Name or picture changed on another of your PCs.
+  // The game this PC is running, for the overlay (known here even when it isn't shown to others).
+  await listen('wf-local-game', (e) => { S.localGame = e.payload || null; });
   await listen('wf-settings', (e) => { const was = S.settings; S.settings = e.payload; settingsNews?.(was, e.payload); renderAll(); });
   await listen('wf-toggle', (e) => (e.payload === 'replay' ? saveReplay() : e.payload === 'mute' ? toggleMute() : toggleDeafen()));
   await listen('wf-host', (e) => { S.hosts = e.payload; renderRail(); if (!S.conn) renderHome(); });
