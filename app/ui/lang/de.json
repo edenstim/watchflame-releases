@@ -2068,5 +2068,12 @@
  "You're not on the server this was recorded on right now, so nothing was sent. Go back to it and try again.": "Du bist gerade nicht auf dem Server, auf dem das aufgenommen wurde, deshalb wurde nichts gesendet. Geh dorthin zurück und versuch es noch einmal.",
  "A voice message from a while ago couldn't be sent.": "Eine Sprachnachricht von vorhin konnte nicht gesendet werden.",
  "Signed out {0}.": "{0} wurde abgemeldet.",
- "Your chats are reconnecting. Your voice message is sent once they are back.": "Deine Chats verbinden sich gerade neu. Deine Sprachnachricht wird gesendet, sobald sie wieder da sind."
+ "Your chats are reconnecting. Your voice message is sent once they are back.": "Deine Chats verbinden sich gerade neu. Deine Sprachnachricht wird gesendet, sobald sie wieder da sind.",
+ "You're not connected to this server right now. Your voice message is sent once you're back.": "Du bist gerade nicht mit diesem Server verbunden. Deine Sprachnachricht wird gesendet, sobald du wieder da bist.",
+ "Your microphone didn't open, so others can't hear you. You can still hear everyone. Watchflame keeps trying.": "Dein Mikrofon ließ sich nicht öffnen, deshalb hören dich die anderen nicht. Du hörst weiterhin alle. Watchflame versucht es weiter.",
+ "Your account came from a backup, and it was signed out everywhere since. Sign in once to use it on this PC.": "Dein Konto stammt aus einer Sicherung und wurde seitdem überall abgemeldet. Melde dich einmal an, um es auf diesem PC zu nutzen.",
+ "On a stage, only people invited to speak can play sounds.": "Auf einer Bühne können nur Personen Sounds abspielen, die zum Sprechen eingeladen sind.",
+ "The connection was lost right away. Try again.": "Die Verbindung ging sofort wieder verloren. Versuch es noch einmal.",
+ "Your account is on this server from too many devices at once.": "Dein Konto ist mit zu vielen Geräten gleichzeitig auf diesem Server.",
+ "Your microphone didn't open. Check that it's plugged in and that Windows lets apps use it.": "Dein Mikrofon ließ sich nicht öffnen. Prüfe, ob es angeschlossen ist und ob Windows Apps den Zugriff erlaubt."
 }
