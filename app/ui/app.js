@@ -383,7 +383,9 @@ async function refreshPlus() {
   // New Plus: voice goes to 256 kbps, unless you picked a bitrate yourself (once).
   if (hasPlus() && S.settings.bitrate_kbps === 64 && !localStorage.getItem('wf-br-chosen') && !localStorage.getItem('wf-br-plus')) {
     localStorage.setItem('wf-br-plus', '1');
+    const before = structuredClone(S.settings);
     S.settings.bitrate_kbps = 256;
+    settingsNews?.(before, S.settings);
     try { await invoke('save_settings', { settings: S.settings }); toast('Your voice now sends at 256 kbps, a Plus perk. Change it under Settings > Voice & Audio.', false, 6000); } catch {}
   }
   applyTheme(S.settings);
@@ -524,9 +526,16 @@ function wireVoiceButton(btn, send) {
     }
     if (!rec.held) { rec.stream.getTracks().forEach((t) => t.stop()); vmRec = null; return toast('Hold the mic button while you talk, then let go to send.'); }
     const mime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm'].find((m) => MediaRecorder.isTypeSupported(m)) || '';
-    rec.mr = new MediaRecorder(rec.stream, { mimeType: mime, audioBitsPerSecond: 32000 });
-    rec.mr.ondataavailable = (ev) => { if (ev.data.size) rec.chunks.push(ev.data); };
-    rec.mr.onstop = () => finishVoice(rec, send);
+    try {
+      rec.mr = new MediaRecorder(rec.stream, { mimeType: mime, audioBitsPerSecond: 32000 });
+      rec.mr.ondataavailable = (ev) => { if (ev.data.size) rec.chunks.push(ev.data); };
+      rec.mr.onstop = () => finishVoice(rec, send);
+      rec.mr.start(250);
+    } catch (er) { // the microphone isn't left open
+      rec.stream.getTracks().forEach((t) => t.stop());
+      vmRec = null;
+      return toast(`Couldn't use the microphone: ${er?.message || er}`, true, 7000);
+    }
     // The level, for the waveform.
     try {
       rec.ctx = new AudioContext();
@@ -541,7 +550,6 @@ function wireVoiceButton(btn, send) {
         rec.peaks.push(Math.sqrt(sum / buf.length));
       }, 50);
     } catch {}
-    rec.mr.start(250);
     rec.start = Date.now();
     btn.classList.add('recording');
     showVoiceBar(rec);
@@ -1135,7 +1143,7 @@ const chatShown = () => S.view !== 'msgs' && !(document.body.classList.contains(
 /// now, with the "new messages" line before it. True if there was any.
 function seeOpenChat() {
   if (!S.conn || !chatShown()) return false;
-  if (S.dmWith != null) return S.unread.delete(S.dmWith);
+  if (S.dmWith != null) { const had = S.unread.delete(S.dmWith); return dmSeen() || had; }
   const id = S.textChannel;
   if (id == null || !S.chUnread.get(id)) return false;
   S.newSince = { ch: id, ts: chReadMarks()[chReadKey(id)] || 0 };
@@ -1198,6 +1206,7 @@ function renderMessages() {
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   keepEdit(box);
   box.innerHTML = '';
+  if (dm) dmSeen();
   $('#e2e-badge').hidden = !dm;
   $('#btn-pins').hidden = dm || !(S.conn.features & FEAT_PINS);
   $('#btn-search').hidden = dm || !(S.conn.features & FEAT_SEARCH);
@@ -1330,6 +1339,7 @@ function openThread(m) {
     if (threadAt && ta.value.trim()) threadDrafts.set(threadAt, ta.value);
     else threadDrafts.delete(threadAt);
     ta.value = threadDrafts.get(at) || '';
+    threadDrafts.delete(at);
     threadAt = at;
   }
   S.thread = { channel: m.channel, id: m.id };
@@ -1372,18 +1382,29 @@ function mentionables() {
   return [...all].map(([id, name]) => ({ id, name })).sort((a, b) => b.name.length - a.name.length);
 }
 const wordEnd = (ch) => !ch || !/[\p{L}\p{N}_]/u.test(ch);
+/// The same with what to look for, kept while a screenful of messages is drawn.
+let mentionNow = null;
+function mentionNames() {
+  if (!mentionNow) {
+    mentionNow = [...mentionables(), { id: '@everyone', name: 'everyone' }, { id: '@here', name: 'here' }].map((p) => ({ ...p, at: `@${p.name.toLowerCase()}` })).sort((a, b) => b.at.length - a.at.length);
+    queueMicrotask(() => { mentionNow = null; });
+  }
+  return mentionNow;
+}
+/// The next @mention from `from` on, the longest name that fits: { i, name, ids } ("@Tim Smith"
+/// isn't Tim; two people with the same name are both meant).
+function nextMention(text, from = 0) {
+  const lower = text.toLowerCase();
+  for (let i = lower.indexOf('@', from); i >= 0; i = lower.indexOf('@', i + 1)) {
+    const fits = mentionNames().filter((p) => lower.startsWith(p.at, i) && wordEnd(text[i + p.at.length]));
+    if (fits.length) return { i, name: fits[0].name, ids: fits.filter((p) => p.at === fits[0].at).map((p) => p.id) };
+  }
+  return null;
+}
 // Account ids @mentioned in a message.
 function findMentions(text) {
   const out = new Set();
-  const lower = text.toLowerCase();
-  for (const p of mentionables()) {
-    const needle = `@${p.name.toLowerCase()}`;
-    let i = lower.indexOf(needle);
-    while (i >= 0) {
-      if (wordEnd(text[i + needle.length])) { out.add(p.id); break; }
-      i = lower.indexOf(needle, i + 1);
-    }
-  }
+  for (let m = nextMention(text); m; m = nextMention(text, m.i + m.name.length + 1)) for (const id of m.ids) if (!id.startsWith('@')) out.add(id);
   return [...out];
 }
 
@@ -1428,20 +1449,13 @@ function fmtInline(text, into) {
 }
 function mentionText(text, into) {
   // @everyone / @here show like a mention (what they do is up to the server: admins and mods only).
-  const people = [...mentionables(), { id: '@everyone', name: 'everyone' }, { id: '@here', name: 'here' }];
-  let rest = text;
-  for (;;) {
-    let best = null;
-    const lower = rest.toLowerCase();
-    for (const p of people) {
-      const i = lower.indexOf(`@${p.name.toLowerCase()}`);
-      if (i >= 0 && wordEnd(rest[i + p.name.length + 1]) && (!best || i < best.i)) best = { i, p };
-    }
-    if (!best) { emojiText(rest, into); return; }
-    if (best.i) emojiText(rest.slice(0, best.i), into);
-    into.append(h('span', { class: `mention${best.p.id === S.myId ? ' me' : ''}` }, `@${best.p.name}`));
-    rest = rest.slice(best.i + best.p.name.length + 1);
+  let at = 0;
+  for (let m = nextMention(text); m; m = nextMention(text, at)) {
+    if (m.i > at) emojiText(text.slice(at, m.i), into);
+    into.append(h('span', { class: `mention${m.ids.includes(S.myId) ? ' me' : ''}` }, `@${m.name}`));
+    at = m.i + m.name.length + 1;
   }
+  if (at < text.length) emojiText(text.slice(at), into);
 }
 
 // Custom emoji (:name:) as pictures.
@@ -1493,11 +1507,11 @@ function linkPreviewEl(text, mine) {
     box.replaceChildren();
     box.classList.remove('ask');
     const open = (e) => { e.preventDefault(); invoke('open_link', { url }).catch(() => {}); };
-    box.append(
+    box.append(...[
       pv.site ? h('div', { class: 'lc-site' }, pv.site) : null,
       pv.title ? h('a', { class: 'lc-title', href: '#', onclick: open }, pv.title) : null,
       pv.description ? h('div', { class: 'lc-desc' }, pv.description) : null,
-    );
+    ].filter(Boolean));
     if (pv.image) { const img = h('img', { class: 'lc-img', alt: '', onclick: open }); img.src = pv.image; box.append(img); }
     box.hidden = false;
     const msgs = $('#messages');
@@ -1737,8 +1751,11 @@ const dnd = () => S.settings?.status === 'dnd';
 function popUp(n) {
   if (!dnd()) invoke('notify', n).catch(() => {});
 }
+/// The phone app: while it isn't on screen the notification makes the sound, and a phone on
+/// silent stays silent (WF_QUIET comes from its ringer).
+const phoneQuiet = () => !!window.WF_SHELL && (document.hidden || !!window.WF_QUIET);
 function chime() {
-  if (dnd()) return;
+  if (dnd() || phoneQuiet()) return;
   try {
     audioCtx ||= new AudioContext();
     const t = audioCtx.currentTime;
@@ -1843,6 +1860,7 @@ const noteTag = (channel = '') => `s:${S.conn?.serverId}:${channel}`;
 /// account chats, when it was sent (`at`) or that it's a missed call: the phone also hears of
 /// those from the account server, and shows each once.
 function alertUser(title, body, tag, more = {}) {
+  if (window.wfSeenElsewhere?.(tag)) return; // (browser: another tab, in front, shows it)
   if (S.settings?.notify === false || S.settings?.status === 'dnd') return;
   chime();
   if (!document.hasFocus()) invoke('notify', { title, body, tag, ...more }).catch(() => {});
@@ -2167,6 +2185,7 @@ function startReconnect(reason) {
     timer: null,
   };
   c.users = new Map(); // nobody is online until we're back
+  window.dispatchEvent(new Event('wf-refused')); // (what was asked for isn't coming)
   S.speaking.clear();
   scheduleReconnect();
   clearInterval(reconnectTick);
@@ -2345,14 +2364,15 @@ function saveSnapSoon() {
 }
 function saveSnap() {
   const c = S.conn;
-  if (!c || S.reconnect || c.call) return;
+  if (!c || S.reconnect || c.call || signingOut) return;
   const text = S.textChannel;
   const msgs = text != null ? (S.messages.get(text) || []).slice(-40) : [];
   const images = {};
   let size = 0;
-  for (const m of msgs) {
+  // The newest first: there's little room, and settings and saved messages need theirs.
+  for (const m of [...msgs].reverse()) {
     const d = m.image && S.images.get(m.image);
-    if (d && size + d.length < 2_000_000) { images[m.image] = d; size += d.length; }
+    if (d && size + d.length < 500_000) { images[m.image] = d; size += d.length; }
   }
   const snap = {
     id: c.serverId, name: c.serverName, icon: S.serverIcon, role: c.role, dedicated: c.dedicated,
@@ -2387,6 +2407,8 @@ function showLastServer(s) {
   };
   S.messages = new Map();
   S.dms = new Map();
+  S.dmAsked = new Set();
+  S.dmLast = new Map();
   S.unread = new Map();
   S.images = new Map(Object.entries(snap?.images || {}));
   S.dmWith = null;
@@ -2501,6 +2523,8 @@ function onWelcome(w, back = null) {
   };
   S.messages = new Map();
   S.dms = new Map();
+  S.dmAsked = new Set();
+  S.dmLast = new Map();
   S.images = new Map();
   S.dmWith = null;
   S.together = new Map();
@@ -2513,6 +2537,9 @@ function onWelcome(w, back = null) {
     S.editing = null;
     S.tgOpen = false;
   }
+  avatarAsked.clear(); // (one asked for just before a drop never came)
+  const conn = S.conn;
+  setTimeout(() => { if (S.conn === conn && !S.reconnect) dmBase(); }, 10_000);
   S.roster = w.members || [];
   S.serverIcon = w.icon || null;
   S.net = new Map();
@@ -2572,6 +2599,7 @@ async function joinSaved(s, keepView = false, auto = false) {
     }
   } catch (e) {
     toast(errText(e), true);
+    await backToServer();
   } finally {
     S.connectingId = null;
     renderAll();
@@ -2734,17 +2762,38 @@ function sentCheck(channel, thread, msgs) {
   }
 }
 
+/// Resolves to false when it didn't go out.
 function send(msg, after) {
   if (S.reconnect) {
     if (!ASKED_AGAIN.has(msg.t) && Date.now() - offlineSaid > 3000) {
       offlineSaid = Date.now();
       toast(OFFLINE, true);
     }
-    return Promise.resolve();
+    return Promise.resolve(false);
   }
   if (msg.t === 'leave_voice' && lastBack) lastBack.voice = null;
   if (msg.t === 'send_text') { wrBump('messages'); noteSent(msg, after); }
-  return invoke('send', { msg }).catch((e) => toast(errText(e), true));
+  return invoke('send', { msg }).then(() => true, (e) => { toast(errText(e), true); return false; });
+}
+/// A message from a window (forward, recap…): one that didn't go out isn't sent later by itself.
+async function sendNow(msg) {
+  if (await send(msg)) return true;
+  const i = sentBox.findIndex((e) => e.msg === msg);
+  if (i >= 0) sentBox.splice(i, 1);
+  return false;
+}
+/// What a form holds: `done` (closing it, say) only once it's out. `again` opens it as it was
+/// if the server then says no.
+let formBusy = false; // (a second click doesn't send it twice)
+let sentForm = null; // { at, again }
+async function sendForm(msg, done, again = null) {
+  if (formBusy) return;
+  formBusy = true;
+  const mine = sentForm = again && { at: Date.now(), again };
+  try {
+    if (await send(msg)) { if (!mine?.refused) done(); } // (refused already: it's still open)
+    else if (sentForm === mine) sentForm = null;
+  } finally { formBusy = false; }
 }
 
 // ---------- after voice: a recap of who was there, how long, what you played and the clips you saved ----------
@@ -2909,7 +2958,7 @@ function showRecap(v) {
       h('div', { class: 'modal-actions' },
         texts.length ? h('button', { onclick: (e) => {
           const items = [h('div', { class: 'menu-label' }, 'Post the recap in')];
-          for (const x of texts) items.push(ctxBtn(`#${x.name}`, () => { send({ t: 'send_text', channel: x.id, text: recapText(v), image: null }); toast(`Posted the recap in #${x.name}.`); }));
+          for (const x of texts) items.push(ctxBtn(`#${x.name}`, async () => { if (await sendNow({ t: 'send_text', channel: x.id, text: recapText(v), image: null })) toast(`Posted the recap in #${x.name}.`); }));
           showCtx(e, items);
         } }, 'Post to chat…') : null,
         h('button', { onclick: () => copy(recapText(v)) }, 'Copy summary'),
@@ -3013,6 +3062,49 @@ function joinVoice(id) {
   send({ t: 'join_voice', channel: id });
 }
 
+// Up to where you've read the private messages here: per server and account, by the messages'
+// own times (this PC's clock may be off). '' is where that began: anything older isn't new.
+const DM_READ_KEY = 'wf-dm-read';
+function dmMarks() { try { return JSON.parse(localStorage.getItem(DM_READ_KEY) || '{}') || {}; } catch { return {}; } }
+const dmPlace = () => `${S.conn?.serverId}|${S.myId}`;
+function saveDmMarks(all) { try { localStorage.setItem(DM_READ_KEY, JSON.stringify(all)); } catch {} }
+/// The private messages on screen are read.
+function dmSeen() {
+  const id = S.dmWith;
+  if (!S.conn || id == null || !chatShown() || !document.hasFocus()) return false;
+  const ts = (S.dms.get(id) || []).reduce((a, x) => Math.max(a, x.ts), S.dmLast?.get(id) || 0);
+  const all = dmMarks();
+  const mine = all[dmPlace()] ||= { '': ts };
+  if (ts > (mine[id] || 0)) { mine[id] = ts; saveDmMarks(all); }
+  return S.unread.delete(id);
+}
+/// The server's word on the newest from each person: what came while you were away is new.
+function dmNews(last) {
+  S.dmLast = new Map(Object.entries(last || {}));
+  const all = dmMarks();
+  const mine = all[dmPlace()];
+  // The first time: nobody gets a pile of old ones.
+  if (!mine) { all[dmPlace()] = { '': Math.max(0, ...S.dmLast.values()) }; saveDmMarks(all); return; }
+  // (Not in it: nothing from them, or you've answered since.)
+  for (const id of [...S.unread.keys()]) if (!S.dmLast.has(id)) S.unread.delete(id);
+  for (const [id, ts] of S.dmLast) {
+    if (id === S.myId || H.blocked.has(id)) continue;
+    if (ts > Math.max(mine[id] || 0, mine[''] || 0)) S.unread.set(id, S.unread.get(id) || 1);
+    else S.unread.delete(id);
+  }
+  dmSeen();
+  renderSidebar();
+  if (S.showMembers) renderMembers();
+}
+/// Nothing from anyone here yet: from now on it's new (by the newest message in the channels).
+function dmBase() {
+  const all = dmMarks();
+  if (all[dmPlace()]) return;
+  let ts = 0;
+  for (const list of S.messages.values()) for (const m of list) ts = Math.max(ts, m.ts);
+  if (ts) { all[dmPlace()] = { '': ts }; saveDmMarks(all); }
+}
+
 /// `stay`: only what the server shows changes, not where you are (see onWelcome).
 function openDm(id, stay = false) {
   if (!S.conn || id === S.myId) return;
@@ -3020,8 +3112,10 @@ function openDm(id, stay = false) {
   S.dmWith = id;
   if (chatShown()) S.unread.delete(id);
   if (!stay) setReply(null);
-  if (!S.dms.has(id)) {
-    S.dms.set(id, []);
+  if (!S.dms.has(id)) S.dms.set(id, []);
+  // (Once a connection: a message that came in by itself isn't the whole chat.)
+  if (!S.dmAsked.has(id) && !S.reconnect) {
+    S.dmAsked.add(id);
     send({ t: 'dm_history', with: id });
   }
   renderSidebar();
@@ -3105,6 +3199,7 @@ function syncDraft() {
   }
   draftAt = at;
   const d = drafts.get(at);
+  drafts.delete(at); // it's in the box now
   input.value = d?.text || '';
   // (An upload belongs to its channel, and goes on while you're elsewhere.)
   S.attach = null;
@@ -3235,7 +3330,7 @@ function onServerMsgInner(m) {
       if (H.blocked.has(other) && m.msg.from_id !== S.myId) break;
       if (!S.dms.has(other)) S.dms.set(other, []);
       S.dms.get(other).push(m.msg);
-      if (m.msg.from_id === S.myId) gotDm(m.msg);
+      if (m.msg.from_id === S.myId) { gotDm(m.msg); S.unread.delete(other); } // answered, here or on another device
       if (S.dmWith === other && chatShown() && (document.hasFocus() || m.msg.from_id === S.myId)) renderMessages();
       else if (m.msg.from_id !== S.myId) {
         const open = S.dmWith === other && chatShown();
@@ -3248,7 +3343,11 @@ function onServerMsgInner(m) {
       if (S.showMembers) renderMembers();
       break;
     }
+    case 'dm_last':
+      dmNews(m.last);
+      break;
     case 'dm_history': {
+      S.dmAsked.add(m.with);
       dmCheck(m.with, m.msgs);
       if (H.blocked.has(m.with)) m.msgs = m.msgs.filter((x) => x.from_id === S.myId);
       const pending = (S.dms.get(m.with) || []).filter((x) => !m.msgs.some((y) => y.ts === x.ts && y.from_id === x.from_id));
@@ -3268,7 +3367,7 @@ function onServerMsgInner(m) {
       const arr = S.messages.get(m.msg.channel);
       if (arr) { arr.push(m.msg); trimChat(m.msg.channel, arr); }
       const answersMe = m.msg.author_id !== S.myId && !!m.answers?.includes(S.myId);
-      if (m.msg.author_id === S.myId) gotSent(m.msg);
+      if (m.msg.author_id === S.myId) { gotSent(m.msg); if (m.msg.poll) sentForm = null; }
       if (m.msg.thread && c.features & FEAT_THREADS) {
         // A thread reply: shown in the thread, and only a mention or a reply in your own thread alerts you.
         if (S.thread?.id === m.msg.thread) renderThread();
@@ -3400,6 +3499,7 @@ function onServerMsgInner(m) {
       if (share) { if (m.count > (share.watchers || 0)) uiSound('watch'); share.watchers = m.count; paintSharePreview(); }
       break;
     case 'events':
+      sentForm = null;
       S.events = m.list || [];
       renderSidebar();
       if (eventsPanel) eventsPanel();
@@ -3513,10 +3613,16 @@ function onServerMsgInner(m) {
     case 'members':
       window.dispatchEvent(new CustomEvent('wf-members', { detail: m.members }));
       break;
-    case 'error':
-      sentRefused();
+    case 'error': {
+      window.dispatchEvent(new Event('wf-refused'));
+      const f = sentForm;
+      sentForm = null;
+      if (f) f.refused = true;
+      if (f && Date.now() - f.at < 5000) { if ($('#modal-root').hidden || eventsPanel) f.again(); }
+      else sentRefused();
       toast(m.message, true);
       break;
+    }
     case 'kicked':
       toast(m.reason, true);
       break;
@@ -3623,15 +3729,14 @@ function eventForm(e = null) {
       const t = new Date(when.value).getTime();
       if (!title.value.trim()) return title.focus();
       if (!t) return when.focus();
-      send({ t: 'event_save', id: e?.id || null, title: title.value.trim(), when: t, note: note.value.trim(), channel: chan.value === '' ? null : Number(chan.value), weekly: weekly.checked, minutes: Number(length.value), clock: weekly.checked ? clockChanges(t) : [] });
-      close();
-      openEvents();
+      const ev = { id: e?.id || null, title: title.value.trim(), when: t, note: note.value.trim(), channel: chan.value === '' ? null : Number(chan.value), weekly: weekly.checked, minutes: Number(length.value), clock: weekly.checked ? clockChanges(t) : [] };
+      sendForm({ t: 'event_save', ...ev }, () => { close(); openEvents(); }, () => eventForm(ev));
     };
-    m.append(h('h2', {}, e ? 'Edit event' : 'New event'),
+    m.append(h('h2', {}, e?.id ? 'Edit event' : 'New event'),
       h('label', {}, 'Name'), title, h('label', {}, 'When'), when, h('label', {}, 'How long'), length, h('label', {}, 'Meet in'), chan,
       h('label', { class: 'check' }, weekly, ' Every week (answers start fresh each week)'),
       h('label', {}, 'Note'), note,
-      h('div', { class: 'modal-actions' }, h('button', { 'data-close': '' }, 'Cancel'), h('button', { class: 'primary', onclick: save }, e ? 'Save' : 'Create')));
+      h('div', { class: 'modal-actions' }, h('button', { 'data-close': '' }, 'Cancel'), h('button', { class: 'primary', onclick: save }, e?.id ? 'Save' : 'Create')));
     setTimeout(() => title.focus(), 0);
   }, true);
 }
@@ -3868,8 +3973,7 @@ function addSound() {
     const m = name.trim().match(/^(\p{Extended_Pictographic}\uFE0F?)\s*(.*)$/u);
     try {
       const data = await invoke('sound_encode', pcm.buffer, { headers: {} });
-      send({ t: 'sound_add', name: (m ? m[2] : name).trim() || 'sound', emoji: m ? m[1] : '', data });
-      openSoundboard();
+      if (await send({ t: 'sound_add', name: (m ? m[2] : name).trim() || 'sound', emoji: m ? m[1] : '', data })) openSoundboard();
     } catch (e) {
       toast(errText(e), true);
     }
@@ -4067,9 +4171,7 @@ function openIntegrations() {
         const gone = (it?.channels || []).length && !it.channels.some((c) => texts().some((x) => x.id === c));
         if (gone && !msg.channels.length && !confirm('The channels it could use were deleted. Let it use every channel everyone can see?')) return;
         if (!it) made = { kind, name: n };
-        send(it ? { t: 'edit_integration', id: it.id, ...msg } : { t: 'make_integration', kind, ...msg });
-        box.remove();
-        adders.hidden = false;
+        sendForm(it ? { t: 'edit_integration', id: it.id, ...msg } : { t: 'make_integration', kind, ...msg }, () => { box.remove(); adders.hidden = false; });
       } }, it ? 'Save' : kind === 'bot' ? 'Make bot' : 'Make webhook');
       const cancel = h('button', { onclick: () => { box.remove(); adders.hidden = false; } }, 'Cancel');
       box.append(h('h3', {}, it ? `Edit ${it.name}` : kind === 'bot' ? 'New bot' : 'New webhook'), h('label', {}, 'Name', name));
@@ -4206,10 +4308,11 @@ function openAiSettings() {
       if (p === 'custom' && !url.value.trim()) return toast('Enter the address of the AI service.', true);
       if (p === 'openai' && !model.value.trim()) return toast('Name the OpenAI model to use.', true);
       if (p && p !== 'custom' && !key.value.trim() && !(saved && saved.provider === p && saved.key_hint)) return toast('Paste the API key.', true);
-      send({ t: 'set_ai', provider: p, key: key.value.trim() ? key.value.trim() : (p ? null : ''), model: model.value.trim(), base_url: url.value.trim(), channel: chan.value ? Number(chan.value) : null });
-      key.value = '';
-      toast(p ? 'Meeting notes AI saved.' : 'Meeting notes are off.');
-      close();
+      sendForm({ t: 'set_ai', provider: p, key: key.value.trim() ? key.value.trim() : (p ? null : ''), model: model.value.trim(), base_url: url.value.trim(), channel: chan.value ? Number(chan.value) : null }, () => {
+        key.value = '';
+        toast(p ? 'Meeting notes AI saved.' : 'Meeting notes are off.');
+        close();
+      });
     } }, 'Save');
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, 'Meeting notes AI'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
@@ -4250,7 +4353,7 @@ async function wrNow() {
   return WR.d;
 }
 async function wrSave() {
-  if (!WR.d || !WR.dirty) return;
+  if (!WR.d || !WR.dirty || signingOut) return;
   WR.dirty = false;
   WR.saved = Date.now();
   try { await invoke('wrapped_save', { year: WR.d.year, data: JSON.stringify(WR.d) }); } catch { WR.dirty = true; }
@@ -4412,7 +4515,7 @@ async function openWrapped(d) {
       h('div', { class: 'wr-ico' }, ico), h('div', { class: 'wr-big' }, big), h('div', { class: 'wr-small' }, small),
       list && list.length > 1 ? h('ol', { class: 'wr-list' }, ...list.map(([n, s]) => h('li', {}, h('span', {}, h('span', {}, n), h('b', {}, wrHrs(s)))))) : null)));
     const texts = (S.conn?.channels || []).filter((x) => x.kind === 'text' && !x.temp);
-    const post = h('button', { onclick: (e) => showCtx(e, [h('div', { class: 'menu-label' }, 'Post in'), ...texts.map((x) => ctxBtn(`#${x.name}`, () => { send({ t: 'send_text', channel: x.id, text: wrText(d), image: null }); toast(`Posted in #${x.name}.`); }))]) }, 'Post to a channel…');
+    const post = h('button', { onclick: (e) => showCtx(e, [h('div', { class: 'menu-label' }, 'Post in'), ...texts.map((x) => ctxBtn(`#${x.name}`, async () => { if (await sendNow({ t: 'send_text', channel: x.id, text: wrText(d), image: null })) toast(`Posted in #${x.name}.`); }))]) }, 'Post to a channel…');
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, `🔥 Your ${d.year} Wrapped${thisYear && new Date().getMonth() < 11 ? ' so far' : ''}`), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
       cards.length ? grid : h('p', { class: 'muted' }, 'Nothing yet. Hop in voice and play something: your year fills in as you go.'),
@@ -4850,7 +4953,13 @@ function openForward(ref) {
         h('div', { class: 'cv-av' }, t.av.cloneNode(true)), h('div', { class: 'cv-txt' }, h('div', { class: 'cv-name' }, t.name), h('div', { class: 'cv-sub' }, t.sub)), h('span', { class: 'fw-send' }, 'Send'))) : [h('div', { class: 'muted small', style: 'padding:8px' }, targets.length ? 'Nothing matches.' : 'Nowhere to forward to yet.')]));
     };
     find.oninput = paint;
+    let going = false;
     const go = async (t) => {
+      if (going) return; // (clicked twice)
+      going = true;
+      try { await forward(t); } finally { going = false; }
+    };
+    const forward = async (t) => {
       const head = `${FWD}${ref.author} · ${ref.place}`;
       const extra = note.value.trim();
       let text = ref.text ? `${head}\n${ref.text}` : ref.media && !ref.image ? `${head}\n${mediaLabel(ref)}` : head + '\n ';
@@ -4872,7 +4981,7 @@ function openForward(ref) {
       if (t.kind === 'channel') {
         const wait = slowWait(t.id);
         if (wait) return toast(`Slow mode is on in ${t.name}: you can post again in ${wait} s.`);
-        send({ t: 'send_text', channel: t.id, text, image });
+        if (!await sendNow({ t: 'send_text', channel: t.id, text, image })) return;
         slowSent(t.id);
       } else {
         try { await invoke('home_send', { conv: t.id, text, image, replyTo: null }); } catch (e) { return toast(errText(e), true); }
@@ -4917,11 +5026,11 @@ function pollEl(m) {
       h('span', {}, `${voters.size} ${voters.size === 1 ? 'vote' : 'votes'}`),
       canEnd ? h('button', { class: 'link-btn', onclick: () => confirmAction('End this poll?', 'Nobody can vote after that. The results stay.', () => send({ t: 'close_poll', channel: m.channel, id: m.id })) }, 'End poll') : null));
 }
-function openPollMaker() {
-  if (S.textChannel == null) return;
-  const channel = S.textChannel;
+function openPollMaker(was = null) {
+  const channel = was?.channel ?? S.textChannel;
+  if (channel == null) return;
   openModal((m, close) => {
-    const q = h('input', { type: 'text', maxlength: 300, placeholder: 'What should we play tonight?' });
+    const q = h('input', { type: 'text', maxlength: 300, placeholder: 'What should we play tonight?', value: was?.question || '' });
     const list = h('div', { class: 'poll-make-opts' });
     const addOpt = (v = '') => {
       if (list.children.length >= 10) return;
@@ -4932,17 +5041,18 @@ function openPollMaker() {
       more.hidden = list.children.length >= 10;
     };
     const more = h('button', { class: 'link-btn', onclick: () => { addOpt(); list.lastChild.querySelector('input').focus(); } }, '+ Add an answer');
-    addOpt(); addOpt();
+    for (const o of was?.options || ['', '']) addOpt(o);
     const multi = h('input', { type: 'checkbox' });
+    multi.checked = !!was?.multi;
     const go = () => {
       const options = $$('input', list).map((i) => i.value.trim()).filter(Boolean);
       if (!q.value.trim()) return q.focus();
       if (options.length < 2) return toast('Add at least two answers.');
       const wait = slowWait(channel);
       if (wait) return toast(`Slow mode is on here: you can post again in ${wait} s.`);
-      send({ t: 'send_poll', channel, question: q.value.trim(), options, multi: multi.checked });
-      slowSent(channel);
-      close();
+      const poll = { channel, question: q.value.trim(), options, multi: multi.checked };
+      const slowAt = `${S.conn.serverId}:${channel}`;
+      sendForm({ t: 'send_poll', ...poll }, () => { slowSent(channel); close(); }, () => { slowLast.delete(slowAt); openPollMaker(poll); });
     };
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, '📊 New poll'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
@@ -4975,7 +5085,7 @@ function openSlowMode(c) {
       h('div', { class: 'modal-head' }, h('h2', {}, `Slow mode · #${c.name}`), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
       h('p', { class: 'muted small' }, 'Each person has to wait this long between messages here. Admins and moderators are not slowed down.'),
       h('label', { class: 'field' }, h('span', {}, 'Wait between messages'), sel),
-      h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), h('button', { class: 'primary', onclick: () => { send({ t: 'set_slow_mode', id: c.id, secs: Number(sel.value) || null }); close(); } }, 'Save')),
+      h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), h('button', { class: 'primary', onclick: () => sendForm({ t: 'set_slow_mode', id: c.id, secs: Number(sel.value) || null }, close) }, 'Save')),
     );
   }, true);
 }
@@ -5128,10 +5238,11 @@ function openRetention() {
     const st = h('p', { class: 'muted small' });
     const go = h('button', { class: 'primary', onclick: () => {
       const after = from.value ? new Date(`${from.value}T00:00`).getTime() : null;
-      const before = to.value ? new Date(`${to.value}T00:00`).getTime() + 86400000 : null;
+      const before = dayEnd(to.value);
       go.disabled = true; st.textContent = 'Gathering messages…';
-      send({ t: 'export_messages', channels: which.value ? [Number(which.value)] : [], after, before });
+      send({ t: 'export_messages', channels: which.value ? [Number(which.value)] : [], after, before }).then((ok) => ok || off());
     } }, 'Export…');
+    const off = () => { if (go.disabled) { go.disabled = false; st.textContent = ''; } }; // it isn't coming
     const on = async (ev) => {
       const r = ev.detail;
       const safe = (c.serverName || 'server').replace(/[^\w -]/g, '').trim() || 'server';
@@ -5142,7 +5253,8 @@ function openRetention() {
       go.disabled = false;
     };
     window.addEventListener('wf-export', on);
-    m.onclose = () => window.removeEventListener('wf-export', on);
+    window.addEventListener('wf-refused', off);
+    m.onclose = () => { window.removeEventListener('wf-export', on); window.removeEventListener('wf-refused', off); };
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, 'Retention & legal hold'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
       h('h3', {}, 'Keep messages for'),
@@ -5172,9 +5284,7 @@ function openWordFilter() {
       ta,
       h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), h('button', { class: 'primary', onclick: () => {
         if (ta.disabled) return;
-        send({ t: 'set_word_filter', words: ta.value.split('\n').map((w) => w.trim()).filter(Boolean) });
-        toast('Word filter saved.');
-        close();
+        sendForm({ t: 'set_word_filter', words: ta.value.split('\n').map((w) => w.trim()).filter(Boolean) }, () => { toast('Word filter saved.'); close(); });
       } }, 'Save')),
     );
   });
@@ -5192,8 +5302,7 @@ function openWelcomeEditor() {
       h('label', { class: 'field' }, h('span', {}, 'Welcome message'), w),
       h('label', { class: 'field' }, h('span', {}, 'Rules'), r),
       h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), h('button', { class: 'primary', onclick: () => {
-        send({ t: 'set_welcome', welcome: w.value.trim() || null, rules: r.value.trim() || null });
-        close();
+        sendForm({ t: 'set_welcome', welcome: w.value.trim() || null, rules: r.value.trim() || null }, close);
       } }, 'Save')),
     );
   });
@@ -5229,7 +5338,7 @@ function openChannelOwner(c) {
     if (c.owner && !people.some((p) => p.id === c.owner)) people.unshift({ id: c.owner, name: 'Someone who left' });
     const sel = h('select', {}, h('option', { value: '' }, 'Nobody'), ...people.map((p) => h('option', { value: p.id }, p.name)));
     sel.value = c.owner || '';
-    const save = () => { if ((c.owner || '') !== sel.value) send({ t: 'set_channel_owner', id: c.id, owner: sel.value || null }); close(); };
+    const save = () => { if ((c.owner || '') !== sel.value) sendForm({ t: 'set_channel_owner', id: c.id, owner: sel.value || null }, close); else close(); };
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, `Channel owner · #${c.name}`), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
       h('p', { class: 'muted small' }, 'The channel\'s owner can pin and unpin messages here. Deleting other people\'s messages is for the server\'s owner, admins and moderators. Whoever makes a channel owns it until you pick someone else.'),
@@ -5270,8 +5379,7 @@ function openChannelAccess(c) {
       h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), h('button', { class: 'primary', onclick: () => {
         const msg = { t: 'set_channel_access', id: c.id, private: priv.checked, allow: priv.checked ? [...allow] : [] };
         if (rolesOn()) msg.allow_roles = priv.checked ? [...allowRoles] : [];
-        send(msg);
-        close();
+        sendForm(msg, close);
       } }, 'Save')),
     );
   }, true);
@@ -5294,8 +5402,7 @@ function openChannelBitrate(c) {
       h('label', {}, 'Minimum bitrate', sel),
       cap ? h('p', { class: 'muted small' }, `This server is capped at ${cap} kbps, so nobody sends above that.`) : null,
       h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), h('button', { class: 'primary', onclick: () => {
-        send({ t: 'set_channel_bitrate', id: c.id, kbps: sel.value ? Number(sel.value) : null });
-        close();
+        sendForm({ t: 'set_channel_bitrate', id: c.id, kbps: sel.value ? Number(sel.value) : null }, close);
       } }, 'Save')),
     );
   }, true);
@@ -5409,7 +5516,7 @@ function openInviteModal(localKey = null) {
       h('div', { class: 'row' }, h('button', { class: 'primary', onclick: create }, 'Create invite link')),
       out,
     );
-    if (S.conn && isMod()) {
+    if (S.conn && canInvite()) {
       const list = h('div', { class: 'list' });
       const head = h('h4', { hidden: true }, 'Active invites');
       const onInv = (ev) => {
@@ -5437,7 +5544,7 @@ function showInviteResult(inv) {
   inviteTarget.innerHTML = '';
   inviteTarget.append(h('div', { class: 'invite-box' }, input, h('button', { class: 'primary', onclick: () => copy(inv.link) }, 'Copy')));
   copy(inv.link);
-  if (S.conn && isMod()) send({ t: 'list_invites' });
+  if (S.conn && canInvite()) send({ t: 'list_invites' });
 }
 
 function openMembersModal() {
@@ -5515,8 +5622,7 @@ function openServerSettings() {
           if (!clear.checked && pass.value) msg.password = pass.value;
           if (iconChanged) { if (icon) msg.icon = icon; else msg.clear_icon = true; }
           if (canBitrate && Number(cap.value || 0) !== (S.conn.maxBitrate || 0)) msg.max_bitrate = Number(cap.value || 0);
-          send(msg);
-          close();
+          sendForm(msg, close);
         },
       }, 'Save')),
     );
@@ -5601,9 +5707,11 @@ function openDiscordImport() {
     go.onclick = async () => {
       if (!plan) return look();
       go.disabled = true;
-      for (const r of plan.roles) send({ t: 'save_role', role: r });
-      for (const x of plan.channels) send({ t: 'create_channel', name: x.name, kind: x.kind });
-      toast(`Imported ${plan.channels.length} channels and ${plan.roles.length} roles.`);
+      const p = plan, channels = p.channels.length, roles = p.roles.length;
+      // What went out leaves the list, so trying again after a drop doesn't make it twice.
+      const each = async (list, msg) => { while (list.length) { if (S.conn?.serverId !== c.serverId || !await send(msg(list[0]))) return false; list.shift(); } return true; };
+      if (!await each(p.roles, (r) => ({ t: 'save_role', role: r })) || !await each(p.channels, (x) => ({ t: 'create_channel', name: x.name, kind: x.kind }))) { go.disabled = false; return; }
+      toast(`Imported ${channels} channels and ${roles} roles.`);
       close();
     };
     link.oninput = () => { plan = null; go.textContent = 'Look it up'; go.hidden = false; };
@@ -5618,6 +5726,13 @@ function openDiscordImport() {
 }
 
 // ---------- your data on this server (C4) ----------
+/// When a day from a date box ends (not always 24 hours after it began).
+function dayEnd(v) {
+  if (!v) return null;
+  const d = new Date(`${v}T00:00`);
+  d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
 function openMyData() {
   const c = S.conn;
   if (!c) return;
@@ -5629,13 +5744,14 @@ function openMyData() {
     const which = h('select', {}, h('option', { value: '' }, 'All text channels'), ...texts.map((x) => h('option', { value: x.id }, `# ${x.name}`)));
     const range = () => ({
       after: from.value ? new Date(`${from.value}T00:00`).getTime() : null,
-      before: to.value ? new Date(`${to.value}T00:00`).getTime() + 86400000 : null,
+      before: dayEnd(to.value),
     });
     const st = h('p', { class: 'muted small' });
     const exp = h('button', { onclick: () => {
       exp.disabled = true; st.textContent = 'Gathering your messages…';
-      send({ t: 'export_mine', ...range() });
+      send({ t: 'export_mine', ...range() }).then((ok) => ok || off());
     } }, 'Export my messages…');
+    const off = () => { if (exp.disabled) { exp.disabled = false; st.textContent = ''; } }; // it isn't coming
     const del = h('button', { class: 'danger', onclick: () => {
       const r = range();
       const where = which.value ? `#${texts.find((x) => String(x.id) === which.value)?.name}` : 'every text channel';
@@ -5655,7 +5771,8 @@ function openMyData() {
       exp.disabled = false;
     };
     window.addEventListener('wf-export', on);
-    m.onclose = () => window.removeEventListener('wf-export', on);
+    window.addEventListener('wf-refused', off);
+    m.onclose = () => { window.removeEventListener('wf-export', on); window.removeEventListener('wf-refused', off); };
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, 'Your data on this server'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
       h('p', { class: 'muted small' }, 'Download what you wrote here as a JSON file, or delete it. Pick the dates (and a channel) first. Direct messages and group chats are end-to-end encrypted on your account and not part of this.'),
@@ -5971,6 +6088,7 @@ async function openSettings() {
       if (document.activeElement !== box) box.value = s.display_name;
       paintPic();
       paintPlusTab?.();
+      if (was?.bitrate_kbps !== now.bitrate_kbps) { const br = $('#s-br', m); br.max = String(hasPlus() ? 256 : 128); br.value = s.bitrate_kbps; $('#s-br-v', m).textContent = `${s.bitrate_kbps} kbps`; }
     };
     const paintPic = () => {
       const box = $('#s-avatar', m);
@@ -6324,7 +6442,7 @@ async function openLocalInner(x) {
     await refreshHosts();
   }
   const link = await invoke('host_self_link', { key: x.key });
-  if (link) await connect(link);
+  if (link) await connect(link); else await backToServer();
 }
 
 async function openLocal(x) {
@@ -6567,6 +6685,8 @@ function showAuth(mode) {
   // Already using it without an account: they can go back. (Emptied: waiting in line stops.)
   const back = () => (usingNoAccount() ? h('div', { class: 'switch' }, link('Not now, go back', () => { if (authStays()) return; box.replaceChildren(); box.hidden = true; })) : '');
 
+  const replaces = () => (usingNoAccount() && S.servers.length ? h('p', { class: 'muted small' }, 'Signing in to an account you already have replaces the servers you joined on this PC with that account\'s. To keep them, create a new account instead.') : '');
+
   const run = async (btn, label, fn) => {
     err.textContent = '';
     btn.disabled = true;
@@ -6602,7 +6722,7 @@ function showAuth(mode) {
       })() : '',
       h('div', { class: 'switch' }, 'New here? ', link('Create an account', () => showAuth('signup')), ' · ', link('Forgot password?', () => showAuth('recover'))),
       canSkipAccount() && !usingNoAccount() ? h('button', { class: 'wide', type: 'button', onclick: () => showAuth('none') }, S.policy?.no_hosting ? 'Use without an account' : 'Use without an account (host only on your PC)') : '',
-      usingNoAccount() && S.servers.length ? h('p', { class: 'muted small' }, 'Signing in to an account you already have replaces the servers you joined on this PC with that account\'s. To keep them, create a new account instead.') : '',
+      replaces(),
       back(), legalLinks(),
     );
     setTimeout(() => user.focus(), 0);
@@ -6698,7 +6818,7 @@ function showAuth(mode) {
     card.append(
       h('h2', {}, 'Forgot your password'),
       h('p', { class: 'muted small' }, 'Enter the recovery code you saved when you created your account, and choose a new password.'),
-      h('label', {}, 'Username', user), h('label', {}, 'Recovery code', code), h('label', {}, 'New password', pass), h('label', {}, 'Confirm new password', pass2), err, btn,
+      h('label', {}, 'Username', user), h('label', {}, 'Recovery code', code), h('label', {}, 'New password', pass), h('label', {}, 'Confirm new password', pass2), err, btn, replaces(),
       h('div', { class: 'switch' }, link('Back to sign in', () => showAuth('signin'))),
     );
     setTimeout(() => user.focus(), 0);
@@ -6722,13 +6842,22 @@ function askOthersOut(done) {
 }
 /// Forgets the account on this PC. What the interface kept for them goes too (open chats,
 /// saved messages…), so the next person at a shared PC doesn't find it; how things look stays.
-function signOut() {
+let signingOut = false; // nothing of theirs is written again meanwhile
+async function signOut() {
+  if (signingOut) return;
+  signingOut = true;
+  const had = [localStorage, sessionStorage].map((s) => Object.entries(s));
   if (!window.WF_WEB) { // (the browser version does this itself)
     const keep = new Set(['wf-moved', 'wf-lang', 'wf-sidebar-order', 'wf-sp-mini', 'wf-sp-corner', 'wf-mem-w', 'wf-native-share', 'wf-lab-host']);
     for (const k of Object.keys(localStorage)) if (k.startsWith('wf-') && !keep.has(k)) localStorage.removeItem(k);
     sessionStorage.clear();
   }
-  return invoke('account_signout').catch((e) => toast(errText(e), true));
+  try { await invoke('account_signout'); } catch (e) {
+    // Still signed in: everything back as it was.
+    if (!window.WF_WEB) [localStorage, sessionStorage].forEach((s, i) => { for (const [k, v] of had[i]) try { s.setItem(k, v); } catch {} });
+    toast(errText(e), true);
+    signingOut = false;
+  }
 }
 async function agreeTerms(account) {
   await invoke('account_terms', { host: (await getCloudHost()).id, accept: TERMS_VERSION });
@@ -7048,6 +7177,7 @@ function openRegion(x) {
       if (!others.length) { body.append(h('p', { class: 'muted' }, 'Watchflame has one region right now. When there are more, you can move your server to one of them here.')); return; }
       const wait = r.next_move > Date.now();
       body.append(h('p', { class: 'muted small' }, 'Moving takes a few seconds to a minute. Everyone on the server is disconnected for a moment and reconnects by themselves, and invites keep working. Webhooks and bots get a new address (see Integrations). A server can change region once a day.'));
+      body.append(h('p', { class: 'muted small' }, 'Its nightly backups don\'t move with it: new ones start the next night.'));
       if (wait) body.append(h('p', { class: 'muted small' }, `It can change region again ${new Date(r.next_move).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}.`));
       for (const g of others) {
         const b = h('button', { disabled: g.full || wait }, g.full ? `${g.name} (full right now)` : `Move to ${g.name}`);
@@ -8977,8 +9107,10 @@ const autoUpdateOn = () => localStorage.getItem('wf-auto-update') !== '0';
 function restartWouldHurt() {
   syncDraft();
   syncConvDraft();
-  const typed = $('#composer-input').value.trim() || $('#cv-input').value.trim() || $('.msg textarea') || drafts.size || convDrafts.size;
-  return !!(me()?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0);
+  const typed = $('#composer-input').value.trim() || $('#cv-input').value.trim() || $('#thread-input').value.trim() || $('.msg textarea') || drafts.size || convDrafts.size || threadDrafts.size;
+  // Signing up or in: the recovery code is shown once, and waiting in line goes on by itself.
+  const auth = !$('#auth').hidden && ($('#auth .code-box, #auth .waiting') || $$('#auth input').some((i) => i.type !== 'checkbox' && i.value));
+  return !!(authWaits || auth || H.file || convUps.size || me()?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0);
 }
 const othersHere = () => runningHosts().reduce((n, x) => n + Math.max(0, x.status.users - (S.conn?.serverId === x.id ? 1 : 0)), 0);
 /// Installs a waiting update when it bothers nobody: you're away from the PC, or have only
@@ -9281,17 +9413,42 @@ function wire() {
   document.addEventListener('paste', (e) => {
     if ($('#chat').hidden || !$('#modal-root').hidden) return;
     const item = [...(e.clipboardData?.items || [])].find((i) => i.kind === 'file' && i.type.startsWith('image/'));
-    if (item) { e.preventDefault(); setAttach(item.getAsFile()); }
-  });
-  const msgs = $('#messages');
-  msgs.addEventListener('dragover', (e) => { e.preventDefault(); msgs.classList.add('drag'); });
-  msgs.addEventListener('dragleave', () => msgs.classList.remove('drag'));
-  msgs.addEventListener('drop', (e) => {
+    if (!item) return;
+    const inThread = e.target.closest?.('#thread');
+    if (inThread && e.clipboardData.types.includes('text/plain')) return; // Word and Excel put a picture beside the text
     e.preventDefault();
-    msgs.classList.remove('drag');
-    const f = e.dataTransfer?.files?.[0];
-    if (f) attachAny(f);
+    if (inThread) return toast('Threads take text only. Paste the picture in the message box of the channel.', true);
+    setAttach(item.getAsFile());
   });
+  // Files dropped on a chat or its message box are attached. Anywhere else nothing happens:
+  // left alone, the window would open the file (or link) in place of Watchflame.
+  const msgs = $('#messages');
+  const dropOn = (e) => ($('#modal-root').hidden && $('#auth').hidden && e.target.closest?.('#chat, #cv-body')) || null;
+  const dragged = (e) => {
+    const types = [...(e.dataTransfer?.types || [])];
+    return types.includes('Files') || (types.includes('text/uri-list') && !e.target.closest?.('input, textarea'));
+  };
+  window.addEventListener('dragover', (e) => {
+    if (!dragged(e)) return;
+    e.preventDefault();
+    const on = [...e.dataTransfer.types].includes('Files') && dropOn(e);
+    if (!on) e.dataTransfer.dropEffect = 'none';
+    msgs.classList.toggle('drag', on?.id === 'chat');
+  });
+  window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) msgs.classList.remove('drag'); });
+  window.addEventListener('drop', (e) => {
+    msgs.classList.remove('drag');
+    if (!dragged(e)) return;
+    e.preventDefault();
+    const files = [...e.dataTransfer.files];
+    const on = files.length && dropOn(e);
+    if (!on) return;
+    if (on.id !== 'chat' && $('#cv-input').disabled) return;
+    if (on.id !== 'chat' && H.upload) return toast('One file at a time: wait until this one is sent.', true);
+    if (files.length > 1) toast('Only the first file was added. Send the others one at a time.');
+    if (on.id === 'chat') attachAny(files[0]); else attachToConv(files[0]);
+  });
+  window.addEventListener('focus', () => { if (dmSeen()) { renderSidebar(); if (S.showMembers) renderMembers(); } });
   $('#e2e-badge').onclick = showSafetyCode;
   $('#ub-btn').onclick = installUpdate;
   $('#btn-members').onclick = () => { S.showMembers = !S.showMembers; localStorage.setItem('wf-members', S.showMembers ? '1' : '0'); renderMain(); };
@@ -9370,6 +9527,11 @@ async function main() {
   await listen('wf-sound', (e) => {
     if (e.payload) toast(`You're connected, but your microphone or speakers didn't open. Watchflame keeps trying. (${e.payload})`, true);
     else toast('Your microphone and speakers are working again.');
+  });
+  await listen('wf-share-sound', (e) => {
+    if (!share) return;
+    share.sound = false;
+    toast(`Your PC's sound isn't being shared anymore. (${e.payload})`, true);
   });
   await listen('wf-audio', (e) => {
     const a = e.payload;
