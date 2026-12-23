@@ -95,7 +95,7 @@ function trAttrs(el) {
 }
 const SKIP = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE', 'PRE']);
 /// People's own words: messages, names, polls, rules, file names. Never translated.
-const NO_TR = '[data-no-tr], [contenteditable], .body, .name, .cv-name, .fc-name, .tile-name, .sb-name, .np-name, .em-name, .clip-name, .poll-text, .rules-text, .doc-text, .fw-text, .mc-body, .fwd-body';
+const NO_TR = '[data-no-tr], [contenteditable], .body, .name, .cv-name, .fc-name, .tile-name, .sb-name, .np-name, .em-name, .clip-name, .poll-text, .poll-q, .rules-text, .doc-text, .fw-text, .mc-body, .fwd-body, .doc-sheet, .ev-note, .rules-welcome';
 function walk(root) {
   if (root.nodeType === 3) { if (!SKIP.has(root.parentNode?.nodeName) && !root.parentNode?.closest?.(NO_TR)) trText(root); return; }
   if (root.nodeType !== 1 || SKIP.has(root.nodeName)) return;
