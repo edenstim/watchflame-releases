@@ -313,7 +313,11 @@ function onHome(ev) {
           // Message requests come in quietly.
           if (c && !isRequest(m.conv)) alertUser(c.group ? `${person(m.from).name} in ${convTitle(c)}` : person(m.from).name, m.bad ? 'New message' : m.text || (m.image?.startsWith('data:audio/') ? 'Sent a voice message' : m.image ? 'Sent a picture' : m.file ? `Sent ${m.file.name}` : 'New message'), m.conv, { at: m.ts });
         } else markRead(m.conv);
-      } else if (m.from === S.myId) { gotConvSent(m); markRead(m.conv); }
+      } else if (m.from === S.myId) {
+        // (Sent again by itself after a drop: what others wrote meanwhile you may not have seen.)
+        const e = gotConvSent(m);
+        if (looking || !(e && e.first < e.at && H.unread.has(m.conv))) markRead(m.conv);
+      }
       // A call you weren't in: a missed call when nobody picked up.
       const call = m.sys?.k === 'call' && m.sys;
       const missed = call && call.by !== S.myId && !(call.declined || []).includes(S.myId) && !(call.joined || []).includes(S.myId) && !looking;
@@ -1003,6 +1007,7 @@ function renderConvMain() {
   paintRequestBar(c);
 }
 
+const convDelete = (c, m) => confirmAction('Delete message?', 'It is removed for everyone in the conversation.', () => homeReq({ t: 'delete', conv: c.id, id: m.id }));
 function renderConvMsgs(scroll = 'auto') {
   const c = H.convs.get(H.open);
   const box = $('#cv-msgs');
@@ -1022,7 +1027,7 @@ function renderConvMsgs(scroll = 'auto') {
   }
   let prev = null;
   let lastDay = '';
-  for (const m of list || []) {
+  for (const m of list || []) try {
     const day = new Date(m.ts).toDateString();
     if (day !== lastDay) { box.append(dayLine(m.ts)); lastDay = day; prev = null; }
     if (m.sys) { box.append(sysRow(m)); prev = null; continue; }
@@ -1030,7 +1035,7 @@ function renderConvMsgs(scroll = 'auto') {
     const mine = m.from === S.myId;
     const p = person(m.from);
     const body = h('div', {}, h('div', { class: 'meta' }, h('b', {}, p.name), fmtTime(m.ts)));
-    if (m.bad) body.append(h('div', { class: 'body warn' }, "🔒 This message couldn't be decrypted on this PC."));
+    if (m.bad) body.append(h('div', { class: 'body warn' }, tr("🔒 This message couldn't be decrypted on this PC.")));
     else if (H.editing === m.id) body.append(convEditBox(m));
     else if (m.text) {
       const b = h('div', { class: 'body' }, fmtText(m.text));
@@ -1058,10 +1063,14 @@ function renderConvMsgs(scroll = 'auto') {
       acts.append(h('button', { class: isSaved(ref.key) ? 'on' : '', title: 'Save, remind me, forward…', onclick: (e) => { e.stopPropagation(); msgMoreMenu(e, ref); } }, '⋯'));
     }
     if (mine && !m.bad && !m.image && !m.file) acts.append(h('button', { title: 'Edit', onclick: () => { H.editing = m.id; renderConvMsgs('keep'); } }, '✎'));
-    if (mine || (c.group && c.owner === S.myId)) acts.append(h('button', { class: 'danger', title: 'Delete', onclick: () => confirmAction('Delete message?', 'It is removed for everyone in the conversation.', () => homeReq({ t: 'delete', conv: c.id, id: m.id })) }, '🗑'));
+    if (mine || (c.group && c.owner === S.myId)) acts.append(h('button', { class: 'danger', title: 'Delete', onclick: () => convDelete(c, m) }, '🗑'));
     row.append(acts);
     box.append(row);
     prev = m;
+  } catch (e) {
+    console.error(e);
+    box.append(brokenRow(m, m.from === S.myId || (c.group && c.owner === S.myId) ? () => convDelete(c, m) : null));
+    prev = null;
   }
   if (scroll === 'bottom' || (scroll === 'auto' && (atBottom || box.dataset.conv !== c.id)) || (scroll === 'new' && atBottom)) box.scrollTop = box.scrollHeight;
   else if (scroll === 'keep' || scroll === 'new' || scroll === 'auto') box.scrollTop = box.scrollHeight - fromBottom;
@@ -1132,7 +1141,7 @@ function convReplyRef(id, list, conv) {
   if (!o && H.more.get(conv) && !convGone.has(id)) return h('div', { class: 'reply-ref muted', title: 'Jump to the message', onclick: () => convGoTo(conv, id) }, '↪ An older message');
   if (!o) return h('div', { class: 'reply-ref muted' }, '↪ Original message was deleted');
   const snippet = (o.bad ? '🔒' : (o.text || '').replace(/\|\|[\s\S]+?\|\|/g, '▒▒▒').replace(/(\*\*|~~|`)/g, '') || (o.image ? '🖼 Picture' : '')).replace(/\s+/g, ' ').slice(0, 90);
-  const el = h('div', { class: 'reply-ref', title: 'Jump to the message' }, '↪ ', h('b', {}, person(o.from).name), ' ', h('span', { class: 'muted' }, snippet));
+  const el = h('div', { class: 'reply-ref', title: 'Jump to the message' }, '↪ ', h('b', {}, person(o.from).name), ' ', h('span', { class: 'muted', ...(o.text ? { 'data-no-tr': '' } : {}) }, snippet));
   el.onclick = () => {
     const row = $(`#cv-msgs .msg[data-id="${CSS.escape(id)}"]`);
     if (row) { row.scrollIntoView({ block: 'center', behavior: 'smooth' }); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 1500); }
@@ -1194,17 +1203,19 @@ function convPost(conv, text, image, replyTo, after = 0, first = Date.now()) {
   const e = { conv, text, image, replyTo, after: (H.msgs.get(conv) || []).reduce((a, x) => Math.max(a, x.ts), after), at: Date.now(), first };
   convSent.push(e);
   invoke('home_send', { conv, text, image, replyTo }).catch((err) => {
+    toast(errText(err), true);
+    if (!convSent.includes(e) || e.lost) return; // (looked for once the chats are back)
     convSent.splice(convSent.indexOf(e), 1);
     convPutBack(e);
-    toast(errText(err), true);
   });
 }
 const isConvSent = (e, m) => m.from === S.myId && !m.file && (m.text || '') === e.text && !!m.image === !!e.image && m.ts > e.after;
 function gotConvSent(m) {
   const i = convSent.findIndex((e) => e.conv === m.conv && isConvSent(e, m));
-  if (i < 0) return;
+  if (i < 0) return null;
   const [e] = convSent.splice(i, 1);
   if (e.back && $('#cv-input').value === e.text) { $('#cv-input').value = ''; clearConvAttach(); }
+  return e;
 }
 function convRefused() {
   const e = convSent.findLast((x) => !x.refused && Date.now() - x.at < 5000);
@@ -1220,23 +1231,28 @@ function convSentCheck(conv, msgs) {
     const i = have.findIndex((m) => isConvSent(e, m));
     if (i >= 0) have.splice(i, 1);
     else if (Date.now() - (e.first || e.at) > LOST_STALE) {
-      convPutBack(e);
+      convPutBack(e, true);
       if (e.image?.startsWith('data:audio/')) toast("A voice message from a while ago couldn't be sent.", true);
     }
     else convPost(conv, e.text, e.image, e.replyTo, newest, e.first || e.at);
   }
 }
-/// Back where you typed it. True if that's on the screen.
-function convPutBack({ conv, text, image }) {
+/// Back where you typed it. True if that's on the screen. (`add`: see putBack.)
+function convPutBack({ conv, text, image }, add = false) {
   const pic = image && !image.startsWith('data:audio/') ? image : null;
   if (convDraftAt !== conv) {
-    if (!convDrafts.has(conv)) convDrafts.set(conv, { text, image: pic });
+    const was = convDrafts.get(conv);
+    if (was && !add) return false;
+    if (pic && (was?.image || was?.file)) picLost();
+    if (!text && !pic) return false;
+    convDrafts.set(conv, { ...was, text: under(was?.text || '', text) ?? was?.text ?? '', image: was?.image || (was?.file ? null : pic) });
     return false;
   }
   const input = $('#cv-input');
-  if (input.value.trim() || H.attach || (H.file && !H.upload)) return false;
-  input.value = text;
-  if (pic && !H.upload) showConvAttach(pic);
+  if (!add && (input.value.trim() || H.attach || (H.file && !H.upload))) return false;
+  const all = under(input.value, text);
+  if (all != null) input.value = all;
+  if (pic) { if (H.attach || H.file || H.upload) picLost(); else showConvAttach(pic); }
   return true;
 }
 function convSend() {
