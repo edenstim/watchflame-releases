@@ -16,7 +16,7 @@
     if (p === 'nav') document.activeElement?.blur?.();
     else if (S.conn && S.view !== 'msgs') {
       renderMain(); // what came in meanwhile is seen now
-      if (S.dmWith == null && S.textChannel != null) markChRead(S.textChannel);
+      if (S.dmWith == null && S.textChannel != null && chatShown()) markChRead(S.textChannel);
     } else if (S.view === 'msgs' && H.open && H.unread.has(H.open)) { markRead(H.open); renderConvList(); }
   }
 
@@ -292,7 +292,11 @@
     document.documentElement.style.setProperty('--ph-h', `${(vv ? vv.height : innerHeight) / zoom}px`);
     if (vv?.offsetTop) window.scrollTo(0, 0);
     const box = $('#convo').hidden ? $('#messages') : $('#cv-msgs');
-    if (box && document.activeElement?.tagName === 'TEXTAREA') box.scrollTop = box.scrollHeight;
+    const at = document.activeElement;
+    if (at?.tagName !== 'TEXTAREA') return;
+    // Editing a message further up: that stays in sight, not the newest.
+    if (box?.contains(at)) at.scrollIntoView({ block: 'nearest' });
+    else if (box) box.scrollTop = box.scrollHeight;
   };
   vv?.addEventListener('resize', fit);
   window.addEventListener('resize', fit);
@@ -318,7 +322,7 @@
     const v = me()?.voice;
     const now = Date.now();
     // (A call still connecting counts: the phone may be locked before it's through.)
-    const call = S.call || H.callConnecting;
+    const call = S.call || H.callConnecting || H.callBack;
     if (call || (S.conn && v != null)) {
       droppedAt = holdUntil = 0;
       return (lastLabel = call ? 'Call' : `${chanOf(v)?.name || ''} · ${S.conn.serverName}`);
