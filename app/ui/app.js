@@ -8916,6 +8916,7 @@ async function installUpdate() {
     $('#ub-progress').hidden = false;
     $('#ub-sub').textContent = 'Downloading…';
     try {
+      await invoke('download_update');
       localStorage.setItem('wf-updating', pendingUpdate.version);
       await invoke('install_update');
     } catch (e) {
