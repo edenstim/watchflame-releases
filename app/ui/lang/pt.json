@@ -2145,5 +2145,17 @@
  "You're back in the call.": "Você voltou para a chamada.",
  "Another of your servers is moving right now. Try again when it's done.": "Outro dos seus servidores está sendo movido agora. Tente de novo quando terminar.",
  "It couldn't be moved, so it stays where it was. {0}": "Não foi possível mover, então ele fica onde estava. {0}",
- "Stay out": "Ficar de fora"
+ "Stay out": "Ficar de fora",
+ "↪ An older message": "↪ Uma mensagem mais antiga",
+ "Only admins, moderators and roles that allow it can use @everyone (the whole server) and @here (everyone online). These settings are kept on this PC.": "Só administradores, moderadores e cargos que permitem podem usar @everyone (o servidor todo) e @here (todos que estão online). Estas configurações ficam neste PC.",
+ "Saved messages, reminders, muted channels, pinned chats and your ringtone aren't part of a backup: each PC keeps its own.": "Mensagens salvas, lembretes, canais silenciados, conversas fixadas e seu toque não fazem parte do backup: cada PC mantém os seus.",
+ "Saves the last {0} seconds of your screen share to Videos\\Watchflame": "Salva os últimos {0} segundos da sua transmissão de tela em Videos\\Watchflame",
+ "Show a recap after voice sessions": "Mostrar um resumo depois das sessões de voz",
+ "That message couldn't be loaded. Try again in a moment.": "Não foi possível carregar essa mensagem. Tente de novo daqui a pouco.",
+ "That message isn't in this chat any more.": "Essa mensagem não está mais nesta conversa.",
+ "Speech recognition took too long, so it was stopped.": "O reconhecimento de fala demorou demais e foi interrompido.",
+ "Watchflame is out of room right now. Try again later.": "O Watchflame está sem espaço no momento. Tente mais tarde.",
+ "That's a lot of messages for one day. Try again tomorrow.": "São muitas mensagens para um dia só. Tente amanhã.",
+ "This chat has too many reactions. Take some away first.": "Esta conversa tem reações demais. Remova algumas primeiro.",
+ "That server doesn't answer.": "Esse servidor não responde."
 }
