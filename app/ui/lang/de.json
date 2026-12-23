@@ -2145,5 +2145,17 @@
  "You're back in the call.": "Du bist wieder im Anruf.",
  "Another of your servers is moving right now. Try again when it's done.": "Ein anderer deiner Server zieht gerade um. Versuch es danach noch einmal.",
  "It couldn't be moved, so it stays where it was. {0}": "Er konnte nicht verschoben werden und bleibt deshalb, wo er war. {0}",
- "Stay out": "Draußen bleiben"
+ "Stay out": "Draußen bleiben",
+ "↪ An older message": "↪ Eine ältere Nachricht",
+ "Only admins, moderators and roles that allow it can use @everyone (the whole server) and @here (everyone online). These settings are kept on this PC.": "Nur Admins, Moderatoren und Rollen, die es erlauben, können @everyone (der ganze Server) und @here (alle, die online sind) verwenden. Diese Einstellungen bleiben auf diesem PC.",
+ "Saved messages, reminders, muted channels, pinned chats and your ringtone aren't part of a backup: each PC keeps its own.": "Gespeicherte Nachrichten, Erinnerungen, stummgeschaltete Kanäle, angeheftete Chats und dein Klingelton sind nicht Teil eines Backups: Jeder PC behält seine eigenen.",
+ "Saves the last {0} seconds of your screen share to Videos\\Watchflame": "Speichert die letzten {0} Sekunden deiner Bildschirmübertragung in Videos\\Watchflame",
+ "Show a recap after voice sessions": "Nach Sprachsitzungen eine Zusammenfassung zeigen",
+ "That message couldn't be loaded. Try again in a moment.": "Diese Nachricht konnte nicht geladen werden. Versuch es gleich noch einmal.",
+ "That message isn't in this chat any more.": "Diese Nachricht ist nicht mehr in diesem Chat.",
+ "Speech recognition took too long, so it was stopped.": "Die Spracherkennung hat zu lange gedauert und wurde beendet.",
+ "Watchflame is out of room right now. Try again later.": "Watchflame hat gerade keinen Platz mehr. Versuch es später noch einmal.",
+ "That's a lot of messages for one day. Try again tomorrow.": "Das sind sehr viele Nachrichten für einen Tag. Versuch es morgen wieder.",
+ "This chat has too many reactions. Take some away first.": "Dieser Chat hat zu viele Reaktionen. Entferne zuerst einige.",
+ "That server doesn't answer.": "Dieser Server antwortet nicht."
 }
