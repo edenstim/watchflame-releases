@@ -918,7 +918,7 @@ img.cemoji.big { width: 40px; height: 40px; }
 .rail-badge, .rail-on { position: absolute; right: -4px; bottom: -4px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; font-size: 11px; font-weight: 800; line-height: 18px; text-align: center; border: 3px solid var(--rail); box-sizing: content-box; }
 .rail-badge { background: var(--danger); color: #fff; }
 .rail-on { background: var(--ok); color: #08140d; }
-#friends-pop { position: fixed; z-index: 120; width: 320px; max-height: min(460px, calc(100vh - 16px)); display: flex; flex-direction: column; background: var(--bg1); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 16px 40px rgba(0,0,0,.5); overflow: hidden; }
+#friends-pop { position: fixed; z-index: 45; width: 320px; max-height: min(460px, calc(100vh - 16px)); display: flex; flex-direction: column; background: var(--bg1); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 16px 40px rgba(0,0,0,.5); overflow: hidden; }
 #friends-pop[hidden] { display: none; }
 #friends-pop .fp-head { display: flex; align-items: center; gap: 6px; padding: 10px 10px 10px 14px; border-bottom: 1px solid var(--bg0); }
 #friends-pop .fp-head b { font-size: 14px; color: #b98cff; }
