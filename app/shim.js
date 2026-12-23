@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.147';
+export const VERSION = '0.1.148';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -135,6 +135,15 @@ function watchLong(ws) {
   });
 }
 const longComing = (ws) => performance.now() < (ws.longUntil || 0);
+/// The other way: a picture in a chat goes out in one piece, and an answer only comes once it's
+/// through. `outUntil` (set where it's sent) says how long that may take; a line on which
+/// nothing moves for 45 s is dead all the same, or for a minute once the system has it all.
+function longGoing(ws) {
+  const now = performance.now();
+  if (now >= (ws.outUntil || 0)) return false;
+  if (ws.bufferedAmount !== ws.outWas) { ws.outWas = ws.bufferedAmount; ws.outMoved = now; }
+  return now - ws.outMoved < (ws.outWas ? 45_000 : 60_000);
+}
 /// Calls `giveUp` after `ms`, or once a long message on its way is overdue. Returns how to stop it.
 function patient(ws, ms, giveUp) {
   let t = setTimeout(function look() {
@@ -585,6 +594,7 @@ async function callConnect({ target, password }) {
   closeCall();
   screenView = null;
   voice?.streamStop();
+  if (conn) conn.leftAt = conn.joins = (conn.joins || 0) + 1; // (a channel still waiting for the microphone: not any more)
   const g = ++callGen;
   const { ws, server, streams, first } = await openServer(inv, password);
   if (g !== callGen) { ws.close(); throw 'Canceled.'; }
@@ -1246,7 +1256,7 @@ function keepAsking(ws, every, most, ping) {
   ws.addEventListener('message', () => { quiet = 0; });
   return setInterval(() => {
     // (Nothing else can come while a long message does.)
-    if (longComing(ws)) quiet = 0;
+    if (longComing(ws) || longGoing(ws)) quiet = 0;
     if (quiet >= most) return dropNow(ws);
     quiet++;
     ping();
@@ -1262,7 +1272,7 @@ function stillThere(ws) {
   // (In the middle of a long message: a minute at most.)
   const until = performance.now() + 60_000;
   setTimeout(function look() {
-    if (!heard && longComing(ws) && performance.now() < until) { setTimeout(look, 1000); return; }
+    if (!heard && ((longComing(ws) && performance.now() < until) || longGoing(ws))) { setTimeout(look, 1000); return; }
     ws.removeEventListener('message', on);
     if (!heard) dropNow(ws);
   }, 4000);
@@ -1296,7 +1306,7 @@ async function homeConnect({ host }) {
     if (typeof e.data !== 'string') { me.mux?.handle(e.data); return; }
     let ev;
     try { ev = JSON.parse(e.data); } catch { return; }
-    if (ev.t === 'pong') return;
+    if (ev.t === 'pong') { if (me.big && ev.n >= me.big) me.big = ws.outUntil = 0; return; }
     emit('wf-home', homeEvent(ev));
   };
   ws.onclose = () => {
@@ -1310,7 +1320,17 @@ async function homeConnect({ host }) {
 
 function homeSend(req) {
   if (!home) throw "Messages aren't connected.";
-  home.ws.send(JSON.stringify(req));
+  const { ws } = home;
+  const s = JSON.stringify(req);
+  ws.send(s);
+  if (s.length < 64 << 10) return;
+  // (At 5 KB a second. The answer to this ping says it's all there.)
+  const now = performance.now();
+  ws.outUntil = Math.max(now, ws.outUntil || 0) + Math.min(600_000, 15_000 + s.length / 5);
+  ws.outWas = ws.bufferedAmount;
+  ws.outMoved = now;
+  home.big = ++home.n;
+  ws.send(JSON.stringify({ t: 'ping', n: home.big }));
 }
 
 function sealHome(conv, body) {
@@ -1665,14 +1685,19 @@ const commands = {
     // only let a page make sound or open the microphone after one).
     if (msg.t === 'join_voice') {
       const c = conn;
+      const n = c ? c.joins = (c.joins || 0) + 1 : 0;
       await voiceStart();
       // Switched servers while the microphone prompt was open: joining now would put you
       // in a voice channel on the other server that you never picked.
-      if (conn !== c) return;
+      if (conn !== c || !c) return;
+      // Left, answered a call or picked another channel meanwhile: that's what counts.
+      if (c.joins !== n) {
+        if (c.leftAt === c.joins && voice && !c.inVoice && !call) voiceStop();
+        return;
+      }
       // Turned away (the channel is full, say): the microphone doesn't stay on.
-      const n = c.joins = (c.joins || 0) + 1;
-      setTimeout(() => { if (c.joins === n && voice && !c.inVoice && !call && (conn === c || !conn)) voiceStop(); }, 8000);
-    }
+      setTimeout(() => { if ((c.joins === n || c.leftAt === c.joins) && voice && !c.inVoice && !call && (conn === c || !conn)) voiceStop(); }, 8000);
+    } else if (msg.t === 'leave_voice' && conn) conn.leftAt = conn.joins = (conn.joins || 0) + 1;
     send(msg);
   },
   set_self_state: ({ muted, deafened }) => {
