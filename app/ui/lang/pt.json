@@ -2065,5 +2065,8 @@
  "The hosting server isn't answering. Try again in a moment.": "O servidor de hospedagem não está respondendo. Tente de novo daqui a pouco.",
  "A server can have up to {0} channels.": "Um servidor pode ter até {0} canais.",
  "A server can have up to 40 roles and 300 channels, so {0} of them don't fit and are left out.": "Um servidor pode ter até 40 cargos e 300 canais, então {0} deles não cabem e ficam de fora.",
- "You're not on the server this was recorded on right now, so nothing was sent. Go back to it and try again.": "Você não está agora no servidor onde isto foi gravado, então nada foi enviado. Volte para ele e tente de novo."
+ "You're not on the server this was recorded on right now, so nothing was sent. Go back to it and try again.": "Você não está agora no servidor onde isto foi gravado, então nada foi enviado. Volte para ele e tente de novo.",
+ "A voice message from a while ago couldn't be sent.": "Uma mensagem de voz de um tempo atrás não pôde ser enviada.",
+ "Signed out {0}.": "{0} foi desconectado.",
+ "Your chats are reconnecting. Your voice message is sent once they are back.": "Suas conversas estão se reconectando. Sua mensagem de voz será enviada assim que elas voltarem."
 }
