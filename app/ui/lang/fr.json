@@ -2145,5 +2145,17 @@
  "You're back in the call.": "Tu es de retour dans l'appel.",
  "Another of your servers is moving right now. Try again when it's done.": "Un autre de tes serveurs est en cours de déplacement. Réessaie quand ce sera terminé.",
  "It couldn't be moved, so it stays where it was. {0}": "Il n'a pas pu être déplacé, il reste donc où il était. {0}",
- "Stay out": "Rester en dehors"
+ "Stay out": "Rester en dehors",
+ "↪ An older message": "↪ Un message plus ancien",
+ "Only admins, moderators and roles that allow it can use @everyone (the whole server) and @here (everyone online). These settings are kept on this PC.": "Seuls les administrateurs, les modérateurs et les rôles qui le permettent peuvent utiliser @everyone (tout le serveur) et @here (toutes les personnes en ligne). Ces réglages restent sur ce PC.",
+ "Saved messages, reminders, muted channels, pinned chats and your ringtone aren't part of a backup: each PC keeps its own.": "Les messages enregistrés, les rappels, les salons en sourdine, les discussions épinglées et ta sonnerie ne font pas partie d'une sauvegarde : chaque PC garde les siens.",
+ "Saves the last {0} seconds of your screen share to Videos\\Watchflame": "Enregistre les {0} dernières secondes de ton partage d'écran dans Videos\\Watchflame",
+ "Show a recap after voice sessions": "Afficher un récapitulatif après les sessions vocales",
+ "That message couldn't be loaded. Try again in a moment.": "Ce message n'a pas pu être chargé. Réessaie dans un instant.",
+ "That message isn't in this chat any more.": "Ce message n'est plus dans cette discussion.",
+ "Speech recognition took too long, so it was stopped.": "La reconnaissance vocale a pris trop de temps, elle a donc été arrêtée.",
+ "Watchflame is out of room right now. Try again later.": "Watchflame n'a plus de place pour le moment. Réessaie plus tard.",
+ "That's a lot of messages for one day. Try again tomorrow.": "Ça fait beaucoup de messages pour une journée. Réessaie demain.",
+ "This chat has too many reactions. Take some away first.": "Cette discussion a trop de réactions. Retires-en d'abord quelques-unes.",
+ "That server doesn't answer.": "Ce serveur ne répond pas."
 }
