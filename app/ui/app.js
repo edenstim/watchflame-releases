@@ -89,7 +89,7 @@ function serverAvatar(userId) {
   if (!S.conn) return null;
   let pid = null;
   for (const u of S.conn.users.values()) if (u.id === userId && u.avatar) { pid = u.avatar; break; }
-  if (!pid) pid = S.roster?.find((m) => m.id === userId)?.avatar;
+  if (!pid) pid = inRoster(userId)?.avatar;
   if (!pid) return null;
   if (avatarCache.has(pid)) return avatarCache.get(pid);
   // (While reconnecting nothing is sent: it's asked for once you're back.)
@@ -252,16 +252,22 @@ const passUntil = (p) => +(p || '').split('.')[2] || 0;
 function hasPlus() {
   return Math.max(S.plus?.until || 0, passUntil(S.settings?.plus_pass)) > Date.now();
 }
+/// Someone in the server's list of members, by id.
+let rosterBy = { from: null, map: null };
+function inRoster(id) {
+  if (rosterBy.from !== S.roster) rosterBy = { from: S.roster, map: new Map((S.roster || []).map((m) => [m.id, m])) };
+  return rosterBy.map.get(id);
+}
 // Plus badge and color of someone on this server.
 function plusOf(id) {
   for (const u of S.conn?.users.values() || []) if (u.id === id) return u;
-  return S.roster?.find((m) => m.id === id) || {};
+  return inRoster(id) || {};
 }
 // ---------- custom roles ----------
 const rolesOn = () => !!(S.conn && (S.conn.features & FEAT_ROLES2));
 /// Someone's custom roles, highest first.
 function rolesOf(id) {
-  const mine = S.roster?.find((m) => m.id === id)?.roles || [];
+  const mine = inRoster(id)?.roles || [];
   return (S.conn?.roles || []).filter((r) => mine.includes(r.id));
 }
 const roleColorOf = (id) => rolesOf(id).find((r) => r.color)?.color || null;
@@ -374,12 +380,12 @@ function nameEl(tag, cls, name, id) {
   if (/^(bot|hook):/.test(id || '')) el.append(h('span', { class: 'bot-badge', title: id.startsWith('bot:') ? 'A bot added by an admin' : 'Posted by a webhook an admin set up' }, id.startsWith('bot:') ? 'BOT' : 'WEBHOOK'));
   return el;
 }
-let plusPoll = null;
+let plusPoll = null, plusBefore = false;
 async function refreshPlus() {
   try {
     S.plus = await invoke('plus_status', { host: (await getCloudHost()).id });
   } catch { return; /* offline: keep what we know */ }
-  if (hasPlus() && plusPoll) { clearInterval(plusPoll); plusPoll = null; toast('Thank you! Watchflame Plus is on.'); }
+  if (hasPlus() && plusPoll && !plusBefore) { clearInterval(plusPoll); plusPoll = null; toast('Thank you! Watchflame Plus is on.'); }
   // New Plus: voice goes to 256 kbps, unless you picked a bitrate yourself (once).
   if (hasPlus() && S.settings.bitrate_kbps === 64 && !localStorage.getItem('wf-br-chosen') && !localStorage.getItem('wf-br-plus')) {
     localStorage.setItem('wf-br-plus', '1');
@@ -396,6 +402,7 @@ async function refreshPlus() {
 // After opening checkout, look for the payment for a while.
 function watchForPayment() {
   if (plusPoll) clearInterval(plusPoll);
+  plusBefore = hasPlus(); // (only looking at it, or ending it: nothing to thank for)
   let n = 0;
   plusPoll = setInterval(() => { if (++n > 60) { clearInterval(plusPoll); plusPoll = null; } else refreshPlus(); }, 15000);
 }
@@ -639,11 +646,25 @@ function modalOver() {
   $('#modal').onclose = null;
   f?.();
 }
+/// Word and Excel put a picture of it beside the text you copied. (A Mac puts a copied picture
+/// file's name there, but no formatted text.)
+function textWithPicture(e) {
+  const t = e.clipboardData.types;
+  return t.includes('text/plain') && (t.includes('text/html') || t.includes('text/rtf'));
+}
 function closeModal() {
   $('#modal-root').hidden = true;
   $('#modal').innerHTML = '';
   $('#modal').dataset.n = '';
   modalOver();
+  // (A moment later: one window often opens the next.)
+  if (modalsNext.length) setTimeout(() => { while (modalsNext.length && $('#modal-root').hidden) modalsNext.shift()(); }, 300);
+}
+/// Opens a window you didn't ask for once the one you have open is closed: taking its place
+/// would throw away what you typed in it.
+const modalsNext = [];
+function whenFree(fn) {
+  if ($('#modal-root').hidden) fn(); else modalsNext.push(fn);
 }
 function openModal(build, small = false) {
   const root = $('#modal-root');
@@ -661,6 +682,22 @@ function openModal(build, small = false) {
   $$('[data-close]', modal).forEach((b) => (b.onclick = close));
   $('.modal-backdrop', root).onclick = close;
   return close;
+}
+/// A yes-or-no question over whatever is open. (Not confirm(): in the desktop app that shows
+/// nothing and always counts as yes.) No if you ended up on another server meanwhile.
+function ask(text, ok = 'Confirm') {
+  const server = S.conn?.serverId;
+  return new Promise((resolve) => {
+    const d = h('dialog', { class: 'ask' });
+    const no = h('button', { onclick: () => d.close() }, 'Cancel');
+    d.append(h('p', {}, text), h('div', { class: 'modal-actions' }, no, h('button', { class: 'danger', onclick: () => d.close('yes') }, ok)));
+    d.addEventListener('keydown', (e) => e.stopPropagation());
+    d.addEventListener('click', (e) => { e.stopPropagation(); if (e.target === d) d.close(); }); // (beside it)
+    d.addEventListener('close', () => { d.remove(); resolve(d.returnValue === 'yes' && S.conn?.serverId === server); });
+    document.body.append(d);
+    d.showModal();
+    no.focus();
+  });
 }
 function prompt2({ title, label, value = '', type = 'text', ok = 'Save', note = '' }) {
   return new Promise((resolve) => {
@@ -1402,20 +1439,31 @@ function mentionables() {
 }
 const wordEnd = (ch) => !ch || !/[\p{L}\p{N}_]/u.test(ch);
 /// The same with what to look for, kept while a screenful of messages is drawn.
+/// By how they start, so a text full of @ isn't compared with everyone each time.
 let mentionNow = null;
-function mentionNames() {
+function mentionNames(start) {
   if (!mentionNow) {
-    mentionNow = [...mentionables(), { id: '@everyone', name: 'everyone' }, { id: '@here', name: 'here' }].map((p) => ({ ...p, at: `@${p.name.toLowerCase()}` })).sort((a, b) => b.at.length - a.at.length);
+    mentionNow = new Map();
+    const all = [...mentionables(), { id: '@everyone', name: 'everyone' }, { id: '@here', name: 'here' }].map((p) => ({ ...p, at: `@${p.name.toLowerCase()}` })).sort((a, b) => b.at.length - a.at.length);
+    for (const p of all) {
+      const k = p.at.slice(0, 3);
+      if (mentionNow.has(k)) mentionNow.get(k).push(p); else mentionNow.set(k, [p]);
+    }
     queueMicrotask(() => { mentionNow = null; });
   }
-  return mentionNow;
+  // (Longest names first: a name of one letter comes after those with more.)
+  return [...(mentionNow.get(start) || []), ...(mentionNow.get(start.slice(0, 2)) || [])];
 }
+const MENTIONS_MOST = 200; // @ looked at in one text
 /// The next @mention from `from` on, the longest name that fits: { i, name, ids } ("@Tim Smith"
 /// isn't Tim; two people with the same name are both meant).
 function nextMention(text, from = 0) {
+  if (!text.includes('@', from)) return null;
   const lower = text.toLowerCase();
-  for (let i = lower.indexOf('@', from); i >= 0; i = lower.indexOf('@', i + 1)) {
-    const fits = mentionNames().filter((p) => lower.startsWith(p.at, i) && wordEnd(text[i + p.at.length]));
+  let n = 0;
+  for (let i = lower.indexOf('@'); i >= 0 && n < MENTIONS_MOST; i = lower.indexOf('@', i + 1), n++) {
+    if (i < from) continue;
+    const fits = mentionNames(lower.slice(i, i + 3)).filter((p) => lower.startsWith(p.at, i) && wordEnd(text[i + p.at.length]));
     if (fits.length) return { i, name: fits[0].name, ids: fits.filter((p) => p.at === fits[0].at).map((p) => p.id) };
   }
   return null;
@@ -1949,6 +1997,20 @@ function presClass(u) {
 /// The messages are drawn anew when something comes in: what's being typed in an edit box
 /// (`where` it's in) is put away before that, and `editText` puts it back.
 let editKept = null;
+/// The last edit that went out, until the server shows it: refused, it isn't lost.
+let lastEdit = null;
+function editRefused() {
+  const e = lastEdit;
+  lastEdit = null;
+  if (!e || Date.now() - e.at > 5000 || e.serverId !== S.conn?.serverId || e.channel !== S.textChannel || (S.editing && S.editing !== e.id)) return false;
+  e.refused = true;
+  if (S.editing === e.id) return true; // (still open, with the text in it)
+  if (!(S.messages.get(e.channel) || []).some((x) => x.id === e.id)) return false;
+  editKept = { id: e.id, text: e.text, from: e.text.length, to: e.text.length, focus: true };
+  S.editing = e.id;
+  renderMessages();
+  return true;
+}
 function keepEdit(where) {
   const ta = where?.querySelector('textarea[data-edit]');
   // (One that was only just drawn hasn't got its focus back yet: as it was before that.)
@@ -1978,13 +2040,14 @@ function editBox(m) {
     if (busy) return;
     const text = ta.value.trim();
     if (text === m.text) return done();
-    if (!text && !m.image) return deleteMessage(m, true);
+    if (!text && !m.image && !m.file) return deleteMessage(m, true);
     if (S.reconnect || S.connecting) return toast("You're not connected to this server right now. Your change is still here: save it once you're back.", true);
     busy = true;
+    const mine = lastEdit = { serverId: S.conn?.serverId, channel: m.channel, id: m.id, text, at: Date.now() };
     const sent = await send({ t: 'edit_text', channel: m.channel, id: m.id, text });
     busy = false;
     // (Not sent: it stays here. Editing another one by now: that goes on.)
-    if (sent && S.editing === m.id) done();
+    if (sent && !mine.refused && S.editing === m.id) done();
   };
   ta.onkeydown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); save(); }
@@ -2023,7 +2086,7 @@ async function showSafetyCode() {
 
 function memberName(id) {
   for (const u of S.conn?.users.values() || []) if (u.id === id) return u.name;
-  return S.roster.find((m) => m.id === id)?.name || 'Unknown';
+  return inRoster(id)?.name || 'Unknown';
 }
 
 /// A game's picture from Steam (its store banner), when we know its Steam id.
@@ -2068,6 +2131,12 @@ function playingNow() {
           : null);
     }));
 }
+/// The same in a moment, once for everything that changes until then.
+let membersDue = null;
+function membersSoon() {
+  membersDue ??= setTimeout(() => { membersDue = null; if (S.conn && S.showMembers) renderMembers(); }, 100);
+}
+const OFFLINE_SHOWN = 300;
 function renderMembers() {
   const box = $('#members');
   box.innerHTML = '';
@@ -2099,7 +2168,7 @@ function renderMembers() {
   };
   // Roles shown on their own: each person under their highest such role.
   const hoisted = (S.conn.roles || []).filter((r) => r.hoist);
-  const groupOf = (m) => hoisted.find((r) => (S.roster.find((x) => x.id === m.id)?.roles || []).includes(r.id))?.id ?? null;
+  const groupOf = (m) => hoisted.find((r) => (inRoster(m.id)?.roles || []).includes(r.id))?.id ?? null;
   for (const r of hoisted) {
     const mine = on.filter((m) => groupOf(m) === r.id);
     if (!mine.length) continue;
@@ -2111,7 +2180,8 @@ function renderMembers() {
   for (const m of rest) box.append(row(m, true));
   if (off.length) {
     box.append(h('div', { class: 'mem-head' }, `Offline — ${off.length}`));
-    for (const m of off) box.append(row(m, false));
+    for (const m of off.slice(0, OFFLINE_SHOWN)) box.append(row(m, false));
+    if (off.length > OFFLINE_SHOWN) box.append(h('div', { class: 'muted small' }, `and ${off.length - OFFLINE_SHOWN} more`));
   }
 }
 
@@ -2216,6 +2286,27 @@ let reconnectTick = null;
 /// A server that takes you back and drops you again right away: the waits keep growing
 /// until a connection has held this long.
 const STEADY_MS = 30_000;
+/// The voice channel you asked to be in: { server, id, at, answered, waits (in its waiting room), was
+/// (where you were: you stay there if it's refused) }. Being let in, or getting
+/// back in after a drop, only counts for that one. (The same rules as Side::moved in client.rs.)
+let wantVoice = null;
+/// Still waiting for that: just asked, or in its waiting room.
+const wants = (id) => id != null && wantVoice?.id === id && !wantVoice.answered && wantVoice.server === S.conn?.serverId
+  && (wantVoice.waits || Date.now() - wantVoice.at < 15_000);
+/// The channel you're in, if you asked to be there.
+const voiceAsked = () => { const v = me()?.voice; return v != null && wantVoice?.server === S.conn?.serverId && v === (wantVoice.answered ? wantVoice.id : wantVoice.was) ? v : null; };
+function voiceAnswered(was, u) {
+  if (!wantVoice) return;
+  const ago = Date.now() - wantVoice.at;
+  if (was?.voice != null && u.voice == null) wantVoice.was = null;
+  if (was?.voice != null && u.voice == null && wantVoice.answered) { // taken out (or left just before asking again)
+    if (ago < 15_000) wantVoice.answered = false; else wantVoice = null;
+  } else if (was?.voice == null && u.voice != null && ago > 120_000) wantVoice = null; // far too late for an answer
+  else if (u.voice != null && u.voice === wantVoice.id) { wantVoice.answered = true; wantVoice.waits = false; }
+  else if (u.waiting === wantVoice.id) { if (ago < 120_000) wantVoice.waits = true; }
+  // (Let in: that's said right after.)
+  else if (wantVoice.waits) { wantVoice.waits = false; wantVoice.at = Date.now(); }
+}
 let lastBack = null; // { serverId, attempt, at, voice }: the last time it got back in, and the voice channel it asked for
 
 function startReconnect(reason) {
@@ -2227,7 +2318,11 @@ function startReconnect(reason) {
     serverId: c.serverId,
     name: c.serverName,
     // (Dropped again before the server had put you back in: still that channel.)
-    voice: me()?.voice ?? (again ? lastBack.voice : null) ?? null,
+    // (And only one you asked for: the server's word alone doesn't put you in voice.)
+    // (Asked for just now, or waiting to be let in: that one.)
+    // (`was`: where you were meanwhile. Back there first.)
+    was: wants(wantVoice?.id) ? voiceAsked() ?? (again ? lastBack.was : null) ?? null : null,
+    voice: (wants(wantVoice?.id) ? wantVoice.id : null) ?? voiceAsked() ?? (again ? lastBack.voice : null) ?? null,
     text: S.textChannel,
     dm: S.dmWith,
     attempt: again ? lastBack.attempt : 0,
@@ -2281,7 +2376,20 @@ async function tryReconnect() {
     onWelcome(w, at);
     if (images) for (const [k, v] of images) if (v) S.images.set(k, v);
     askLost();
-    if (r.voice != null && !S.call && !H.callConnecting && !H.callBack && S.conn.channels.some((c) => c.id === r.voice)) { lastBack.voice = r.voice; joinVoice(r.voice); }
+    if (r.voice != null && !S.call && !H.callConnecting && !H.callBack && S.conn.channels.some((c) => c.id === r.voice)) {
+      Object.assign(lastBack, { voice: r.voice, was: r.was });
+      const was = r.was !== r.voice && S.conn.channels.some((c) => c.id === r.was) ? r.was : null;
+      const c = S.conn;
+      (async () => {
+        if (was != null) {
+          // (Out before the next is asked for: a browser drops all but the newest while its sound starts.)
+          await joinVoice(was);
+          if (S.conn !== c || S.reconnect || S.call || H.callConnecting || H.callBack || wantVoice?.id !== was) return;
+        }
+        joinVoice(r.voice);
+        if (was != null && wantVoice) wantVoice.was = was;
+      })();
+    }
     if (cached?.length && S.textChannel === at.text && !S.messages.get(at.text)?.length) { S.messages.set(at.text, cached); renderMain(); }
     if (!r.starting && !justWoke()) toast(`Reconnected to ${S.conn.serverName}.`);
     renderAll();
@@ -2357,14 +2465,16 @@ async function wakeVps(target) {
 
 async function connect(target, password = null, woke = false, auto = false) {
   if (S.reconnect) cancelReconnect(false);
-  if (S.connecting) return;
+  if (S.connecting?.target === target) return;
   sentLost(); // (what only just went out may not have arrived: looked at when you're back there)
-  const mine = S.connecting = {}; // (this attempt, to tell it from a later one)
+  // (This attempt, to tell it from a later one: picking another server ends the one going on.)
+  const mine = S.connecting = { target };
   renderMe();
   const from = S.view;
   endScreens(); // the server you leave takes its shares and videos with it
   try {
     const welcome = await connectInvoke({ target, password, auto });
+    if (S.connecting !== mine) return false;
     // Went to your chats while it connected: you stay there.
     onWelcome(welcome, S.view === 'msgs' && from !== 'msgs' ? {} : null);
   } catch (e) {
@@ -2374,6 +2484,7 @@ async function connect(target, password = null, woke = false, auto = false) {
       renderMe();
       return;
     }
+    if (S.connecting !== mine) return false;
     S.connecting = false;
     renderMe();
     if (msg.includes('PASSWORD_REQUIRED') || msg.includes('Wrong password')) {
@@ -2384,9 +2495,10 @@ async function connect(target, password = null, woke = false, auto = false) {
     }
     // Maybe a VPS server asleep after going unused: wake it and try once more.
     if (!woke && !/banned|Version mismatch|doesn't look like|is full|is busy/i.test(msg)) {
-      S.connecting = true;
+      S.connecting = mine;
       renderMe();
       const asleep = await wakeVps(target);
+      if (S.connecting !== mine) return false;
       S.connecting = false;
       if (asleep) {
         toast('That server was asleep after a month without use. It\'s awake now, joining…');
@@ -2565,6 +2677,7 @@ async function connectInvoke(args) {
 /// you are, on the same channel, with what you were typing.
 function onWelcome(w, back = null) {
   const same = S.conn?.serverId === w.server_id;
+  if (!same) wantVoice = null;
   S.conn = {
     serverId: w.server_id,
     session: w.session,
@@ -2643,9 +2756,16 @@ async function joinSaved(s, keepView = false, auto = false) {
   if (!S.connecting) S.connectingId = null; // (one still waking up: not that one any more)
   if (S.reconnect?.serverId === s.id) return tryReconnect();
   if (S.reconnect) cancelReconnect(false);
-  if (S.conn?.serverId === s.id || S.connecting) return renderRail();
+  // (Going somewhere else already: this one instead, also back to the one you were on.)
+  if (S.connecting ? S.connecting.target === s.id || S.connectingId === s.id : S.conn?.serverId === s.id) return renderRail();
   S.connectingId = s.id;
   renderRail();
+  if (S.connecting) {
+    // (Ended now: this one may have to be started or woken first, and the other could get in meanwhile.)
+    S.connecting = false;
+    await invoke('disconnect').catch(() => {});
+    if (S.connectingId !== s.id) return;
+  }
   // Starting or waking it takes a while: still the one you want then?
   const on = S.conn?.serverId;
   const still = () => S.connectingId === s.id && !S.connecting && (!S.conn || S.conn.serverId === on);
@@ -2853,9 +2973,12 @@ function sentCheck(channel, thread, msgs) {
 function send(msg, after, first) {
   // Left while it's reconnecting (the phone's notification has Leave then): you stay out.
   if (msg.t === 'leave_voice') {
-    if (lastBack) lastBack.voice = null;
-    if (S.reconnect) S.reconnect.voice = null;
-  }
+    if (lastBack) lastBack.voice = lastBack.was = null;
+    if (S.reconnect) S.reconnect.voice = S.reconnect.was = null;
+    wantVoice = null;
+  } else if (msg.t === 'join_voice' && S.conn) wantVoice = { server: S.conn.serverId, id: msg.channel, at: Date.now(), answered: false, waits: false, was: voiceAsked() };
+  // Picked while it's (re)connecting: that's where you go once it's back.
+  if (msg.t === 'join_voice' && S.reconnect) Object.assign(S.reconnect, { voice: msg.channel, was: null });
   if (S.reconnect) {
     if (!ASKED_AGAIN.has(msg.t) && Date.now() - offlineSaid > 3000) {
       offlineSaid = Date.now();
@@ -2864,7 +2987,9 @@ function send(msg, after, first) {
     return Promise.resolve(false);
   }
   if (msg.t === 'send_text') { wrBump('messages'); noteSent(msg, after, first); }
-  return invoke('send', { msg }).then(() => true, (e) => { toast(errText(e), true); return false; });
+  const asked = msg.t === 'join_voice' ? wantVoice : null;
+  // (In a browser it goes out once you've allowed the microphone, however long that takes.)
+  return invoke('send', { msg }).then(() => { if (asked && !asked.answered) asked.at = Date.now(); return true; }, (e) => { toast(errText(e), true); return false; });
 }
 /// A message from a window (forward, recap…): one that didn't go out isn't sent later by itself.
 async function sendNow(msg) {
@@ -2881,7 +3006,7 @@ let sentForm = null; // { at, again, inside }
 async function sendForm(msg, done, again = null, inside = null) {
   if (formBusy) return;
   formBusy = true;
-  const mine = sentForm = again && { at: Date.now(), again, inside };
+  const mine = sentForm = again && { at: Date.now(), again, inside, t: msg.t };
   try {
     if (await send(msg)) { if (!mine?.refused) done(); } // (refused already: it's still open)
     else if (sentForm === mine) sentForm = null;
@@ -3100,7 +3225,7 @@ const squadBackOn = () => localStorage.getItem('wf-squad-back') !== '0';
 const playingWith = (game) => [...(S.conn?.users.values() || [])].filter((u) => u.session !== S.conn.session && u.game && u.game.toLowerCase() === game.toLowerCase());
 function squadUp(game) {
   if (!S.conn || !(S.conn.features & FEAT_ROOMS)) return;
-  SQUAD.want = { game, from: me()?.voice ?? null };
+  SQUAD.want = { game, from: me()?.voice ?? null, server: S.conn.serverId, at: Date.now() };
   send({ t: 'squad_up', game });
 }
 /// Two or more of you in the same game and not talking together: offer a room.
@@ -3110,7 +3235,7 @@ function squadCheck() {
   const mine = me();
   const game = mine?.game;
   // Back to where you were once your game closes (after a moment, in case it's restarting).
-  if (SQUAD.room != null && mine?.voice === SQUAD.room.channel) {
+  if (SQUAD.room != null && mine?.voice === SQUAD.room.channel && voiceAsked() != null) {
     if (game && game.toLowerCase() === SQUAD.room.game.toLowerCase()) SQUAD.goneAt = 0;
     else if (!SQUAD.goneAt) SQUAD.goneAt = Date.now();
     else if (Date.now() - SQUAD.goneAt > 20000 && squadBackOn()) {
@@ -3138,7 +3263,8 @@ function onSquadRoom(m) {
   const c = S.conn;
   const want = SQUAD.want;
   SQUAD.want = null;
-  if (!c || !want) return;
+  // (A room nobody answered with then: not one some server comes up with later.)
+  if (!c || !want || want.server !== c.serverId || Date.now() - want.at > 15_000) return;
   SQUAD.room = { channel: m.channel, game: want.game, back: want.from };
   SQUAD.goneAt = 0;
   joinVoice(m.channel);
@@ -3148,12 +3274,12 @@ function onSquadRoom(m) {
 }
 
 function joinVoice(id) {
-  if (me()?.voice === id) return;
+  if (me()?.voice === id && wantVoice?.id === id) return; // (else you've just left it)
   // Here now, not back in a call that dropped. (One you've only just asked for still goes ahead.)
   if (!S.call && !H.callConnecting && H.callBack) H.callBack = H.callWant = null;
   // The mic is the call's while you're in one.
   if (S.call || H.callConnecting) return confirmAction('Leave your call?', 'Joining a voice channel hangs up your call.', async () => { await hangUp(); send({ t: 'join_voice', channel: id }); });
-  send({ t: 'join_voice', channel: id });
+  return send({ t: 'join_voice', channel: id });
 }
 
 // Up to where you've read the private messages here: per server and account, by the messages'
@@ -3352,6 +3478,7 @@ function onServerMsgInner(m) {
         // Sounds: you joining or leaving voice, others joining or leaving yours, going live.
         const mine = m.user.session === c.session;
         if (mine && m.user.voice != null && lastBack) lastBack.voice = null; // there
+        if (mine) voiceAnswered(was, m.user);
         const myVoice = mine ? m.user.voice : me()?.voice;
         if (m.t === 'user_updated' || !mine) {
           if (mine && was && was.voice !== m.user.voice) uiSound(m.user.voice == null ? 'leave' : 'join');
@@ -3394,17 +3521,18 @@ function onServerMsgInner(m) {
       renderSidebar();
       if (moved && S.tgOpen) renderMain(); // the video together makes way for the chat, or comes up
       paintPresDots();
-      if (S.showMembers) renderMembers();
+      if (S.showMembers) membersSoon();
       break;
     }
     case 'user_left':
+      if (m.session === c.session) wantVoice = null; // (as client.rs takes it)
       if (me()?.voice != null && c.users.get(m.session)?.voice === me()?.voice && m.session !== c.session) uiSound('leave');
       if (!S.call && watch && (watch.sharer & ~CAM_BIT) === m.session) stopWatch(`${c.users.get(m.session)?.name || 'They'} left.`);
       c.users.delete(m.session);
       S.speaking.delete(m.session);
       renderSidebar();
       paintPresDots();
-      if (S.showMembers) renderMembers();
+      if (S.showMembers) membersSoon();
       break;
     case 'avatar':
       if (m.data) {
@@ -3415,7 +3543,7 @@ function onServerMsgInner(m) {
       break;
     case 'roster':
       S.roster = m.members;
-      if (S.showMembers) renderMembers();
+      if (S.showMembers) membersSoon();
       window.dispatchEvent(new CustomEvent('wf-roles'));
       break;
     case 'roles':
@@ -3491,7 +3619,7 @@ function onServerMsgInner(m) {
         // A thread reply: shown in the thread, and only a mention or a reply in your own thread alerts you.
         if (S.thread?.id === m.msg.thread) renderThread();
         const root = arr?.find((x) => x.id === m.msg.thread);
-        if (m.msg.author_id !== S.myId && notifyPrefs().level !== 'none' && (answersMe || mentionsMe(m.msg, arr) || root?.author_id === S.myId) && !(S.thread?.id === m.msg.thread && document.hasFocus())) {
+        if (m.msg.author_id !== S.myId && !H.blocked.has(m.msg.author_id) && notifyPrefs().level !== 'none' && (answersMe || mentionsMe(m.msg, arr) || root?.author_id === S.myId) && !(S.thread?.id === m.msg.thread && document.hasFocus())) {
           const ch = c.channels.find((x) => x.id === m.msg.channel)?.name || '';
           alertUser(`${m.msg.author_name} in a thread in #${ch}`, m.msg.text || 'Sent a picture or voice message', noteTag(m.msg.channel));
         }
@@ -3501,8 +3629,10 @@ function onServerMsgInner(m) {
       const viewing = m.msg.channel === S.textChannel && S.dmWith == null && chatShown();
       if (viewing) { markChRead(m.msg.channel, m.msg.ts); renderMessages(); }
       if (m.msg.author_id !== S.myId) {
-        const mention = answersMe || mentionsMe(m.msg, arr);
-        const level = notifyPrefs().level;
+        // (Someone you blocked can't make a sound here either.)
+        const quiet = H.blocked.has(m.msg.author_id);
+        const mention = !quiet && (answersMe || mentionsMe(m.msg, arr));
+        const level = quiet ? 'none' : notifyPrefs().level;
         if (!viewing) {
           const u = S.chUnread.get(m.msg.channel) || { n: 0, mentions: 0 };
           u.n++;
@@ -3535,12 +3665,14 @@ function onServerMsgInner(m) {
       onSquadRoom(m);
       break;
     case 'audit':
+      if (sentForm?.t === 'set_word_filter') sentForm = null; // it worked
       window.dispatchEvent(new CustomEvent('wf-audit', { detail: m }));
       break;
     case 'message_export':
       window.dispatchEvent(new CustomEvent('wf-export', { detail: m }));
       break;
     case 'ai_info':
+      if (sentForm?.t === 'set_ai') sentForm = null;
       S.conn.ai = m;
       window.dispatchEvent(new CustomEvent('wf-ai', { detail: m }));
       break;
@@ -3550,7 +3682,7 @@ function onServerMsgInner(m) {
       break;
     case 'admitted':
       // Let in from the waiting room: join now.
-      joinVoice(m.channel);
+      if (wants(m.channel)) joinVoice(m.channel);
       break;
     case 'admin_info':
       window.dispatchEvent(new CustomEvent('wf-admin', { detail: m }));
@@ -3674,6 +3806,7 @@ function onServerMsgInner(m) {
       toast(m.text, false, 10000);
       break;
     case 'text_edited': {
+      if (lastEdit?.id === m.id) lastEdit = null;
       const msg = (S.messages.get(m.channel) || []).find((x) => x.id === m.id);
       if (msg) { msg.text = m.text; msg.edited = m.edited; }
       if (m.channel === S.textChannel) renderMessages();
@@ -3712,6 +3845,7 @@ function onServerMsgInner(m) {
       if (m.channel === S.textChannel) renderMessages();
       break;
     case 'server_info':
+      if (sentForm?.t === 'set_welcome') sentForm = null;
       c.serverName = m.name;
       c.inviteOnly = m.invite_only;
       c.hasPassword = m.has_password;
@@ -3720,7 +3854,7 @@ function onServerMsgInner(m) {
       c.welcome = m.welcome || null;
       c.rules = m.rules || null;
       c.legalHold = !!m.legal_hold;
-      showRules(false);
+      whenFree(() => { if (S.conn === c) showRules(false); });
       renderRail();
       renderSidebar();
       renderMain();
@@ -3735,12 +3869,13 @@ function onServerMsgInner(m) {
       window.dispatchEvent(new CustomEvent('wf-members', { detail: m.members }));
       break;
     case 'error': {
+      errorAt = Date.now();
       window.dispatchEvent(new Event('wf-refused'));
       const f = sentForm;
       sentForm = null;
       if (f) f.refused = true;
       if (f && Date.now() - f.at < 5000 && (!f.inside || f.inside())) { if (f.inside || $('#modal-root').hidden || eventsPanel) f.again(); }
-      else sentRefused(m.message);
+      else if (!(lastEdit && !sentBox.some((x) => x.at > lastEdit.at) && !dmSent.some((x) => x.at > lastEdit.at) && editRefused())) sentRefused(m.message);
       toast(m.message, true);
       break;
     }
@@ -3823,7 +3958,7 @@ function openEvents() {
             ch && (live || e.when - Date.now() < 30 * 60000) ? h('button', { class: 'primary', onclick: () => joinVoice(ch.id) }, 'Join voice') : null,
             h('button', { title: 'Add it to Google Calendar, Outlook or another calendar', onclick: (ev) => calendarMenu(ev, e) }, '📅 Add to calendar'),
             canEdit ? h('button', { onclick: () => eventForm(e) }, 'Edit') : null,
-            canCancel ? h('button', { class: 'danger', onclick: () => { if (confirm(`Cancel "${e.title}"?`)) send({ t: 'event_delete', id: e.id }); } }, 'Cancel event') : null)));
+            canCancel ? h('button', { class: 'danger', onclick: async () => { if (await ask(`Cancel "${e.title}"?`, 'Cancel event')) send({ t: 'event_delete', id: e.id }); } }, 'Cancel event') : null)));
       }
     };
     eventsPanel();
@@ -4054,7 +4189,7 @@ function openSoundboard() {
           if (me()?.voice == null) return toast('Join a voice channel to play sounds.', true);
           send({ t: 'play_sound', id: s.id });
         } }, h('span', { class: 'sb-emoji' }, s.emoji || '🔊'), h('span', { class: 'sb-name' }, s.name));
-        if (canRemove) b.append(h('span', { class: 'sb-x', title: 'Remove', onclick: (e) => { e.stopPropagation(); if (confirm(`Remove "${s.name}"?`)) send({ t: 'sound_delete', id: s.id }); } }, '×'));
+        if (canRemove) b.append(h('span', { class: 'sb-x', title: 'Remove', onclick: async (e) => { e.stopPropagation(); if (await ask(`Remove "${s.name}"?`, 'Remove')) send({ t: 'sound_delete', id: s.id }); } }, '×'));
         b.oncontextmenu = (e) => { e.preventDefault(); if (!soundData.has(s.id)) { soundWaiting.set(s.id, Date.now()); send({ t: 'get_sound', id: s.id }); } else playSoundData(soundData.get(s.id)); };
         grid.append(b);
       }
@@ -4119,13 +4254,17 @@ function voiceOver() {
   lastPans = '';
   finishRecording();
 }
+// Starting and stopping one after the other: a stop must not get there before its start.
+let recRefused = false;
+let recChain = Promise.resolve();
+const recDo = (cmd, args) => (recChain = recChain.catch(() => {}).then(() => invoke(cmd, args)));
 function finishRecording() {
   if (!recWas) return;
   recWas = false;
   trackNamesSent = '';
   clearTimeout(recLimit.warn); clearTimeout(recLimit.stop);
   const server = recServer;
-  invoke('record_stop').then((r) => { if (r) recordingSaved({ ...r, server }); }).catch(() => {});
+  recDo('record_stop').then((r) => { if (r) recordingSaved({ ...r, server }); }).catch(() => {});
 }
 function syncVoiceExtras() {
   const c = S.conn;
@@ -4141,8 +4280,14 @@ function syncVoiceExtras() {
   }
   // My own recording follows what the server says, so it only runs while everyone can see it.
   const rec = !!me()?.recording;
+  const names = rec ? Object.fromEntries(here.filter((u) => u.session !== c.session).map((u) => [u.session, u.name])) : {};
+  if (!rec) recRefused = false;
   if (rec !== recWas) {
     if (!rec) finishRecording();
+    // Only when you asked for it: a server can't make this PC record.
+    else if (recAsked?.c !== c || Date.now() - recAsked.at > 20_000) {
+      if (!recRefused) { recRefused = true; send({ t: 'set_recording', on: false }); }
+    }
     else {
       recWas = true;
       recServer = c.serverId;
@@ -4150,8 +4295,9 @@ function syncVoiceExtras() {
       const d = new Date();
       const pad = (n) => String(n).padStart(2, '0');
       const tracks = hasPlus() && localStorage.getItem('wf-rec-tracks') === '1' ? (me()?.name || 'Me') : null;
-      invoke('record_start', { name: `${c.serverName} - ${ch} - ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}`, tracks })
+      recDo('record_start', { name: `${c.serverName} - ${ch} - ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}`, tracks, names })
         .then(() => {
+          if (!recWas) return; // (stopped already)
           toast(`Recording. Everyone in the channel can see it.${hasPlus() ? '' : ' Recordings stop after 30 minutes (no limit with Watchflame Plus).'}`);
           // Without Plus: a 30 minute limit, with a minute's warning.
           clearTimeout(recLimit.warn); clearTimeout(recLimit.stop);
@@ -4160,14 +4306,13 @@ function syncVoiceExtras() {
             recLimit.stop = setTimeout(() => { if (me()?.recording) { send({ t: 'set_recording', on: false }); toast('Recording stopped at 30 minutes. With Watchflame Plus there is no limit.', false, 8000); } }, REC_FREE_MS);
           }
         })
-        .catch((e) => { toast(errText(e), true); send({ t: 'set_recording', on: false }); });
+        .catch((e) => { if (recWas) { toast(errText(e), true); send({ t: 'set_recording', on: false }); } });
     }
   }
   // Multi-track: keep the engine told who's who, for the track file names.
   if (rec) {
-    const names = Object.fromEntries(here.filter((u) => u.session !== c.session).map((u) => [u.session, u.name]));
     const key = JSON.stringify(names);
-    if (key !== trackNamesSent) { trackNamesSent = key; invoke('record_track_names', { names }).catch(() => {}); }
+    if (key !== trackNamesSent) { trackNamesSent = key; recDo('record_track_names', { names }).catch(() => {}); } // (after it has started)
   } else trackNamesSent = '';
   // Someone started recording where you are (or you joined while they are): say so.
   const recorders = here.filter((u) => u.recording && u.session !== c.session);
@@ -4195,10 +4340,21 @@ function syncVoiceExtras() {
 
 function toggleRecording() {
   if (me()?.recording) return send({ t: 'set_recording', on: false });
-  confirmAction('Record this voice channel?', window.WF_WEB ? 'Everyone here sees a red recording sign, and anyone can choose to be left out. The recording is saved to your downloads.' : 'Everyone here sees a red recording sign, and anyone can choose to be left out. The recording is saved on this PC in Documents\\Watchflame Recordings.', () => send({ t: 'set_recording', on: true }));
+  const c = S.conn;
+  confirmAction('Record this voice channel?', window.WF_WEB ? 'Everyone here sees a red recording sign, and anyone can choose to be left out. The recording is saved to your downloads.' : 'Everyone here sees a red recording sign, and anyone can choose to be left out. The recording is saved on this PC in Documents\\Watchflame Recordings.', () => {
+    // (It may have reconnected while the question was open.)
+    if (!S.conn || S.conn.serverId !== c.serverId) return;
+    recAsked = { c: S.conn, at: Date.now() };
+    send({ t: 'set_recording', on: true });
+  });
 }
+let recAsked = null; // { c, at }: you said yes to recording here
 
 function recordingSaved(r) {
+  if (!$('#modal-root').hidden) {
+    toast(r.error && !r.ms ? 'Nothing was recorded' : 'Recording saved', !!r.error);
+    return whenFree(() => recordingSaved(r));
+  }
   if (r.error && !r.ms) {
     return openModal((m) => m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, 'Nothing was recorded'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
@@ -4262,8 +4418,8 @@ function openIntegrations() {
           h('div', { class: 'integ-ico' }, it.kind === 'bot' ? '🤖' : '🪝'),
           h('div', { class: 'grow' }, h('b', {}, it.name), h('div', { class: 'muted small' }, `${it.kind === 'bot' ? 'Bot' : 'Webhook'} · ${where} · ${used}`), it.events_url ? h('div', { class: 'muted small' }, `New messages are sent to ${it.events_url}`) : null),
           h('button', { class: 'small', onclick: () => editIntegration(it) }, 'Edit'),
-          h('button', { class: 'small', onclick: () => { if (confirm(`Make a new token for ${it.name}? The old ${it.kind === 'bot' ? 'token' : 'address'} stops working right away.`)) send({ t: 'new_integration_token', id: it.id }); } }, 'New token'),
-          h('button', { class: 'small danger', onclick: () => { if (confirm(`Delete ${it.name}? Anything using it stops working.`)) send({ t: 'delete_integration', id: it.id }); } }, 'Delete'));
+          h('button', { class: 'small', onclick: async () => { if (await ask(`Make a new token for ${it.name}? The old ${it.kind === 'bot' ? 'token' : 'address'} stops working right away.`)) send({ t: 'new_integration_token', id: it.id }); } }, 'New token'),
+          h('button', { class: 'small danger', onclick: async () => { if (await ask(`Delete ${it.name}? Anything using it stops working.`, 'Delete')) send({ t: 'delete_integration', id: it.id }); } }, 'Delete'));
       }));
     };
     const onList = (ev) => { data = ev.detail; paint(); };
@@ -4284,13 +4440,13 @@ function openIntegrations() {
       if (it?.channel != null) ch.value = String(it.channel);
       const picks = texts().map((x) => { const cb = h('input', { type: 'checkbox', value: x.id }); cb.checked = !!it?.channels?.includes(x.id); return h('label', { class: 'check' }, cb, ` #${x.name}`); });
       const ev = h('input', { placeholder: 'https://example.com/watchflame (optional)', value: it?.events_url || '', spellcheck: 'false' });
-      const save = h('button', { class: 'primary', onclick: () => {
+      const save = h('button', { class: 'primary', onclick: async () => {
         const n = name.value.trim();
         if (!n) return toast('Give it a name.', true);
         const msg = { name: n, channel: kind === 'webhook' ? Number(ch.value) : null, channels: kind === 'bot' ? picks.map((l) => l.firstChild).filter((x) => x.checked).map((x) => Number(x.value)) : [], events_url: kind === 'bot' ? ev.value.trim() : '' };
         // Its channels were all deleted: "none picked" would now mean every channel.
         const gone = (it?.channels || []).length && !it.channels.some((c) => texts().some((x) => x.id === c));
-        if (gone && !msg.channels.length && !confirm('The channels it could use were deleted. Let it use every channel everyone can see?')) return;
+        if (gone && !msg.channels.length && !(await ask('The channels it could use were deleted. Let it use every channel everyone can see?'))) return;
         if (!it) made = { kind, name: n };
         sendForm(it ? { t: 'edit_integration', id: it.id, ...msg } : { t: 'make_integration', kind, ...msg }, () => { box.remove(); adders.hidden = false; },
           () => { made = null; if (!adders.hidden) { adders.hidden = true; adders.after(box); } }, () => adders.isConnected);
@@ -4355,6 +4511,7 @@ function notesOffer(r) {
   const title = h('input', { type: 'text', maxlength: 100, placeholder: 'Meeting name', value: room ? room.name : 'Meeting' });
   const busy = (on) => { go.disabled = on; title.disabled = on; };
   let off = null;
+  let text = ''; // (kept: trying again doesn't transcribe it all again)
   go.onclick = async () => {
     if (!S.conn?.ai?.ready) {
       st.textContent = isAdmin() ? 'Set up an AI first: Server menu, Meeting notes AI.' : 'An admin needs to set up meeting notes first (Server menu, Meeting notes AI).';
@@ -4362,21 +4519,34 @@ function notesOffer(r) {
     }
     busy(true);
     try {
-      const ready = await invoke('transcribe_ready');
-      st.textContent = ready.installed ? 'Transcribing…' : `Getting speech recognition ready (a one-time ${ready.download_mb} MB download)…`;
-      off = await listen('wf-transcribe', (e) => { st.textContent = e.payload; });
-      const text = await invoke('transcribe_recording', { path: r.path, tracks: r.tracks || null });
-      off(); off = null;
+      if (!text) {
+        const ready = await invoke('transcribe_ready');
+        st.textContent = ready.installed ? 'Transcribing…' : `Getting speech recognition ready (a one-time ${ready.download_mb} MB download)…`;
+        off = await listen('wf-transcribe', (e) => { st.textContent = e.payload; });
+        text = await invoke('transcribe_recording', { path: r.path, tracks: r.tracks || null });
+        off(); off = null;
+      }
       if (!text.trim()) { st.textContent = 'Nobody could be heard in this recording.'; busy(false); return; }
       if (S.conn?.serverId !== r.server || S.reconnect) { st.textContent = "You're not on the server this was recorded on right now, so nothing was sent. Go back to it and try again."; busy(false); return; }
       st.textContent = 'Writing the notes…';
-      const done = (ev) => {
+      const conn = S.conn, at = Date.now();
+      let look = 0;
+      const over = (message, ok = false) => {
+        clearInterval(look);
         window.removeEventListener('wf-ai-done', done);
-        st.textContent = ev.detail.message;
-        busy(!!ev.detail.ok);
+        window.removeEventListener('wf-refused', no);
+        st.textContent = message;
+        busy(ok);
       };
+      const done = (ev) => over(ev.detail.message, !!ev.detail.ok);
+      const no = () => { if (!S.reconnect && Date.now() - at < 1500) over(''); }; // (it said why)
       window.addEventListener('wf-ai-done', done);
-      send({ t: 'summarize', title: title.value.trim() || 'Meeting', transcript: text });
+      window.addEventListener('wf-refused', no);
+      // The answer comes to this connection only.
+      look = setInterval(() => {
+        if (S.conn !== conn || S.reconnect) over('The connection dropped while the notes were being written. Look in the notes channel before you try again: they may be there.');
+      }, 2000);
+      if (!(await send({ t: 'summarize', title: title.value.trim() || 'Meeting', transcript: text }))) over('');
     } catch (e) {
       if (off) off();
       st.textContent = errText(e);
@@ -4389,7 +4559,7 @@ function notesOffer(r) {
     h('div', { class: 'notes-row' }, title, go), st);
 }
 
-function openAiSettings() {
+function openAiSettings(draft = null) {
   const c = S.conn;
   send({ t: 'get_ai' });
   openModal((m, close) => {
@@ -4414,6 +4584,7 @@ function openAiSettings() {
     prov.onchange = paint;
     const on = (ev) => {
       saved = ev.detail;
+      if (draft) return paint(); // (as you left it)
       prov.value = saved.provider || '';
       model.value = saved.provider === 'anthropic' && saved.model === 'claude-opus-5-5' ? '' : (saved.model || '');
       url.value = saved.base_url || '';
@@ -4423,6 +4594,7 @@ function openAiSettings() {
     window.addEventListener('wf-ai', on);
     m.onclose = () => window.removeEventListener('wf-ai', on);
     if (c.ai) on({ detail: c.ai });
+    if (draft) { prov.value = draft.provider; key.value = draft.key || ''; model.value = draft.model; url.value = draft.base_url; chan.value = draft.channel ?? ''; }
     paint();
     const save = h('button', { class: 'primary', onclick: () => {
       const p = prov.value;
@@ -4430,11 +4602,12 @@ function openAiSettings() {
       if (p === 'custom' && !url.value.trim()) return toast('Enter the address of the AI service.', true);
       if (p === 'openai' && !model.value.trim()) return toast('Name the OpenAI model to use.', true);
       if (p && p !== 'custom' && !key.value.trim() && !(saved && saved.provider === p && saved.key_hint)) return toast('Paste the API key.', true);
-      sendForm({ t: 'set_ai', provider: p, key: key.value.trim() ? key.value.trim() : (p ? null : ''), model: model.value.trim(), base_url: url.value.trim(), channel: chan.value ? Number(chan.value) : null }, () => {
+      const ai = { provider: p, key: key.value.trim() ? key.value.trim() : (p ? null : ''), model: model.value.trim(), base_url: url.value.trim(), channel: chan.value ? Number(chan.value) : null };
+      sendForm({ t: 'set_ai', ...ai }, () => {
         key.value = '';
         toast(p ? 'Meeting notes AI saved.' : 'Meeting notes are off.');
         close();
-      });
+      }, () => openAiSettings(ai));
     } }, 'Save');
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, 'Meeting notes AI'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
@@ -4460,8 +4633,9 @@ const WR = { y: null, d: null, dirty: false, tick: Date.now(), saved: Date.now()
 const wrEmpty = (y) => ({ v: 1, year: y, since: Date.now(), voice: 0, nights: 0, talk: 0, messages: 0, clips: 0, games: {}, days: {}, hours: Array(24).fill(0), servers: {}, people: {}, longest: null });
 const wrDay = (d = new Date()) => `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 async function wrLoad(y) {
+  const t = await invoke('wrapped_load', { year: y }); // (an error isn't an empty year)
   let d = null;
-  try { d = JSON.parse((await invoke('wrapped_load', { year: y })) || 'null'); } catch {}
+  try { d = JSON.parse(t || 'null'); } catch {}
   return d && d.year === y ? { ...wrEmpty(y), ...d } : null;
 }
 /// This year's tally (loaded once; a new year starts a new one).
@@ -4469,8 +4643,9 @@ async function wrNow() {
   const y = new Date().getFullYear();
   if (WR.y !== y) {
     if (WR.d && WR.dirty) await wrSave();
-    WR.y = y;
-    WR.d = (await wrLoad(y)) || wrEmpty(y);
+    let d;
+    try { d = await wrLoad(y); } catch { return wrEmpty(y); } // (can't be read just now: tried again, and nothing is saved over it)
+    if (WR.y !== y) { WR.d = d || wrEmpty(y); WR.y = y; }
   }
   return WR.d;
 }
@@ -4604,7 +4779,7 @@ function wrMerge(list) {
 /// A year's Wrapped across all your PCs (null if nothing at all).
 async function wrYear(y) {
   if (WR.dirty) await wrSave();
-  const mine = y === WR.y && WR.d ? WR.d : await wrLoad(y);
+  const mine = y === WR.y && WR.d ? WR.d : await wrLoad(y).catch(() => null);
   let others = [];
   try { others = (await invoke('wrapped_others', { year: y })).map((t) => { try { return JSON.parse(t); } catch { return null; } }).filter((d) => d && d.year === y).map((d) => ({ ...wrEmpty(y), ...d })); } catch {}
   const list = [mine, ...others].filter(Boolean);
@@ -4619,7 +4794,7 @@ async function wrPick() {
     if (wrAny(last)) return last;
   }
   await wrNow();
-  return (await wrYear(now.getFullYear())) || WR.d;
+  return (await wrYear(now.getFullYear())) || WR.d || wrEmpty(now.getFullYear());
 }
 async function openWrapped(d) {
   if (!d && S.settings?.account) {
@@ -4690,7 +4865,7 @@ function openEmojiManager() {
       count.textContent = `${list.length} of 25${hasPlus() ? ' (up to 100 with your Plus)' : ' (people with Plus can add up to 100)'}`;
       grid.replaceChildren(...(list.length ? list.map((e) => h('div', { class: 'em-item', title: `Added by ${memberName(e.by)}` },
         emojiImg(e, 'cemoji big'), h('span', { class: 'em-name' }, `:${e.name}:`),
-        e.by === S.myId || isMod() ? h('button', { class: 'icon-btn danger', title: 'Remove', onclick: () => send({ t: 'emoji_delete', id: e.id }) }, '✕') : null)) : [h('p', { class: 'muted' }, 'No emoji yet. Add a picture: a friend\'s face, an inside joke, your clan logo.')]));
+        e.by === S.myId || isMod() ? h('button', { class: 'icon-btn danger', title: 'Remove', onclick: async () => { if (await ask(`Remove :${e.name}: for everyone?`, 'Remove')) send({ t: 'emoji_delete', id: e.id }); } }, '✕') : null)) : [h('p', { class: 'muted' }, 'No emoji yet. Add a picture: a friend\'s face, an inside joke, your clan logo.')]));
     };
     emojiPanel();
     m.onclose = () => { emojiPanel = null; };
@@ -5078,8 +5253,13 @@ function openForward(ref) {
     const forward = async (t) => {
       const head = `${FWD}${ref.author} · ${ref.place}`;
       const extra = note.value.trim();
+      // What you add, and what's said about the file, stay whole: a long original is cut.
+      let tail = extra ? `\n\n—\n${extra}` : '';
+      if (ref.media?.startsWith('file:')) tail += `\n(The file ${ref.media.slice(5)} isn't forwarded.)`;
       let text = ref.text ? `${head}\n${ref.text}` : ref.media && !ref.image ? `${head}\n${mediaLabel(ref)}` : head + '\n ';
-      if (extra) text += `\n\n—\n${extra}`;
+      const room = Math.max(0, 4000 - tail.length);
+      if (text.length > room) text = `${text.slice(0, Math.max(0, room - 1)).replace(/[\ud800-\udbff]$/, '')}…`;
+      text = (text + tail).slice(0, 4000);
       // The picture or voice message goes along with it.
       let image = null;
       if (ref.image) {
@@ -5092,8 +5272,6 @@ function openForward(ref) {
         }
         if (!image) return toast("Couldn't load the picture to forward it.", true);
       }
-      if (ref.media?.startsWith('file:')) text += `\n(The file ${ref.media.slice(5)} isn't forwarded.)`;
-      text = text.slice(0, 4000);
       if (t.kind === 'channel') {
         const wait = slowWait(t.id);
         if (wait) return toast(`Slow mode is on in ${t.name}: you can post again in ${wait} s.`);
@@ -5337,14 +5515,26 @@ function openRetention() {
     hold.checked = !!c.legalHold;
     const holdNote = h('p', { class: 'muted small' });
     const paintHold = () => (holdNote.textContent = hold.checked ? 'Legal hold is on: nothing is really deleted, and members are told when they delete something.' : '');
-    hold.onchange = () => { send({ t: 'set_legal_hold', on: hold.checked }); paintHold(); };
+    // Both of these delete for good, so not on one stray click or arrow key.
+    hold.onchange = async () => {
+      const on = hold.checked;
+      if (!on && !(await ask('Turn off legal hold? Messages it kept that are older than their channel keeps them are deleted now, for good.'))) { hold.checked = true; return; }
+      if (!(await send({ t: 'set_legal_hold', on }))) hold.checked = !on;
+      paintHold();
+    };
     paintHold();
     const texts = c.channels.filter((x) => x.kind === 'text' && !x.temp);
     const rows = texts.map((x) => {
       const sel = h('select', {}, ...RETAIN_CHOICES.map((d) => h('option', { value: d }, fmtRetain(d))));
       if (x.retain_days && !RETAIN_CHOICES.includes(x.retain_days)) sel.append(h('option', { value: x.retain_days }, fmtRetain(x.retain_days)));
       sel.value = String(x.retain_days || 0);
-      sel.onchange = () => send({ t: 'set_retention', id: x.id, days: Number(sel.value) || null });
+      let was = sel.value;
+      sel.onchange = async () => {
+        const days = Number(sel.value) || 0, before = Number(was) || 0;
+        if (days && (!before || days < before) && !hold.checked && !(await ask(days === 1 ? `Messages in #${x.name} older than 1 day are deleted now, for good. Pinned ones stay. Go ahead?` : `Messages in #${x.name} older than ${days} days are deleted now, for good. Pinned ones stay. Go ahead?`))) { sel.value = was; return; }
+        if (await send({ t: 'set_retention', id: x.id, days: days || null })) was = String(days);
+        else sel.value = was;
+      };
       return h('div', { class: 'ret-row' }, h('span', {}, `# ${x.name}`), sel);
     });
     const day = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; // (here, not in UTC)
@@ -5387,13 +5577,14 @@ function openRetention() {
     );
   }, true);
 }
-function openWordFilter() {
+function openWordFilter(draft = null) {
   send({ t: 'get_audit' });
   openModal((m, close) => {
     const ta = h('textarea', { rows: 10, placeholder: 'One per line, for example:\nbadword\nrude*\nsome phrase', disabled: true });
     const on = (ev) => { if (ta.disabled) { ta.value = ev.detail.words.join('\n'); ta.disabled = false; ta.focus(); } };
     window.addEventListener('wf-audit', on);
     m.onclose = () => window.removeEventListener('wf-audit', on);
+    if (draft) { ta.value = draft.join('\n'); ta.disabled = false; }
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, 'Word filter'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
       h('p', { class: 'muted small' }, "Messages with these words or phrases can't be posted (or edited in). Whole words, any case. End a word with * to catch every ending (rude* catches rudeness). Admins and moderators aren't filtered."),
@@ -5402,25 +5593,26 @@ function openWordFilter() {
         if (ta.disabled) return;
         const words = [...new Set(ta.value.split('\n').map((w) => w.trim()).filter(Boolean))];
         if (words.length > 500) return toast(`The word filter holds up to 500 words or phrases. This list has ${words.length}.`, true);
-        sendForm({ t: 'set_word_filter', words }, () => { toast('Word filter saved.'); close(); });
+        sendForm({ t: 'set_word_filter', words }, () => { toast('Word filter saved.'); close(); }, () => openWordFilter(words));
       } }, 'Save')),
     );
   });
 }
-function openWelcomeEditor() {
+function openWelcomeEditor(draft = null) {
   const c = S.conn;
   openModal((m, close) => {
     const w = h('textarea', { rows: 3, maxlength: 1000, placeholder: `Welcome to ${c.serverName}! Grab a seat in the Lobby.` });
     const r = h('textarea', { rows: 8, maxlength: 4000, placeholder: '1. Be kind.\n2. No spam.\n3. Keep it out of #general if it is a spoiler.' });
-    w.value = c.welcome || '';
-    r.value = c.rules || '';
+    w.value = (draft || c).welcome || '';
+    r.value = (draft || c).rules || '';
     m.append(
       h('div', { class: 'modal-head' }, h('h2', {}, 'Welcome & rules'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
       h('p', { class: 'muted small' }, "New members see this when they first join, and have to agree to the rules before they start. If you change the rules, everyone sees them again. Leave both empty to turn it off."),
       h('label', { class: 'field' }, h('span', {}, 'Welcome message'), w),
       h('label', { class: 'field' }, h('span', {}, 'Rules'), r),
       h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), h('button', { class: 'primary', onclick: () => {
-        sendForm({ t: 'set_welcome', welcome: w.value.trim() || null, rules: r.value.trim() || null }, close);
+        const now = { welcome: w.value.trim() || null, rules: r.value.trim() || null };
+        sendForm({ t: 'set_welcome', ...now }, close, () => openWelcomeEditor(now));
       } }, 'Save')),
     );
   });
@@ -5476,7 +5668,7 @@ function openChannelAccess(c) {
       const cb = h('input', { type: 'checkbox' });
       cb.checked = allow.has(p.id);
       cb.onchange = () => (cb.checked ? allow.add(p.id) : allow.delete(p.id));
-      return h('label', { class: 'access-row' }, cb, avatar(p.name, p.id), h('span', {}, p.name), p.moderator ? h('span', { class: 'muted small' }, ' moderator') : null);
+      return h('label', { class: 'access-row' }, cb, avatar(p.name, p.id), h('span', {}, p.name), p.guest_until ? h('span', { class: 'muted small' }, ' guest') : null, p.moderator ? h('span', { class: 'muted small' }, ' moderator') : null);
     }));
     const allowRoles = new Set(c.allow_roles || []);
     const rlist = h('div', { class: 'access-list' }, ...(rolesOn() ? S.conn.roles || [] : []).map((r) => {
@@ -5919,6 +6111,7 @@ async function openSettings() {
       bindN++;
       invoke('bind_cancel').catch(() => {});
       if (testing) invoke('mic_test', { on: false });
+      invoke('record_test', { action: 'cancel' }).catch(() => {});
       if (window.WF_WEB) invoke('web_settings', { open: false }).catch(() => {});
     };
     // The browser opens the microphone for the meter only while Settings is open.
@@ -6119,8 +6312,10 @@ async function openSettings() {
 
     $('#s-test', m).onclick = async (e) => {
       testing = !testing;
+      e.target.disabled = true; // (some microphones take seconds)
       try { await invoke('mic_test', { on: testing }); }
       catch (err) { testing = false; toast(errText(err), true); }
+      e.target.disabled = false;
       e.target.textContent = testing ? 'Stop monitor' : 'Live monitor (hear yourself)';
       e.target.classList.toggle('primary', testing);
     };
@@ -6294,7 +6489,7 @@ async function openSettings() {
       const paint = (items) => list.replaceChildren(...(items.length ? items.map((p) => h('div', { class: 'row' },
         h('span', { class: 'grow' }, h('b', { 'data-no-tr': '' }, p.name), h('span', { class: 'muted small' }, p.last_used ? ` · added ${when(p.added)} · last used ${when(p.last_used)}` : ` · added ${when(p.added)}`)),
         h('button', { onclick: async () => {
-          if (!confirm(`Remove ${p.name}? It can't sign in to your account after this. Also delete it where it's kept (your phone, password manager or security key).`)) return;
+          if (!(await ask(`Remove ${p.name}? It can't sign in to your account after this. Also delete it where it's kept (your phone, password manager or security key).`, 'Remove'))) return;
           try { paint(await invoke('passkey_remove', { host: await pkHost(), id: p.id })); } catch (e) { toast(errText(e), true); }
         } }, 'Remove'))) : [h('p', { class: 'muted small' }, 'None yet.')]));
       const nameIn = h('input', { placeholder: 'Name it, e.g. My phone', maxlength: 40 });
@@ -6835,7 +7030,7 @@ function showAuth(mode) {
     btn.disabled = true;
     const old = btn.textContent;
     btn.textContent = label;
-    try { await fn(); } catch (e) { err.textContent = errText(e); } finally { btn.disabled = false; btn.textContent = old; }
+    try { await fn(); } catch (e) { err.textContent = errText(e); backToServer(); } finally { btn.disabled = false; btn.textContent = old; }
   };
   const host = async () => (await getCloudHost()).id;
 
@@ -6979,7 +7174,7 @@ function legalLinks() {
 const deviceCall = async (out = null) => invoke('account_devices', { host: (await getCloudHost()).id, out });
 /// After a new password (or from the settings): whoever has your old phone or PC is still signed in.
 function askOthersOut(done) {
-  confirmAction('Sign out everywhere else?', 'Your other phones, PCs and browsers have to sign in again. Do this if one of them is lost or someone else knew your password.', async () => {
+  confirmAction('Sign out everywhere else?', 'Your other phones, PCs and browsers have to sign in again, and your passkeys are removed (you can add them again). Do this if one of them is lost or someone else knew your password.', async () => {
     try { const l = await deviceCall('all'); done?.(l); toast('Signed out everywhere else.'); } catch (e) { toast(errText(e), true); }
   });
 }
@@ -8298,6 +8493,7 @@ function encoderSetup(s) {
 }
 
 // One frame at a time, so they reach the server in order.
+let errorAt = 0; // when the server last said no to something
 async function sendShareQueue(s) {
   if (s.sending) return;
   s.sending = true;
@@ -8309,7 +8505,8 @@ async function sendShareQueue(s) {
       const needKey = await invoke('screen_frame', f.data, { headers: { 'x-key': f.key ? '1' : '0', 'x-ts': String(Math.max(0, Math.round(f.ts))), 'x-meta': f.meta, 'x-cam': s.slot === 'cam' ? '1' : '0' } });
       if (needKey) { s.st.behind += s.queue.filter((x) => !x.key).length + 1; s.wantKey = true; s.dropUntilKey = true; s.queue = s.queue.filter((x) => x.key); }
     } catch (e) {
-      if (shareLive(s)) { toast(errText(e), true); stopShare(s); }
+      // (The server just said why: that stays on the screen.)
+      if (shareLive(s)) { if (Date.now() - errorAt > 3000) toast(errText(e), true); stopShare(s); }
     }
   }
   s.sending = false;
@@ -8751,7 +8948,7 @@ function youtubePlayer(el, video, opts) {
     seekTo: (t) => { st.currentTime = t; at = Date.now(); cmd('seekTo', t, true); },
     loadVideoById: (id, t) => cmd('loadVideoById', id, t),
     cueVideoById: (id, t) => cmd('cueVideoById', id, t),
-    getVideoData: () => ({ title: st.videoData?.title || '' }),
+    getVideoData: () => ({ title: st.videoData?.title || '', isLive: !!st.videoData?.isLive, video_id: st.videoData?.video_id }),
     destroy: () => { clearInterval(hello); clearTimeout(slow); f.close(); },
   };
 }
@@ -8784,12 +8981,13 @@ const tgExpected = (t) => (t.playing ? t.pos + (Date.now() - t.at) / 1000 : t.po
 function tgSend(playing, pos) {
   const t = S.together?.get(me()?.voice);
   if (!t) return;
+  if (!canSpeak(me())) return applyTogether(); // (in a stage's audience it isn't yours to change)
   send({ t: 'together_set', video: t.video, playing, pos: Math.max(0, pos) });
 }
 /// Matches the player to the channel's video (or takes it down).
 async function syncTogether(t) {
   if (!t) {
-    if (TG.player) { try { TG.player.destroy(); } catch {} TG.player = null; TG.ready = false; TG.video = ''; $('#tg-body').replaceChildren(h('div', { id: 'tg-player' }), h('div', { id: 'tg-msg', hidden: true })); }
+    if (TG.player) { try { TG.player.destroy(); } catch {} TG.player = null; TG.ready = false; TG.video = ''; TG.edge = ''; $('#tg-body').replaceChildren(h('div', { id: 'tg-player' }), h('div', { id: 'tg-msg', hidden: true })); }
     clearInterval(TG.timer);
     TG.timer = null;
     return;
@@ -8799,6 +8997,7 @@ async function syncTogether(t) {
     try { TG.player.destroy(); } catch {}
     TG.player = null;
     TG.ready = false;
+    TG.edge = '';
     $('#tg-body').replaceChildren(h('div', { id: 'tg-player' }), h('div', { id: 'tg-msg', hidden: true }));
   }
   if (!TG.player && isTwitch(t.video)) {
@@ -8828,6 +9027,13 @@ async function syncTogether(t) {
   }
   if (TG.ready) applyTogether();
 }
+/// Something live: everyone sees it as it happens, so there's no place in it to line up.
+// (Until YouTube has told of a new video, the player still knows the one before.)
+const tgLive = (t, p) => {
+  if (isTwitch(t.video)) return isTwitchLive(t.video);
+  const d = p.getVideoData?.();
+  return !!d?.isLive && (!d.video_id || d.video_id === t.video);
+};
 function applyTogether() {
   const t = S.together?.get(me()?.voice);
   const p = TG.player;
@@ -8846,12 +9052,14 @@ function applyTogether() {
     if (t.playing) p.loadVideoById(t.video, tgExpected(t)); else p.cueVideoById(t.video, tgExpected(t));
     return;
   }
-  // Live Twitch: nothing to line up but playing or paused.
-  if (isTwitchLive(t.video)) {
+  // Live: nothing to line up but playing or paused.
+  if (tgLive(t, p)) {
     const st = p.getPlayerState();
     if (t.playing && st !== PS.PLAYING) p.playVideo();
     if (!t.playing && st === PS.PLAYING) p.pauseVideo();
     TG.lastAt = Date.now();
+    // (A YouTube one can start anywhere in what's been so far: once to where it is now.)
+    if (!isTwitch(t.video) && t.playing && TG.edge !== t.video) { TG.edge = t.video; p.seekTo(1e9, true); }
     try { $('#tg-title').textContent = p.getVideoData().title; } catch {}
     return;
   }
@@ -8875,14 +9083,22 @@ function onTgState(state) {
   if (state === PS.PAUSED && t.playing) tgSend(false, cur);
   else if (state === PS.PLAYING && !t.playing) tgSend(true, cur);
   else if (state === PS.PLAYING && t.playing && Math.abs(cur - tgExpected(t)) > 3) applyTogether(); // just joined, or behind
-  else if (state === PS.ENDED && t.playing) tgSend(false, cur);
+  else if (state === PS.ENDED && t.playing && canSpeak(me())) tgSend(false, cur);
 }
 /// Twice a second: a jump in the position you made (dragging the bar) goes to everyone;
 /// otherwise drifting more than a moment from the others is corrected.
 function tgTick() {
   const t = S.together?.get(me()?.voice);
   const p = TG.player;
-  if (!t || !p || !TG.ready || !p.getCurrentTime || isTwitchLive(t.video)) return;
+  if (!t || !p || !TG.ready || !p.getCurrentTime) return;
+  if (tgLive(t, p)) {
+    if (!t.playing) TG.edge = ''; // (goes on where it is by then)
+    else if (!isTwitch(t.video) && TG.edge !== t.video) applyTogether();
+    TG.lastCur = p.getCurrentTime(); // (where it goes on from when the stream ends)
+    TG.lastAt = Date.now();
+    return;
+  }
+  if (TG.edge && TG.edge !== t.video) TG.edge = '';
   const cur = p.getCurrentTime();
   const state = p.getPlayerState();
   const since = (Date.now() - TG.lastAt) / 1000;
@@ -8890,6 +9106,8 @@ function tgTick() {
   const jumped = Math.abs(cur - guess) > 2.5 && Date.now() - TG.applying > 1500;
   TG.lastCur = cur;
   TG.lastAt = Date.now();
+  // (At the end it stays there: a stage's audience can't stop it for everyone.)
+  if (state === PS.ENDED && !canSpeak(me())) return;
   if (jumped && Math.abs(cur - tgExpected(t)) > 2.5) return tgSend(t.playing, cur);
   if (t.playing && state === PS.PLAYING && Math.abs(cur - tgExpected(t)) > 2 && Date.now() - TG.applying > 3000) applyTogether();
 }
@@ -9665,7 +9883,7 @@ function wire() {
     const item = [...(e.clipboardData?.items || [])].find((i) => i.kind === 'file' && i.type.startsWith('image/'));
     if (!item) return;
     const inThread = e.target.closest?.('#thread');
-    if (inThread && e.clipboardData.types.includes('text/plain')) return; // Word and Excel put a picture beside the text
+    if (textWithPicture(e)) return;
     e.preventDefault();
     if (inThread) return toast('Threads take text only. Paste the picture in the message box of the channel.', true);
     setAttach(item.getAsFile());
@@ -9845,11 +10063,25 @@ async function main() {
 
   // Bring back what was running when the app closed. The last server shows at
   // once; we only wait for this PC's servers to start if it's one of them.
-  const last = S.servers.find((x) => x.id === S.settings.last_server);
+  let last = S.servers.find((x) => x.id === S.settings.last_server);
   const asleep = last?.dedicated && Date.now() - (last.last_used || 0) > 20 * 86400000;
   // (A server hosted on this PC still goes the old way: it has to be started first.)
-  const fast = last && !asleep && (S.settings.account || usingNoAccount()) && !localById(last.id);
-  if (fast) showLastServer(last);
+  let fast = last && !asleep && (S.settings.account || usingNoAccount()) && !localById(last.id);
+  if (fast) {
+    // What was kept of it can't be drawn (a changed server can send anything): it's dropped,
+    // and that server isn't joined by itself this time, so the rest of the app still starts.
+    try { showLastServer(last); } catch (e) {
+      console.error('[start]', e);
+      localStorage.removeItem(SNAP_KEY);
+      S.conn = null;
+      try { endReconnect(); } catch {}
+      S.roster = [];
+      S.messages.clear();
+      fast = false;
+      last = null;
+      renderAll();
+    }
+  }
   const restore = (async () => {
     if (!S.settings.hosting?.length) return;
     try { S.hosts = await invoke('host_restore'); } catch (e) { toast(errText(e), true); await refreshHosts(); }
@@ -9859,7 +10091,8 @@ async function main() {
     if (S.reconnect?.starting) { S.reconnect.trying = false; tryReconnect(); }
   } else {
     await restore;
-    if (last && !S.conn) joinSaved(last, false, true);
+    // (Unless you picked another one meanwhile.)
+    if (last && !S.conn && !S.connecting && !S.connectingId && !S.reconnect) joinSaved(last, false, true);
   }
   setInterval(() => checkForUpdate(), 6 * 3600 * 1000);
   setInterval(autoUpdate, 30_000);
