@@ -77,7 +77,7 @@ async function homeInit() {
       H.callEnd = { conv: H.dialing, at: Date.now() };
       H.dialing = H.callWant = null;
       toast('The call didn\'t go through. Try again in a moment.', true);
-    }
+    } else if (!H.callBack) H.callWant = null; // (asked for on this connection: nothing comes of it now)
     // Sent into a connection that had died: looked for once it's back.
     for (const e of convSent) if (!e.refused && Date.now() - e.at < sentFor(e.image)) e.lost = true;
     renderConvAll();
@@ -174,7 +174,7 @@ function personStatus(id) {
   return H.online.has(id) ? 'on' : '';
 }
 const isOnline = (id) => !!personStatus(id);
-const PRES_TITLE = { on: 'Online', idle: 'Idle', dnd: 'Do Not Disturb', '': 'Offline' };
+const PRES_TITLE = { on: 'Online', idle: 'Away', dnd: 'Do Not Disturb', '': 'Offline' };
 /// The small status dot for a profile picture (kept up to date by paintPresDots).
 function presDot(id) {
   const st = personStatus(id);
@@ -438,6 +438,9 @@ function onHome(ev) {
         return;
       }
       H.pendingDm = null;
+      // (If it was the call that was refused, a later one there mustn't be joined by itself. It
+      // may have been about something else, with the call still on its way.)
+      if (H.callWant) { const want = H.callWant; setTimeout(() => { if (H.callWant === want && !H.dialing && !H.callBack) H.callWant = null; }, 5000); }
       dialed();
       if (signedOutElsewhere(ev.message)) return;
       convRefused();
@@ -1838,13 +1841,14 @@ function callBackIn(b) {
 /// Connected again: one that ended meanwhile stops ringing, one that began meanwhile rings.
 /// (`declined`: turned down on another device.)
 function welcomeRing(before, declined = new Set()) {
+  if (window.WF_SHELL) window.WfNative.postMessage(JSON.stringify({ t: 'calls', going: [...H.calls.values()].filter((c) => !declined.has(c.conv) && !c.people.includes(S.myId)).map((c) => c.conv) }));
   const over = H.ring && H.calls.get(H.ring.conv);
   if (H.ring && (!over || declined.has(H.ring.conv) || over.people.includes(S.myId))) hideRing();
   if (H.ring || inCall() || H.callConnecting) return;
   // (Began just now: since a short drop, or at the start by the clock.)
   const gap = H.downAt && Date.now() - H.downAt < 60_000;
   for (const c of H.calls.values()) {
-    if (before.has(c.conv) || declined.has(c.conv) || c.by === S.myId || H.blocked.has(c.by) || !c.people.length || c.people.includes(S.myId)) continue;
+    if (before.has(c.conv) || declined.has(c.conv) || c.by === S.myId || H.blocked.has(c.by) || c.conv === window.wfDeclining || (!c.people.length && Math.abs(Date.now() - c.started) >= 45_000) || c.people.includes(S.myId)) continue;
     if (gap || Math.abs(Date.now() - c.started) < 45_000) return showRing(c);
   }
 }
@@ -1853,6 +1857,7 @@ function showRing(ev) {
   const c = H.convs.get(ev.conv);
   if (!c) return;
   if (S.settings?.status === 'dnd') return; // Do Not Disturb: no ringing (the call shows in the list)
+  if (window.wfDeclining === ev.conv) return; // (declined outside the page, not sent yet)
   if (isRequest(ev.conv)) return; // someone you haven't accepted can't ring you
   hideRing(true); // (on the phone, someone who was calling already goes on ringing: both are shown)
   H.ring = ev;
@@ -1866,7 +1871,20 @@ function showRing(ev) {
   ringOnce();
   H.ringTimer = setInterval(ringOnce, 2500);
   H.ringEnd = setTimeout(() => { if (H.ring === ev) hideRing(); }, 45000);
-  if (!document.hasFocus()) popUp({ title: c.group ? convTitle(c) : person(ev.by).name, body: c.group ? `${person(ev.by).name} started a call` : 'Calling you…', tag: ev.conv, call: true });
+  ringOutside();
+}
+/// Not looking: a notification says it (and rings, on the phone). Looking: the page does.
+function ringOutside() {
+  const ev = H.ring;
+  const c = ev && H.convs.get(ev.conv);
+  if (!c) return;
+  if (document.hasFocus()) return unring(ev.conv);
+  popUp({ title: c.group ? convTitle(c) : person(ev.by).name, body: c.group ? `${person(ev.by).name} started a call` : 'Calling you…', tag: ev.conv, call: true });
+}
+// The phone was locked, unlocked or put away while it rings.
+if (window.WF_SHELL) {
+  window.wfRings = ringOutside;
+  document.addEventListener('visibilitychange', () => setTimeout(ringOutside, 50));
 }
 function answerRing() {
   const ev = H.ring;
