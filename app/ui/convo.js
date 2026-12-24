@@ -256,6 +256,9 @@ function onHome(ev) {
         if (c.last <= marks[c.id]) H.unread.delete(c.id);
         else if (!H.unread.has(c.id)) H.unread.set(c.id, 0);
       }
+      // (Left or closed on another device meanwhile.)
+      const still = new Set(ev.convs.map((c) => c.id));
+      for (const id of [...H.unread.keys()]) if (!still.has(id)) H.unread.delete(id);
       marks[''] = 1;
       saveReadMarks(marks);
       for (const id of H.blocked) S.unread.delete(id);
@@ -325,7 +328,7 @@ function onHome(ev) {
         if (!looking) {
           H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
           // Message requests come in quietly.
-          if (c && !isRequest(m.conv)) alertUser(c.group ? `${person(m.from).name} in ${convTitle(c)}` : person(m.from).name, m.bad ? 'New message' : m.text || (m.image?.startsWith('data:audio/') ? 'Sent a voice message' : m.image ? 'Sent a picture' : m.file ? `Sent ${m.file.name}` : 'New message'), m.conv, { at: m.ts });
+          if (c && !isRequest(m.conv) && !H.blocked.has(m.from)) alertUser(c.group ? `${person(m.from).name} in ${convTitle(c)}` : person(m.from).name, m.bad ? 'New message' : m.text || (m.image?.startsWith('data:audio/') ? 'Sent a voice message' : m.image ? 'Sent a picture' : m.file ? `Sent ${m.file.name}` : 'New message'), m.conv, { at: m.ts });
         } else markRead(m.conv);
       } else if (m.from === S.myId) {
         // (Sent again by itself after a drop: what others wrote meanwhile you may not have seen.)
@@ -334,7 +337,7 @@ function onHome(ev) {
       }
       // A call you weren't in: a missed call when nobody picked up.
       const call = m.sys?.k === 'call' && m.sys;
-      const missed = call && call.by !== S.myId && !(call.declined || []).includes(S.myId) && !(call.joined || []).includes(S.myId) && !looking;
+      const missed = call && call.by !== S.myId && !H.blocked.has(call.by) && !(call.declined || []).includes(S.myId) && !(call.joined || []).includes(S.myId) && !looking;
       if (missed && !isRequest(m.conv)) {
         H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
         if (!(call.joined || []).some((x) => x !== call.by)) alertUser('Missed call', `${person(call.by).name}${c?.group ? ` in ${convTitle(c)}` : ''}`, m.conv, { missed: true });
@@ -346,6 +349,8 @@ function onHome(ev) {
     }
     case 'edited': {
       const m = H.msgs.get(ev.conv)?.find((x) => x.id === ev.id);
+      if (convEdited?.id === ev.id) convEdited = null; // (it's saved)
+      if (m && ev.from && ev.from !== m.from) return; // (someone else's words don't become theirs)
       if (m) { if (ev.bad) m.bad = true; else { m.text = ev.text; m.image = ev.image ?? m.image; } m.edited = ev.edited; }
       if (H.open === ev.conv) renderConvMsgs('keep');
       return;
@@ -443,7 +448,8 @@ function onHome(ev) {
       if (H.callWant) { const want = H.callWant; setTimeout(() => { if (H.callWant === want && !H.dialing && !H.callBack) H.callWant = null; }, 5000); }
       dialed();
       if (signedOutElsewhere(ev.message)) return;
-      convRefused();
+      // (About whatever went out last.)
+      if (!(convEdited && !convSent.some((x) => x.at >= convEdited.at) && convEditRefused())) convRefused();
       historyRefused();
       toast(ev.message, true);
       return;
@@ -752,6 +758,7 @@ function friendMenu(e, id) {
 function addFriend(prefill = '') {
   if (!H.on) return toast('Messages are connecting. Try again in a moment.', true);
   openModal((m, closeModal) => {
+    m.onclose = () => { H.onFound = null; };
     const input = h('input', { placeholder: '@username', spellcheck: 'false', value: prefill });
     const msg = h('div', { class: 'muted small' }, 'They get a request. Once they accept, you see when each other is online and what you\'re playing.');
     const go = () => {
@@ -947,6 +954,13 @@ function sendConvVoice(data) {
   paintConvReply();
 }
 
+/// Who a request is from. For a group that's whoever added you, as long as they're in it
+/// (its owner may be someone else, or have become it since). null: that isn't known.
+function requestFrom(c) {
+  if (!c.group) return others(c)[0];
+  const by = c.added_by?.[S.myId];
+  return by && c.members.includes(by) ? by : null;
+}
 /// Requests from people on the server you're on aren't strangers: accepted for you.
 function autoAcceptRequests() {
   if (!H.requests.size || !S.roster?.length) return;
@@ -954,8 +968,8 @@ function autoAcceptRequests() {
   for (const id of H.requests) {
     const c = H.convs.get(id);
     if (!c || H.autoAccepted.has(id)) continue;
-    const from = c.group ? c.owner : others(c)[0];
-    if (here.has(from)) { H.autoAccepted.add(id); homeReq({ t: 'accept', conv: id }); }
+    const from = requestFrom(c);
+    if (from && from !== S.myId && here.has(from) && !H.blocked.has(from) && !(c.group && H.blocked.has(c.owner))) { H.autoAccepted.add(id); homeReq({ t: 'accept', conv: id }); }
   }
 }
 
@@ -963,15 +977,15 @@ function autoAcceptRequests() {
 function paintRequestBar(c) {
   $('#cv-request')?.remove();
   if (!isRequest(c.id)) return;
-  const from = c.group ? c.owner : others(c)[0];
-  const who = person(from).name;
+  const from = requestFrom(c);
+  const who = from && person(from).name;
   const bar = h('div', { id: 'cv-request' },
-    h('div', { class: 'grow' }, h('b', {}, c.group ? `${who} added you to ${convTitle(c)}.` : `${who} wants to message you.`),
+    h('div', { class: 'grow' }, h('b', {}, !from ? `You were added to ${convTitle(c)}.` : c.group ? `${who} added you to ${convTitle(c)}.` : `${who} wants to message you.`),
       h('div', { class: 'muted small' }, "You aren't friends and aren't on the same server. Until you accept, they can't ring you and you won't be notified about their messages.")),
     h('button', { class: 'primary', onclick: () => { homeReq({ t: 'accept', conv: c.id }); H.requests.delete(c.id); renderConvAll(); } }, 'Accept'),
     h('button', { onclick: () => confirmAction(c.group ? `Leave ${convTitle(c)}?` : 'Delete this request?', c.group ? "You won't get its messages." : 'It goes away. It comes back if they message you again.', () => { homeReq({ t: 'leave', conv: c.id }); H.open = null; renderConvAll(); }) }, c.group ? 'Leave' : 'Delete'),
-    h('button', { class: 'danger', onclick: () => confirmAction(`Block ${who}?`, "They won't be able to message you, call you or add you to group chats. They aren't told.", () => { homeReq({ t: 'block', id: from, on: true }); if (!c.group) homeReq({ t: 'leave', conv: c.id }); H.open = null; renderConvAll(); }) }, 'Block'));
-  bar.append(h('button', { onclick: () => openReport({ about: from, name: who, place: c.group ? 'Group chat' : 'Direct message', conv: c.id }) }, 'Report…'));
+    !from ? '' : h('button', { class: 'danger', onclick: () => confirmAction(`Block ${who}?`, "They won't be able to message you, call you or add you to group chats. They aren't told.", () => { homeReq({ t: 'block', id: from, on: true }); if (!c.group) homeReq({ t: 'leave', conv: c.id }); H.open = null; renderConvAll(); }) }, 'Block'));
+  bar.append(h('button', { onclick: () => openReport({ about: from || '', name: who || convTitle(c), place: c.group ? 'Group chat' : 'Direct message', conv: c.id }) }, 'Report…'));
   $('#cv-form').before(bar);
 }
 
@@ -1190,15 +1204,29 @@ function convReactionsEl(m) {
   return row;
 }
 
+/// The last change you saved. Refused moments later, it's opened again with what you wrote.
+let convEdited = null; // { conv, id, text, at }
+function convEditRefused() {
+  const e = convEdited;
+  convEdited = null;
+  if (!e || Date.now() - e.at > 5000 || e.conv !== H.open || H.editing || !(H.msgs.get(e.conv) || []).some((x) => x.id === e.id)) return false;
+  editKept = { id: e.id, text: e.text, from: e.text.length, to: e.text.length, focus: true };
+  H.editing = e.id;
+  renderConvMsgs('keep');
+  return true;
+}
 function convEditBox(m) {
   const ta = h('textarea', { class: 'edit-input', rows: 1, maxlength: 4000 });
   const done = (save) => {
     const text = ta.value.trim();
     if (save && text && text !== m.text && !H.on) return toast('Your chats are reconnecting. Your change is still here: save it in a moment.', true);
     H.editing = null;
-    if (save && text && text !== m.text) invoke('home_edit', { conv: m.conv, id: m.id, text }).catch((e) => toast(errText(e), true));
     renderConvMsgs('keep');
     editKept = null;
+    if (save && text && text !== m.text) {
+      convEdited = { conv: m.conv, id: m.id, text, at: Date.now() };
+      invoke('home_edit', { conv: m.conv, id: m.id, text }).catch((e) => { convEditRefused(); toast(errText(e), true); });
+    }
   };
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); done(true); }
@@ -1239,13 +1267,24 @@ function convPost(conv, text, image, replyTo, after = 0, first = Date.now()) {
 }
 const isConvSent = (e, m) => m.from === S.myId && !m.file && (m.text || '') === e.text && !!m.image === !!e.image && m.ts > e.after;
 function gotConvSent(m) {
+  if (m.file && convFileSent?.conv === m.conv) convFileSent = null;
   const i = convSent.findIndex((e) => e.conv === m.conv && isConvSent(e, m));
   if (i < 0) return null;
   const [e] = convSent.splice(i, 1);
   if (e.back && $('#cv-input').value === e.text) { $('#cv-input').value = ''; clearConvAttach(); }
   return e;
 }
+let convFileSent = null; // the last file that went out, until it's there: the server may still refuse it
 function convRefused() {
+  const f = convFileSent;
+  if (f && Date.now() - f.at < 5000 && !convSent.some((x) => x.at > f.at)) {
+    convFileSent = null;
+    convUpBack(f);
+    if (convDraftAt !== f.conv) convDrafts.get(f.conv).file = f.file;
+    else if (!H.file && !H.attach) { H.file = f.file; paintConvFile(); }
+    else if (H.file === f.file) paintConvFile();
+    return;
+  }
   const e = convSent.findLast((x) => !x.refused && Date.now() - x.at < 5000);
   if (!e) return;
   e.refused = true; // yours to send again
@@ -1372,18 +1411,23 @@ async function sendConvFile(c, file, text, reply) {
   paintConvFile(0);
   try {
     up.token = await invoke('home_upload_begin', { conv: c.id, size: file.size, tag: up.tag });
+    if (up.cancelled) { invoke('home_upload_cancel', { token: up.token }).catch(() => {}); return; }
     for (let at = 0; at < file.size; at += UPLOAD_PIECE) {
       if (up.cancelled) return;
       const piece = new Uint8Array(await file.slice(at, at + UPLOAD_PIECE).arrayBuffer());
       await invoke('home_upload_chunk', piece, { headers: { 'x-token': up.token } });
     }
     if (up.cancelled) return;
+    up.at = Date.now();
+    convFileSent = up;
     await invoke('home_upload_finish', { token: up.token, conv: c.id, name: file.name, text, replyTo: reply?.id || null });
+    if (convFileSent === up) up.at = Date.now();
     if (convUps.get(c.id) === up) {
       convUps.delete(c.id);
       if (convDraftAt === c.id) clearConvAttach(); // what you've written meanwhile stays
     }
   } catch (e) {
+    if (convFileSent === up) convFileSent = null;
     if (convUps.get(c.id) === up) {
       convUpBack(up);
       if (convDraftAt === c.id) paintConvFile();
@@ -1416,7 +1460,7 @@ function wireConvo() {
   });
   input.addEventListener('paste', (e) => {
     const f = [...(e.clipboardData?.files || [])][0];
-    if (f && !H.upload) { e.preventDefault(); attachToConv(f); }
+    if (f && !H.upload && !textWithPicture(e)) { e.preventDefault(); attachToConv(f); }
   });
   $('#cv-img').onclick = () => {
     if (H.upload) return;
@@ -1560,12 +1604,12 @@ function addPeople(c) {
   pickPeople({ title: `Add people to ${convTitle(c)}`, ok: 'Add', exclude: c.members, onDone: (ids) => homeReq({ t: 'add_members', conv: c.id, ids }) });
 }
 function groupPeople(c) {
-  openModal((m) => {
+  openModal((m, close) => {
     const list = h('div', { class: 'pp-list' });
     for (const id of c.members) {
       const p = person(id);
       const row = h('div', { class: 'pp-row' }, personAv(id), h('span', { class: 'grow' }, id === S.myId ? `${p.name} (you)` : p.name, id === c.owner ? h('span', { class: 'muted small' }, ' · made the group') : null, isOnline(id) ? h('span', { class: 'on small' }, ' ● online') : null));
-      if (id !== S.myId) row.append(h('button', { class: 'small', onclick: () => { messageUser(id); } }, 'Message'));
+      if (id !== S.myId) row.append(h('button', { class: 'small', onclick: () => { close(); messageUser(id); } }, 'Message'));
       if (c.owner === S.myId && id !== S.myId) row.append(h('button', { class: 'small danger', onclick: () => confirmAction(`Remove ${p.name}?`, 'They stop getting messages from this group.', () => homeReq({ t: 'remove', conv: c.id, id })) }, 'Remove'));
       list.append(row);
     }
@@ -1848,7 +1892,7 @@ function welcomeRing(before, declined = new Set()) {
   // (Began just now: since a short drop, or at the start by the clock.)
   const gap = H.downAt && Date.now() - H.downAt < 60_000;
   for (const c of H.calls.values()) {
-    if (before.has(c.conv) || declined.has(c.conv) || c.by === S.myId || H.blocked.has(c.by) || c.conv === window.wfDeclining || (!c.people.length && Math.abs(Date.now() - c.started) >= 45_000) || c.people.includes(S.myId)) continue;
+    if (before.has(c.conv) || declined.has(c.conv) || !H.convs.has(c.conv) || isRequest(c.conv) || c.by === S.myId || H.blocked.has(c.by) || c.conv === window.wfDeclining || (!c.people.length && Math.abs(Date.now() - c.started) >= 45_000) || c.people.includes(S.myId)) continue;
     if (gap || Math.abs(Date.now() - c.started) < 45_000) return showRing(c);
   }
 }
@@ -1858,7 +1902,11 @@ function showRing(ev) {
   if (!c) return;
   if (S.settings?.status === 'dnd') return; // Do Not Disturb: no ringing (the call shows in the list)
   if (window.wfDeclining === ev.conv) return; // (declined outside the page, not sent yet)
-  if (isRequest(ev.conv)) return; // someone you haven't accepted can't ring you
+  // Someone you haven't accepted can't ring you (unless they're on the server you're on).
+  if (isRequest(ev.conv)) {
+    autoAcceptRequests();
+    if (!H.autoAccepted.has(ev.conv)) return;
+  }
   hideRing(true); // (on the phone, someone who was calling already goes on ringing: both are shown)
   H.ring = ev;
   const box = $('#ring');
