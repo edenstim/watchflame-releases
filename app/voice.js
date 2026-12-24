@@ -28,6 +28,13 @@ async function deviceId(kind, label) {
   }
 }
 
+/// Whether the microphone can be opened without a question (undefined: the browser doesn't say).
+export async function micAllowed() {
+  if (window.WF_SHELL) return !!window.WF_MIC; // (a web view doesn't know: the app told us)
+  const p = await navigator.permissions?.query({ name: 'microphone' }).catch(() => null);
+  return p ? p.state === 'granted' : undefined;
+}
+
 /// Microphones and speakers by name, as the app lists them.
 export async function listDevices() {
   try {
@@ -202,7 +209,28 @@ export class Voice {
     if (this.closed) this.stream?.getTracks().forEach((t) => t.stop());
     this.stillWanted();
     // (Firefox can refuse a microphone that runs at another rate: hearing goes on without it.)
-    if (this.stream) try {
+    if (this.stream) this.talk();
+    // Plugged in or out: the speakers you chose, or the usual ones while they're gone.
+    this.sink = out && this.ctx.setSinkId ? out : '';
+    this.onDevices = () => { this.micBack(); this.devicesChanged(); };
+    navigator.mediaDevices.addEventListener?.('devicechange', this.onDevices);
+    // (Allowed in the phone's settings, say, and back.)
+    this.onSeen = () => { if (!document.hidden && !this.stream) this.micBack(); };
+    document.addEventListener('visibilitychange', this.onSeen);
+    this.applySettings();
+    this.onKey = (e) => this.key(e, e.type === 'keydown');
+    this.onMouse = (e) => this.mouse(e, e.type === 'mousedown');
+    for (const t of ['keydown', 'keyup']) window.addEventListener(t, this.onKey, true);
+    for (const t of ['mousedown', 'mouseup']) window.addEventListener(t, this.onMouse, true);
+    this.onBlur = () => { this.setPtt(false); };
+    window.addEventListener('blur', this.onBlur);
+    if (this.ctx.state === 'suspended') await this.ctx.resume().catch(() => {});
+  }
+
+  /// What sends your voice, once there's a microphone (`this.stream`).
+  talk() {
+    const st = this.getSettings();
+    try {
       this.encoder = new AudioEncoder({
         output: (chunk) => this.onEncoded(chunk),
         error: (e) => console.warn('[voice] encoder', e),
@@ -218,19 +246,42 @@ export class Voice {
       this.stream.getTracks().forEach((t) => t.stop());
       try { this.encoder?.close(); } catch {}
       this.stream = this.encoder = this.inGain = this.cap = this.src = null;
+      return false;
     }
-    // Plugged in or out: the speakers you chose, or the usual ones while they're gone.
-    this.sink = out && this.ctx.setSinkId ? out : '';
-    this.onDevices = () => this.devicesChanged();
-    navigator.mediaDevices.addEventListener?.('devicechange', this.onDevices);
-    this.applySettings();
-    this.onKey = (e) => this.key(e, e.type === 'keydown');
-    this.onMouse = (e) => this.mouse(e, e.type === 'mousedown');
-    for (const t of ['keydown', 'keyup']) window.addEventListener(t, this.onKey, true);
-    for (const t of ['mousedown', 'mouseup']) window.addEventListener(t, this.onMouse, true);
-    this.onBlur = () => { this.setPtt(false); };
-    window.addEventListener('blur', this.onBlur);
-    if (this.ctx.state === 'suspended') await this.ctx.resume().catch(() => {});
+    return true;
+  }
+
+  /// The microphone you chose is there again, or there is one at last.
+  async micBack() {
+    if (this.closed || this.reopening) return;
+    this.reopening = true;
+    try {
+      if (this.stream) {
+        const want = await deviceId('audioinput', this.getSettings().input_device);
+        const now = this.stream.getAudioTracks()[0]?.getSettings?.().deviceId;
+        if (!want || !now || want === now) return;
+      } else {
+        // (Never a question out of the blue.)
+        if (await micAllowed() === false) return;
+      }
+      const s = await this.openMic();
+      if (this.closed) { s.getTracks().forEach((t) => t.stop()); return; }
+      const old = this.stream;
+      if (old) {
+        this.useMic(s);
+        old.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      this.stream = s;
+      if (!this.talk()) return;
+      this.micError = null;
+      this.applySettings();
+      this.onSound?.(null);
+    } catch (e) { console.warn('[voice] microphone', e); } finally {
+      this.reopening = false;
+      // It went away again in the moment it was opened.
+      if (!this.closed && this.stream?.getTracks().every((t) => t.readyState === 'ended')) this.micLost();
+    }
   }
 
   async openMic() {
@@ -249,9 +300,12 @@ export class Voice {
   }
 
   useMic(stream) {
+    // (Firefox can refuse it: the one there was goes on then.)
+    let src;
+    try { src = this.ctx.createMediaStreamSource(stream); } catch (e) { stream.getTracks().forEach((t) => t.stop()); throw e; }
     this.src?.disconnect();
     this.stream = stream;
-    this.src = this.ctx.createMediaStreamSource(stream);
+    this.src = src;
     this.src.connect(this.inGain);
     // (Only fires when the microphone goes away, not when Watchflame stops it.)
     for (const t of stream.getTracks()) t.onended = () => { if (this.stream === stream) this.micLost(); };
@@ -304,6 +358,7 @@ export class Voice {
     for (const t of ['mousedown', 'mouseup']) window.removeEventListener(t, this.onMouse, true);
     window.removeEventListener('blur', this.onBlur);
     navigator.mediaDevices.removeEventListener?.('devicechange', this.onDevices);
+    document.removeEventListener('visibilitychange', this.onSeen);
     this.stream?.getTracks().forEach((t) => t.stop());
     try { this.encoder?.close(); } catch {}
     for (const d of this.decoders.values()) { try { d.close(); } catch {} }
@@ -459,6 +514,7 @@ export class Voice {
     const d = new Uint8Array(buf);
     if (d.length < 8 || (d[0] !== DGRAM_VOICE && d[0] !== 2) || this.closed) return;
     const session = (d[1] << 8) | d[2];
+    if (!this.meters.has(session) && this.meters.size >= 500) return; // (no real room has that many)
     if (d[0] === 2) this.whispers.set(session, performance.now());
     const seq = ((d[3] << 24) | (d[4] << 16) | (d[5] << 8) | d[6]) >>> 0;
     let m = this.meters.get(session);
