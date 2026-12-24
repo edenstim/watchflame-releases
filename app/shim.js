@@ -2,11 +2,11 @@
 // so the same interface (ui/) runs unchanged. Servers are reached through the VPS's
 // WebSocket pipe (/web), which carries the protocol's JSON messages both ways.
 import init, * as wf from './pkg/watchflame_webcore.js';
-import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeClip, playPcm } from './voice.js';
+import { Voice, micAllowed, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeClip, playPcm } from './voice.js';
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.155';
+export const VERSION = '0.1.156';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -114,7 +114,10 @@ let settings = { ...DEFAULTS, ...store.get('wf-settings', {}) };
 const listedAt = (s) => s?.at || s?.last_used || 0;
 // Its `at` when forgotten on another device while you were on it here: gone by the next start.
 const LEAVING = 1;
-let servers = store.get('wf-servers', []).filter((s) => s.at !== LEAVING);
+// A picture as servers may have them, else none: a bigger one would fill what a browser keeps.
+const iconOk = (i) => (typeof i === 'string' && i.length <= 256 << 10 && /^data:image\/(png|jpeg|webp|gif);base64,/.test(i) ? i : null);
+const shortName = (n) => [...String(n || '').slice(0, 400)].slice(0, 100).join('').replace(/\p{Surrogate}/gu, ''); // (one that's megabytes would be drawn at each start)
+let servers = store.get('wf-servers', []).filter((s) => s.at !== LEAVING).map((s) => ({ ...s, name: shortName(s.name), icon: iconOk(s.icon) }));
 const saveServers = () => {
   // (No room to keep it: it's right until the page closes, and being connected goes on.)
   try { store.set('wf-servers', servers); } catch (e) { console.warn('[servers] not saved', e); }
@@ -284,8 +287,9 @@ function forget(id) {
   const f = store.get('wf-forgotten', []).filter(([x]) => x !== id);
   // (Another device's clock may be ahead.)
   f.push([id, Math.max(Date.now(), listedAt(servers.find((s) => s.id === id)) + 1)]);
-  store.set('wf-forgotten', f);
   servers = servers.filter((s) => s.id !== id);
+  saveServers(); // (first: it makes room, should there be none)
+  store.set('wf-forgotten', f);
   if (settings.last_server === id) { settings.last_server = null; store.set('wf-settings', settings); }
 }
 /// Servers their owners deleted leave the list. Returns the ones that did.
@@ -365,7 +369,8 @@ function openDm(m) {
     const body = JSON.parse(wf.openDm(key, m.from_id, m.to_id, m.enc));
     m.text = body.t || ''; // (named as in crypto.rs DmBody)
     m.e2e = true;
-    if (m.image && body.k) imageKeys.set(m.image, body.k);
+    // (As in client.rs: one without a key in there isn't the sender's.)
+    if (m.image && body.k && !m.image.startsWith('data:')) imageKeys.set(m.image, body.k); else m.image = null;
   } catch {
     m.text = 'This message could not be decrypted.';
     m.e2e = false;
@@ -376,7 +381,7 @@ function openDm(m) {
 function decrypt(msg) {
   if (msg.t === 'dm') openDm(msg.msg);
   else if (msg.t === 'dm_history') msg.msgs.forEach(openDm);
-  else if (msg.t === 'image' && typeof msg.data === 'string' && msg.data.startsWith('wfe1:')) {
+  else if (msg.t === 'image' && typeof msg.data === 'string' && (msg.data.startsWith('wfe1:') || imageKeys.has(msg.id))) {
     const k = imageKeys.get(msg.id);
     try { msg.data = k ? wf.openImage(k, msg.data) : null; } catch { msg.data = null; }
   }
@@ -414,6 +419,7 @@ function rateFor(own) {
   return Math.max(16, Math.min(256, c?.cap ? Math.min(k, c.cap) : k));
 }
 
+let monitorOn = false; // "hear yourself" in Settings: goes on when the sound is opened again
 let testEngine = null; // the microphone for Settings' meter and tests, while not in voice
 const engine = () => voice || testEngine;
 
@@ -424,12 +430,20 @@ function startStatus() {
 
 async function testStart() {
   if (voice) return voice;
-  if (testEngine) return testEngine;
+  if (testEngine) {
+    // (Still opening, for the meter: a test waits for its microphone.)
+    const was = testEngine;
+    await was.opening?.catch(() => {});
+    if (testEngine === was) return was;
+    if (voice) return voice;
+    throw was.micError || 'The microphone was closed. Try again.';
+  }
   if (!(await voiceSupported())) throw "This browser can't do Watchflame voice. Use Chrome, Edge or Firefox, or the Watchflame app.";
   const t = new Voice({ send: () => {}, getSettings: () => settings });
   testEngine = t;
-  try { await t.start(); } catch (e) { if (testEngine === t) testStop(); else t.stop(); throw e; }
+  try { await (t.opening = t.start()); } catch (e) { if (testEngine === t) testStop(); else t.stop(); throw e; }
   if (t.micError) { testStop(); throw t.micError; }
+  t.setMonitor(monitorOn);
   startStatus();
   return t;
 }
@@ -465,6 +479,7 @@ async function voiceStart() {
   // Stopped (and maybe replaced) while the microphone prompt was open.
   if (voice !== v) { v.stop(); return null; }
   v.setState(selfState.muted, selfState.deafened);
+  v.setMonitor(monitorOn);
   for (const s of idsOf(av()).keys()) v.setVolume(s, volumeFor(s));
   v.setStreamVolume(streamVolume);
   v.setPriority(priority);
@@ -483,15 +498,46 @@ function voiceStop() {
   emit('wf-audio', { level_db: -100, gate_db: -45, transmitting: false, whispering: false, whisper_from: [], speaking: [], rec_state: 0, rec_secs: 0 });
 }
 
+/// Whether you want to be in voice there: what you asked for last. Leaving is quiet at once.
+function wantsVoice(c, msg) {
+  if (msg?.t === 'join_voice') c.wantsVoice = { channel: msg.channel, at: Date.now(), answered: false };
+  else if (msg?.t === 'leave_voice') {
+    c.wantsVoice = null;
+    c.inVoice = false;
+    if (c === av()) voiceStop();
+  }
+}
+
+/// The server says where you are now. Your microphone never goes to one that put you in voice by
+/// itself: false means you never asked for that. (The same rules as Side::moved in client.rs.)
+function voiceMoved(c, to) {
+  const before = c.voiceIn ?? null;
+  c.voiceIn = to ?? null;
+  const w = c.wantsVoice;
+  if (!w) return !(before == null && to != null);
+  const ago = Date.now() - w.at;
+  if (to == null && before != null && w.answered) {
+    if (ago < 15_000) w.answered = false; else c.wantsVoice = null;
+  } else if (to != null && before == null && ago > 120_000) {
+    c.wantsVoice = null;
+    return false;
+  } else if (to != null && to === w.channel) w.answered = true;
+  return true;
+}
+
 /// Follows voice-related server messages: whether you're in voice, who's who.
 function voiceWatch(c, m) {
   const users = m.t === 'welcome' ? m.users : m.t === 'user_joined' || m.t === 'user_updated' ? [m.user] : [];
   for (const u of users || []) if (u?.session != null && u.id) idsOf(c).set(u.session, u.id);
   if (m.t === 'welcome' || m.t === 'channels') c.channels = m.channels;
   if (m.t === 'welcome' || m.t === 'server_info') c.cap = m.max_bitrate || 0;
-  if (m.t === 'user_updated' && m.user.session === c.session) {
-    c.voiceIn = m.user.voice;
-    c.inVoice = m.user.voice != null;
+  // (The page takes all of these for where you are.)
+  const mine = ((m.t === 'user_updated' || m.t === 'user_joined') && m.user.session === c.session) || (m.t === 'user_left' && m.session === c.session);
+  if (mine) {
+    const to = m.user?.voice ?? null;
+    if (!voiceMoved(c, to)) try { c.ws.send(JSON.stringify({ t: 'leave_voice' })); } catch {}
+    if (m.t === 'user_left') c.wantsVoice = null;
+    c.inVoice = to != null && !!c.wantsVoice;
     // Only the connection that has the audio (a call, else the server) starts or stops it.
     if (c === av()) {
       if (c.inVoice) voiceStart().catch((e) => emit('wf-msg', { t: 'notice', text: String(e) }));
@@ -675,6 +721,7 @@ async function callSend({ msg }) {
   if (msg?.t === 'join_voice') await voiceStart();
   // Hung up while the microphone prompt was open: don't join whatever call is current now.
   if (call !== c) return;
+  wantsVoice(c, msg);
   call.ws.send(JSON.stringify(msg));
 }
 
@@ -790,6 +837,7 @@ function closeConn() {
 /// Reaches a server through the pipe and says hello; resolves once welcomed.
 async function openServer(inv, password, again = false) {
   const { ws, device, server, streams } = await pipe(inv.id, 'server', again);
+  const said = statusNow();
   ws.send(JSON.stringify({
     t: 'hello', version: PROTOCOL_VERSION, name: settings.display_name || settings.account || 'Player',
     password: password || null, invite: inv.code, features: FEATURES, features2: FEATURES2,
@@ -807,7 +855,7 @@ async function openServer(inv, password, again = false) {
   if (first.t !== 'welcome') { ws.close(); throw 'Unexpected reply from server'; }
   // A server is its key: one claiming another's id (to take over that entry in your list) is refused.
   if (first.server_id !== server) { ws.close(); throw "That server gave a false identity, so Watchflame didn't connect."; }
-  return { ws, server, streams, first };
+  return { ws, server, streams, first, said };
 }
 
 /// `auto`: getting back to it by itself, rather than you choosing it.
@@ -818,7 +866,7 @@ async function connect({ target, password, auto }) {
   else inv = decodeInvite(target);
   const g = ++gen;
   closeConn();
-  const { ws, server, streams, first } = await openServer(inv, password, !!auto);
+  const { ws, server, streams, first, said } = await openServer(inv, password, !!auto);
   if (g !== gen) { ws.close(); throw 'Canceled.'; }
   const c = { ws, server, session: first.session, features: first.features || 0, features2: first.features2 || 0, pings: [], sent: new Map(), n: 0, inVoice: false };
   c.mux = streams ? new Mux(ws, (st) => onServerStream(c, st), streams > 1) : null;
@@ -846,6 +894,8 @@ async function connect({ target, password, auto }) {
       }
       return;
     }
+    // (Holes in a list, which no Watchflame server sends, would stop whole screens from drawing.)
+    for (const k in m) if (Array.isArray(m[k]) && m[k].includes(null)) m[k] = m[k].filter((x) => x !== null);
     voiceWatch(c, m);
     if (m.t === 'net_stats') {
       // The server only sees the VPS's leg of a browser's link: your own row gets
@@ -856,7 +906,7 @@ async function connect({ target, password, auto }) {
     }
     if (m.t === 'server_info') {
       const s = servers.find((x) => x.id === c.server);
-      if (s) { s.name = m.name; s.icon = m.icon ?? null; saveServers(); }
+      if (s) { s.name = shortName(m.name); s.icon = iconOk(m.icon); saveServers(); }
     }
     emit('wf-msg', decrypt(m));
     if (m.t === 'kicked') { closeConn(); emit('wf-disconnected', { reason: m.reason, retry: !!m.retry }); }
@@ -869,12 +919,12 @@ async function connect({ target, password, auto }) {
   if (first.pong) c.timer = keepAsking(ws, 5000, 3, () => { const n = ++c.n; c.sent.set(n, performance.now()); send({ t: 'ping', n }); });
   // The microphone and headphones as you have them now (it only knows a fresh connection).
   if (selfState.muted || selfState.deafened) ws.send(JSON.stringify({ t: 'set_state', muted: selfState.muted, deafened: selfState.deafened }));
-  if (away) sendStatus();
+  if (away || said !== statusNow()) sendStatus(); // (or picked while it was connecting)
   // Remember it, newest first. (Only joining it yourself counts as newer than having
   // forgotten it on another device; see `connect` in the app's main.rs.)
   const at = (auto && listedAt(servers.find((s) => s.id === first.server_id))) || Date.now();
   servers = servers.filter((s) => s.id !== first.server_id);
-  servers.unshift({ id: first.server_id, name: first.server_name || inv.name || 'Server', addr: { id: first.server_id, addrs: [] }, last_used: Date.now(), at, icon: first.icon ?? null, dedicated: !!first.dedicated, mine: first.role === 'owner' });
+  servers.unshift({ id: first.server_id, name: shortName(first.server_name || inv.name) || 'Server', addr: { id: first.server_id, addrs: [] }, last_used: Date.now(), at, icon: iconOk(first.icon), dedicated: !!first.dedicated, mine: first.role === 'owner' });
   saveServers();
   settings.last_server = first.server_id;
   try { store.set('wf-settings', settings); } catch (e) { console.warn('[settings] not saved', e); }
@@ -883,6 +933,7 @@ async function connect({ target, password, auto }) {
 
 function send(msg) {
   if (!conn) throw 'Not connected';
+  wantsVoice(conn, msg);
   conn.ws.send(JSON.stringify(msg));
 }
 
@@ -1084,6 +1135,7 @@ function setAway(on) {
   emit('wf-away', on);
   if (settings.status === 'online' || !settings.status) sendStatus();
 }
+const statusNow = () => JSON.stringify([settings.status || 'online', settings.status_text || '']);
 /// Your status, for the server you're on and (Invisible) your chats.
 function sendStatus() {
   const st = settings.status || 'online';
@@ -1175,6 +1227,20 @@ function wrappedDevice() {
   if (!d) { d = 'web' + [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''); store.set('wf-wrapped-dev', d); }
   return d;
 }
+const wrappedHad = new Map(); // year -> the tally as this tab last read or saved it
+/// `there` with what was added between `had` and `mine`.
+function wrappedAdd(there, had, mine) {
+  const out = Array.isArray(mine) ? [...there] : { ...there };
+  for (const [k, v] of Object.entries(mine)) {
+    const t = there[k];
+    if (k === 'longest') out[k] = (v?.s || 0) > (t?.s || 0) ? v : t ?? v;
+    else if (['v', 'year', 'since'].includes(k)) out[k] = t ?? v;
+    else if (typeof v === 'number') out[k] = (t || 0) + v - (had?.[k] || 0);
+    else if (v && typeof v === 'object') out[k] = wrappedAdd(t || (Array.isArray(v) ? [] : {}), had?.[k] || {}, v);
+    else out[k] = v;
+  }
+  return out;
+}
 const wrappedAt = () => store.get('wf-wrapped-at', {});
 function wrappedParts() {
   const at = wrappedAt();
@@ -1264,8 +1330,13 @@ function openHomeMsg(m) {
   return v;
 }
 
+/// As conv_ok in convo.rs: a chat of two is exactly you and them, so nobody can be added as a reader.
+const convOk = (c) => (c.group ? !c.id.startsWith('d') : c.members.length === 2 && c.members.includes(myId()) && c.id === wf.dmId(c.members[0], c.members[1]));
+
 /// As the app's home_event_json: opens messages, keeps member lists current.
 function homeEvent(ev) {
+  if (ev.t === 'welcome') ev.convs = (ev.convs || []).filter(convOk);
+  else if (ev.t === 'conv' && !convOk(ev.conv)) return { t: 'ignored' };
   if (ev.t === 'welcome') { homeConvs.clear(); for (const c of ev.convs || []) homeConvs.set(c.id, c); }
   else if (ev.t === 'conv') homeConvs.set(ev.conv.id, ev.conv);
   else if (ev.t === 'conv_gone') homeConvs.delete(ev.id);
@@ -1275,7 +1346,7 @@ function homeEvent(ev) {
     // The editor is the sender: try each member until one opens it.
     for (const from of homeConvs.get(ev.conv)?.members || []) {
       const v = openHomeMsg({ id: ev.id, conv: ev.conv, from, ts: 0, body: ev.body });
-      if (!v.bad) return { t: 'edited', conv: ev.conv, id: ev.id, text: v.text, image: v.image ?? null, edited: ev.edited };
+      if (!v.bad) return { t: 'edited', conv: ev.conv, id: ev.id, from, text: v.text, image: v.image ?? null, edited: ev.edited };
     }
     return { t: 'edited', conv: ev.conv, id: ev.id, bad: true, edited: ev.edited };
   }
@@ -1336,7 +1407,8 @@ async function homeConnect({ host }) {
   homeClose();
   const { ws, device, server, streams } = await pipe(host, 'home');
   if (g !== homeGen) { ws.close(); throw 'Canceled.'; }
-  ws.send(JSON.stringify({ version: 1, user: myId(), sig: wf.deviceSig(key, server, device), device: thisDevice(), hidden: settings.status === 'invisible' }));
+  const hidden = settings.status === 'invisible';
+  ws.send(JSON.stringify({ version: 1, user: myId(), sig: wf.deviceSig(key, server, device), device: thisDevice(), hidden }));
   const first = await new Promise((resolve, reject) => {
     const stop = patient(ws, 15000, () => { ws.close(); reject('The conversations server did not answer.'); });
     ws.onmessage = (e) => { if (typeof e.data !== 'string') return; stop(); try { resolve(JSON.parse(e.data)); } catch { reject('Unexpected answer.'); } };
@@ -1360,6 +1432,8 @@ async function homeConnect({ host }) {
   };
   // Keeps the connection from looking idle.
   me.timer = keepAsking(ws, 25000, 2, () => { try { ws.send(JSON.stringify({ t: 'ping', n: ++me.n })); } catch {} });
+  // Picked while it was connecting: the hello had the one before.
+  if (hidden !== (settings.status === 'invisible')) sendStatus();
 }
 
 function homeSend(req) {
@@ -1456,12 +1530,19 @@ async function earlyNo(s) {
   let m;
   try { m = await s.readMsg(2000); } catch { return; }
   if (m?.t === 'failed') throw m.reason;
+  if (m?.t === 'err') throw m.message; // (a chat's file)
+}
+/// Sends a piece; if it was refused, says why.
+async function sendPiece(s, b) {
+  await earlyNo(s);
+  try { await s.write(b); } catch (e) { await earlyNo(s); throw e; }
+  await earlyNo(s);
 }
 async function uploadChunk(data, opts) {
   const [t, u] = upOf(opts);
   const b = bytesOf(data);
   if (u.done + b.length > u.total) throw 'More data than the file\'s size.';
-  try { await earlyNo(u.s); await u.s.write(b); await earlyNo(u.s); }
+  try { await sendPiece(u.s, b); }
   catch (e) { uploads.delete(t); u.s.reset(); throw e; }
   u.done += b.length;
   xfer(u.tag, u.done, u.total);
@@ -1562,7 +1643,7 @@ async function homeUploadChunk(data, opts) {
   try {
     // Keep the last piece back until the end (it may be the short one).
     while (all.length - at > FILE_CHUNK || (all.length - at === FILE_CHUNK && u.done < u.total)) {
-      await u.s.write(u.seal.seal(all.subarray(at, at + FILE_CHUNK)));
+      await sendPiece(u.s, u.seal.seal(all.subarray(at, at + FILE_CHUNK)));
       at += FILE_CHUNK;
     }
   } catch (e) { uploads.delete(t); u.s.reset(); throw e; }
@@ -1572,11 +1653,15 @@ async function homeUploadChunk(data, opts) {
 async function homeUploadFinish({ token: t, conv, name, text, replyTo }) {
   const u = uploads.get(t);
   if (!u) throw 'That upload was canceled.';
-  uploads.delete(t);
-  if (u.done !== u.total) { u.s.reset(); throw 'The file was cut short.'; }
-  await u.s.write(u.seal.seal(u.buf));
-  u.s.finish();
-  const m = await u.s.readMsg(120000).catch(() => { throw "The server didn't confirm the upload."; });
+  if (u.done !== u.total) { uploads.delete(t); u.s.reset(); throw 'The file was cut short.'; }
+  // (It stays in the list until the host has it all: canceling takes it out, and then it isn't sent.)
+  let m, still;
+  try {
+    try { await u.s.write(u.seal.seal(u.buf)); } catch (e) { await earlyNo(u.s); throw e; }
+    u.s.finish();
+    m = await u.s.readMsg(120000).catch(() => { throw "The server didn't confirm the upload."; });
+  } finally { still = uploads.delete(t); }
+  if (!still) throw 'That upload was canceled.';
   if (m.t !== 'ok') throw m.message || 'Unexpected answer from the server.';
   const clean = [...String(name)].filter((ch) => ch >= ' ').slice(0, 200).join('');
   const body = sealHome(conv, { t: text || '', img: null, f: { name: clean, size: u.total, key: u.seal.key } });
@@ -1680,13 +1765,11 @@ const commands = {
     // A different microphone, speakers or cleanup: open the audio again.
     const reopen = ['input_device', 'output_device', 'echo_cancellation', 'auto_gain', 'noise'].some((k) => old[k] !== settings[k]);
     if (reopen && voice) {
-      const st = selfState;
       // A recording can't go on through that: it's finished, and the page is told.
       if (voice.recorder) { pendingRec = voice.recordStop(); emit('wf-rec-failed', null); }
       voice.stop();
       voice = null;
       await voiceStart().catch((e) => emit('wf-msg', { t: 'notice', text: String(e) }));
-      voice?.setState(st.muted, st.deafened);
     } else if (reopen && testEngine) {
       testStop();
       await testStart().catch(() => {});
@@ -1696,15 +1779,15 @@ const commands = {
   list_devices: () => listDevices(),
   web_settings: async ({ open }) => {
     // Settings' sound meter: only if the microphone is already allowed (no surprise prompt).
-    if (!open) { if (!voice) testStop(); return; }
+    if (!open) { monitorOn = false; if (!voice) testStop(); return; }
     try {
-      const p = await navigator.permissions?.query({ name: 'microphone' });
-      if (p?.state === 'granted') await testStart();
+      if (await micAllowed() === true) await testStart();
     } catch { /* no meter */ }
   },
   mic_test: async ({ on }) => {
+    monitorOn = on;
     if (!on) { engine()?.setMonitor(false); return; }
-    (await testStart()).setMonitor(true);
+    try { (await testStart()).setMonitor(monitorOn); } catch (e) { monitorOn = false; throw e; }
   },
   record_test: async ({ action }) => {
     const e = action === 'start' ? await testStart() : engine();
@@ -1876,7 +1959,11 @@ const commands = {
   plus_tip: ({ host, cents }) => openStripe(host, { op: 'tip', cents }),
   lan_servers: () => [],
   usage_ping: () => null,
-  wrapped_load: ({ year }) => localStorage.getItem(`wf-wrapped-${year}`) || localStorage.getItem('wf-wrapped'),
+  wrapped_load: ({ year }) => {
+    const text = localStorage.getItem(`wf-wrapped-${year}`) || localStorage.getItem('wf-wrapped');
+    wrappedHad.set(year, text);
+    return text;
+  },
   upload_begin: uploadBegin,
   upload_chunk: uploadChunk,
   upload_finish: uploadFinish,
@@ -1910,7 +1997,13 @@ const commands = {
   wrapped_others: ({ year }) => Object.values(store.get('wf-wrapped-others', {})[year] || {}),
   wrapped_save: ({ year, data }) => {
     if (startingOver) return;
-    keep(`wf-wrapped-${year}`, data);
+    // Another tab may have counted meanwhile: only what this one counted since is added.
+    const now = localStorage.getItem(`wf-wrapped-${year}`);
+    const had = wrappedHad.get(year);
+    let all = data;
+    if (now && now !== had) try { all = JSON.stringify(wrappedAdd(JSON.parse(now), JSON.parse(had || 'null') || {}, JSON.parse(data))); } catch {}
+    keep(`wf-wrapped-${year}`, all);
+    wrappedHad.set(year, data);
     store.set('wf-wrapped-at', { ...wrappedAt(), [year]: Date.now() });
   },
   save_text: async ({ name, text }) => { await saveBlob(new Blob([text]), name); return name; },
@@ -1950,6 +2043,8 @@ export async function start() {
   window.WF_WEB = true;
   if (window.WfNative) {
     window.WF_SHELL = 'android';
+    // The app says whether it has the microphone, each time it comes into sight.
+    window.wfMic = (ok) => { window.WF_MIC = ok; if (ok && voice?.onSeen && !voice.stream) voice.micBack(); }; // (onSeen: it's past opening it itself)
     // In voice the web view is told it's in sight while the phone is locked (or it would be
     // frozen): the app says how it really is.
     const shown = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState').get;
