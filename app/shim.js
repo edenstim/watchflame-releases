@@ -8,7 +8,7 @@ import { Mux } from './streams.js';
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
 // (The phone declines a call there when its app is closed.)
 window.WF_DECLINE = GATEWAY.replace(/^ws/, 'http').replace(/\/web$/, '/decline');
-export const VERSION = '0.1.158';
+export const VERSION = '0.1.159';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -59,11 +59,10 @@ window.addEventListener('storage', (e) => { if ((e.key === 'wf-key' || e.key ===
 // Saving here with the old ones would undo them, everywhere.
 window.addEventListener('storage', (e) => {
   if (e.key !== 'wf-settings' || !e.newValue) return;
-  const { status, status_text } = settings;
   try { settings = { ...settings, ...JSON.parse(e.newValue), last_server: settings.last_server }; } catch { return; }
   emit('wf-settings', settings);
   // Invisible has to be so on every connection, or you're still seen on this tab's.
-  if (settings.status !== status || settings.status_text !== status_text) sendStatus();
+  if (statusNow() !== saidStatus) sendStatus();
 });
 // Browsers only let a page ask to show notifications after a click.
 let askNotify = false;
@@ -107,7 +106,7 @@ const DEFAULTS = {
   display_name: '', account: null, input_device: null, output_device: null, mode: 'voice_activity',
   ptt_key: { kind: 'key', value: 'CapsLock' }, ptt_release_ms: 150, mute_key: null, deafen_key: null,
   vad_threshold_db: -45, vad_auto: true, noise: 'ai', echo_cancellation: true, auto_gain: true,
-  input_gain_db: 0, output_volume: 1, bitrate_kbps: 64, jitter_frames: 2, status: 'online', status_text: null,
+  input_gain_db: 0, output_volume: 1, bitrate_kbps: 64, jitter_frames: 2, status: 'online', status_text: null, status_at: 0, status_ring: false,
   user_volumes: {},
 };
 let settings = { ...DEFAULTS, ...store.get('wf-settings', {}) };
@@ -1078,6 +1077,7 @@ async function passkeySignin({ host }) {
 
 function finishSignin(user, k, list) {
   const next = { ...settings, account: user };
+  if (settings.account && settings.account !== user) Object.assign(next, { status: 'online', status_text: null, status_at: 0, status_ring: false });
   if (!next.display_name || next.display_name === 'Player') next.display_name = user;
   const theirs = (list || []).filter((s) => !s.removed).map((s) => ({ id: s.id, name: s.name, addr: { id: s.id, addrs: [] }, last_used: s.at, icon: s.icon || null, dedicated: !!s.dedicated, mine: !!s.mine }));
   // All of it or none: a new key with the old account's id couldn't connect to anything.
@@ -1122,7 +1122,8 @@ function saveSettings(s) {
   store.set('wf-settings', settings);
   if (settings.display_name !== old.display_name || settings.avatar !== old.avatar) sendProfile(settings.display_name !== old.display_name, settings.avatar !== old.avatar);
   if (settings.name_color !== old.name_color) sendPlus();
-  if (settings.status !== old.status || settings.status_text !== old.status_text) sendStatus();
+  // (Another tab may have saved it already: what counts is what this one's connections heard.)
+  if (statusNow() !== saidStatus) sendStatus();
 }
 /// Your new name or picture, for the server you're on.
 function sendProfile(name, pic) {
@@ -1143,9 +1144,11 @@ function setAway(on) {
   if (settings.status === 'online' || !settings.status) sendStatus();
 }
 const statusNow = () => JSON.stringify([settings.status || 'online', settings.status_text || '']);
+let saidStatus = null;
 /// Your status, for the server you're on and (Invisible) your chats.
 function sendStatus() {
   const st = settings.status || 'online';
+  saidStatus = statusNow();
   try { if (home) home.ws.send(JSON.stringify({ t: 'invisible', on: st === 'invisible' })); } catch {}
   try { if (conn && conn.features & 64) send({ t: 'set_status', status: st === 'online' && away ? 'idle' : st, text: settings.status_text || null }); } catch {}
 }
@@ -1415,7 +1418,7 @@ async function homeConnect({ host }) {
   const { ws, device, server, streams } = await pipe(host, 'home');
   if (g !== homeGen) { ws.close(); throw 'Canceled.'; }
   const hidden = settings.status === 'invisible';
-  ws.send(JSON.stringify({ version: 1, user: myId(), sig: wf.deviceSig(key, server, device), device: thisDevice(), hidden }));
+  ws.send(JSON.stringify({ version: 1, user: myId(), sig: wf.deviceSig(key, server, device), device: thisDevice(), hidden, follows: true }));
   const first = await new Promise((resolve, reject) => {
     const stop = patient(ws, 15000, () => { ws.close(); reject('The conversations server did not answer.'); });
     ws.onmessage = (e) => { if (typeof e.data !== 'string') return; stop(); try { resolve(JSON.parse(e.data)); } catch { reject('Unexpected answer.'); } };
