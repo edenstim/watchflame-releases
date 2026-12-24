@@ -6,7 +6,9 @@ import { Voice, micAllowed, voiceSupported, listDevices, MOUSE_BUTTON, encodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.156';
+// (The phone declines a call there when its app is closed.)
+window.WF_DECLINE = GATEWAY.replace(/^ws/, 'http').replace(/\/web$/, '/decline');
+export const VERSION = '0.1.157';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -979,10 +981,14 @@ function forgetPasskey(id) {
   try { PublicKeyCredential.signalUnknownCredential?.({ rpId: rpId(), credentialId: id })?.catch?.(() => {}); } catch {}
 }
 
-async function passkeyAdd({ host, name }) {
+async function passkeyAdd({ host, name, password }) {
   if (!settings.account || !key) throw 'Sign in to your Watchflame account first.';
   if (!window.PublicKeyCredential) throw "This browser can't use passkeys.";
   const user = settings.account;
+  let old;
+  try { [old] = wf.passwordKeys(user, password); } catch { throw "That isn't your current password."; }
+  // (Asked first: a passkey made for nothing would stay in your store.)
+  await mgr(host, { op: 'password_check', auth: old });
   const prf = { prf: { eval: { first: PRF_SALT } } };
   // Passkeys already on the account: the browser skips a store that has one of them.
   const have = await passkeyList({ host }).catch(() => []);
@@ -1019,7 +1025,7 @@ async function passkeyAdd({ host, name }) {
     const alg = cred.response.getPublicKeyAlgorithm?.();
     if (!pk || alg == null) throw 'This browser is too old for passkeys here. Update it and try again.';
     const blob = wf.lockKey(await prfLock(out), user, key);
-    const r = await mgr(host, { op: 'passkey_add', id: b64u(cred.rawId), name: name || '', public_key: btoa(String.fromCharCode(...new Uint8Array(pk))), alg, blob });
+    const r = await mgr(host, { op: 'passkey_add', id: b64u(cred.rawId), name: name || '', public_key: btoa(String.fromCharCode(...new Uint8Array(pk))), alg, blob, old });
     return r.list || [];
   } catch (e) {
     forgetPasskey(b64u(cred.rawId));
@@ -1864,11 +1870,13 @@ const commands = {
   passkey_remove: passkeyRemove,
   account_signup: signup,
   account_recover: recover,
-  account_change_password: async ({ host, password }) => {
+  account_change_password: async ({ host, old, password }) => {
     const user = settings.account;
     if (!user) throw 'Sign in first.';
+    let was;
+    try { [was] = wf.passwordKeys(user, old); } catch { throw "That isn't your current password."; }
     const [auth, lock] = wf.passwordKeys(user, password);
-    await mgr(host, { op: 'change_password', auth, blob: wf.lockKey(lock, user, key) });
+    await mgr(host, { op: 'change_password', old: was, auth, blob: wf.lockKey(lock, user, key) });
   },
   account_devices: async ({ host, out }) => (await mgr(host, out ? { op: 'device_out', id: out === 'all' ? null : out } : { op: 'devices' })).list || [],
   account_signout: () => {
