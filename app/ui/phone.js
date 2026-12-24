@@ -312,6 +312,7 @@
   }
   // The phone app keeps voice going in the background while it knows you're in it.
   let told = null;
+  let taking = null; // the call being answered from outside the page
   // A dropped connection isn't leaving voice: once the phone stops keeping the app awake,
   // Android doesn't let it start again from the background. So it goes on while the app
   // reconnects (up to 10 minutes) and for the moment until you're back in the channel.
@@ -323,7 +324,8 @@
     const v = me()?.voice;
     const now = Date.now();
     // (A call still connecting counts: the phone may be locked before it's through.)
-    const call = S.call?.conv || H.dialing || H.callConnecting || H.callBack?.conv;
+    // (So does one being answered in place of the one you're in.)
+    const call = S.call?.conv || H.dialing || H.callConnecting || H.callBack?.conv || (told != null && taking);
     if (call || (S.conn && v != null)) {
       droppedAt = holdUntil = 0;
       lastKey = call || `${S.conn.serverId || S.conn.serverName} ${v}`;
@@ -337,10 +339,17 @@
     }
     return now < holdUntil ? lastLabel : null;
   }
+  /// How the call stands, for the phone's own call screen ('': in a voice channel).
+  function callState() {
+    if (S.call) return S.call.met || callOthers() || S.call.by !== S.myId ? 'on' : 'ring';
+    if (H.callBack) return 'back';
+    if (taking) return 'join';
+    return H.dialing || H.calls.get(H.callConnecting)?.by === S.myId ? 'ring' : H.callConnecting ? 'join' : '';
+  }
   function tellShell() {
     if (!window.WF_SHELL || !S.settings) return;
     const label = voiceLabel();
-    const now = JSON.stringify({ t: 'voice', label, key: lastKey, muted: !!(S.muted || S.deafened) });
+    const now = JSON.stringify({ t: 'voice', label, key: lastKey, muted: !!(S.muted || S.deafened), call: label == null ? '' : callState() });
     if (now === told || (label == null && told == null)) return;
     told = label == null ? null : now;
     window.WfNative.postMessage(now);
@@ -418,15 +427,62 @@
         toOpen = null;
       }
     }, 500);
+    // Answered or declined outside the page (its notification, or the call screen on the lock
+    // screen): done once the chats are connected.
+    let press = null;
+    window.wfCall = (conv, what) => { press = { conv, what, until: Date.now() + 30_000 }; window.wfWake(); };
+    setInterval(async () => {
+      const p = press;
+      if (!p) return;
+      const over = Date.now() > p.until;
+      if (!over && (!H.on || !S.settings?.account)) {
+        // (The connection turned out to be dead: a new one at once.)
+        if (p.on) { p.on = false; p.none = 0; comeBack(); }
+        return;
+      }
+      p.on = true;
+      const { conv } = p;
+      const rings = H.ring?.conv === conv;
+      if (!over && !rings && !H.calls.has(conv)) {
+        p.none ||= Date.now();
+        if (Date.now() - p.none < 5000) return; // (it may still be on its way)
+      }
+      press = null;
+      const gone = () => { if (taking === conv) taking = null; window.WfNative.postMessage(JSON.stringify({ t: 'call_gone', conv })); };
+      if (p.what === 'decline') {
+        if (!over && (rings || H.calls.has(conv))) homeReq({ t: 'call_decline', conv });
+        if (rings) hideRing();
+      } else if (over) gone();
+      else if (S.call?.conv !== conv && H.callConnecting !== conv) {
+        // (Nobody can be asked on the lock screen: answering ends the call you're in.)
+        taking = conv;
+        if (S.call || H.callConnecting || H.dialing || H.callBack) await hangUp();
+        if (H.ring?.conv === conv) answerRing(); else if (H.calls.has(conv)) askCall(conv, H.calls.get(conv).started); else return gone();
+        for (let i = 0; i < 40 && taking === conv && H.callConnecting !== conv && S.call?.conv !== conv; i++) {
+          if (!H.on && Date.now() < p.until) { // cut off meanwhile: again once it's back
+            H.callWant = taking = null;
+            press ||= { conv, what: 'answer', until: p.until, on: true };
+            return;
+          }
+          if (H.callWant !== conv) return gone(); // over, or it didn't work
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        if (H.callConnecting !== conv && S.call?.conv !== conv) {
+          if (H.callWant === conv) H.callWant = null;
+          return gone();
+        }
+        if (taking === conv) taking = null;
+      }
+    }, 250);
     window.WfNative.postMessage(JSON.stringify({ t: 'opened' }));
   }
   // Looking at it again: whatever dropped meanwhile comes back now, not at the next retry.
   // (A moment later: tries that got stuck meanwhile are given up first, in web/shim.js.)
-  const wake = () => setTimeout(() => {
-    if (document.hidden) return;
+  const comeBack = () => {
     if (S.reconnect) { S.reconnect.attempt = 0; tryReconnect(); }
     if (!H.on && S.settings?.account) { H.retry = 0; clearTimeout(H.retryTimer); homeConnect(); }
-  }, 60);
+  };
+  const wake = () => setTimeout(() => { if (!document.hidden) comeBack(); }, 60);
   let goneAt = 0;
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { goneAt ||= Date.now(); return; }
@@ -437,6 +493,14 @@
     if (S.reconnect) renderReconnect();
   });
   window.addEventListener('online', wake);
+  // A call rings while the phone is locked: nobody sees the page, but it's needed at once.
+  let calledAt = 0;
+  window.wfWake = () => {
+    if (!document.hidden || Date.now() - calledAt < 8000) return;
+    calledAt = Date.now();
+    window.wfCheck?.();
+    setTimeout(comeBack, 60);
+  };
   PHONE.addEventListener('change', apply);
   setInterval(paintStrip, 400);
   apply();
