@@ -1816,7 +1816,7 @@ function openNotifySettings() {
 // Notifications: a short chime and, when Watchflame isn't in front, a Windows pop-up.
 let audioCtx = null;
 // (`H.quiet`: a PC of yours is on it, and keeps this phone quiet.)
-const dnd = () => S.settings?.status === 'dnd' || (!!window.WF_SHELL && !!H.quiet);
+const dnd = () => (S.settings?.status === 'dnd' && !(window.WF_SHELL && S.settings.status_ring)) || (!!window.WF_SHELL && !!H.quiet);
 /// A Windows notification, unless you're on Do Not Disturb.
 function popUp(n) {
   if (!dnd()) invoke('notify', n).catch(() => {});
@@ -1966,8 +1966,13 @@ function myStatus() {
   return s === 'online' && S.away ? 'idle' : s;
 }
 async function setStatus(status, text) {
+  const was = { ...S.settings };
   S.settings.status = status;
   if (text !== undefined) S.settings.status_text = text || null;
+  // (Only another custom line: phones go on as they were.)
+  if (text === undefined || status !== was.status) S.settings.status_ring = pickRing(status);
+  if (S.settings.account) { S.settings.status_at = Math.max(Date.now(), (S.settings.status_at || 0) + 1); tellStatus(0); }
+  settingsNews?.(was, S.settings);
   try { await invoke('save_settings', { settings: S.settings }); } catch (e) { toast(errText(e), true); }
   renderMe();
   if (S.showMembers && S.conn) renderMembers();
@@ -1976,7 +1981,7 @@ function statusMenu(e) {
   e.stopPropagation();
   const item = (st, hint) => ctxBtn(h('span', {}, h('span', { class: `sdot ${st}` }), ` ${STATUS_LABEL[st]}`, hint ? h('div', { class: 'muted small' }, hint) : null), () => setStatus(st));
   showCtx(e, [
-    h('div', { class: 'menu-label' }, 'Status'),
+    h('div', { class: 'menu-label' }, H.follows ? 'Status on all your devices' : 'Status'),
     item('online'),
     item('idle'),
     item('dnd', 'No notification pop-ups or sounds'),
@@ -1987,6 +1992,9 @@ function statusMenu(e) {
     }),
   ]);
 }
+// Someone here on several devices is as they are on the one they're using.
+const HERE = { offline: 0, idle: 1 };
+const hereMost = (a, b) => (!a || (HERE[b.status] ?? 2) > (HERE[a.status] ?? 2) ? b : a);
 // The presence dot class for someone: on / idle / dnd / (offline).
 function presClass(u) {
   if (!u) return '';
@@ -2143,7 +2151,7 @@ function renderMembers() {
   box.innerHTML = '';
   if (localStorage.getItem('wf-now-playing') !== '0') { const np = playingNow(); if (np) box.append(np); }
   const online = new Map();
-  for (const u of S.conn.users.values()) if (u.status !== 'offline' || u.id === S.myId) online.set(u.id, u);
+  for (const u of S.conn.users.values()) if (u.status !== 'offline' || u.id === S.myId) online.set(u.id, hereMost(online.get(u.id), u));
   const all = new Map(S.roster.map((m) => [m.id, m]));
   for (const u of online.values()) if (!all.has(u.id)) all.set(u.id, { id: u.id, name: u.name, role: u.role, moderator: u.moderator });
   const rankOf = (m) => ({ owner: 0, admin: 1 })[m.role] ?? (m.moderator ? 2 : 3);
@@ -2671,6 +2679,9 @@ function openNetDetails() {
 /// Connects. What the server sends right after its welcome (events, emoji, sounds…)
 /// can arrive before the welcome itself is handled: it waits, and onWelcome plays it after.
 async function connectInvoke(args) {
+  const asked = S.connecting;
+  await statusKnown();
+  if (S.connecting !== asked) throw 'Canceled.'; // (left again meanwhile: nothing to disconnect yet)
   const mine = S.preWelcome = [];
   try {
     return await invoke('connect', args);
@@ -2822,6 +2833,7 @@ async function disconnect() {
   if (S.reconnect) cancelReconnect(false);
   sentLost(); // (what only just went out may not have arrived: looked at when you're back there)
   endScreens();
+  S.connecting = false; // (one still on its way in ends too)
   await invoke('disconnect');
   S.conn = null;
   S.textChannel = null;
@@ -6286,7 +6298,7 @@ async function openSettings() {
     // (Kept on this PC: another one may do otherwise.)
     $('#s-dnd-phone-row', m).hidden = !s.account || !!window.WF_SHELL;
     $('#s-dnd-phone', m).checked = localStorage.getItem('wf-dnd-phone') !== '0';
-    $('#s-dnd-phone', m).onchange = (e) => { if (e.target.checked) localStorage.removeItem('wf-dnd-phone'); else localStorage.setItem('wf-dnd-phone', '0'); };
+    $('#s-dnd-phone', m).onchange = (e) => { if (e.target.checked) localStorage.removeItem('wf-dnd-phone'); else localStorage.setItem('wf-dnd-phone', '0'); if (S.settings.status === 'dnd') setStatus('dnd'); };
     $('#s-game', m).checked = s.show_game !== false;
     $('#s-game', m).onchange = (e) => { s.show_game = e.target.checked; save(); };
     $('#s-ring', m).value = ringPrefs().sound;
