@@ -141,12 +141,71 @@ function tellLooking() {
   invoke('home_req', { req: { t: 'looking', on } }).catch(() => {});
 }
 setInterval(tellLooking, 1000);
+/// The status you pick counts on all your devices: the account server passes it on.
+/// (`status_at`: picked here, and not known there yet.)
+const pickRing = (status) => status === 'dnd' && !window.WF_SHELL && localStorage.getItem('wf-dnd-phone') === '0'; // (Settings says whether your phone may still ring)
+function tellStatus(ago) {
+  const s = S.settings;
+  const req = { t: 'status', status: s.status || 'online', text: s.status_text || null, ring: !!s.status_ring, ago: ago ?? Math.max(0, Date.now() - s.status_at), n: s.status_at };
+  invoke('home_req', { req }).catch(() => {});
+}
+// (Asked again if it didn't get there.)
+setInterval(() => { if (H.on && H.follows && S.settings?.status_at) tellStatus(); }, 5000);
+/// Joining a server: a moment to hear of a status picked on another device meanwhile (this one
+/// may have been off or asleep), or someone Invisible is seen coming online here first.
+/// (Not when a call or voice channel broke off: that's to be back at once.)
+async function statusKnown() {
+  const from = Date.now();
+  if (!S.settings?.account || H.goneOut || H.follows === false || from - (H.statusAt || 0) < 10_000 || S.reconnect?.voice != null) return;
+  let asked = false;
+  while ((H.statusAt || 0) < from && H.follows !== false && Date.now() - from < 1500) {
+    if (H.on && !asked) { asked = true; invoke('home_req', { req: { t: 'status', status: '' } }).catch(() => {}); }
+    if (!H.on) {
+      asked = false;
+      if (!H.connecting && from !== H.statusTry) { H.statusTry = from; clearTimeout(H.retryTimer); homeConnect(); }
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+/// How it stands on the account server when this device connects.
+function meetStatus(p) {
+  H.follows = !!p;
+  if (!p) return; // (a server from before this)
+  const s = S.settings;
+  if (s.status_at) return tellStatus(); // (it answers with the newest: known then)
+  H.statusAt = Date.now();
+  if (p.at) takeStatus(p);
+  // Never picked since devices follow each other: the one set here counts, unless another came first.
+  else if ((s.status || 'online') !== 'online' || s.status_text) { s.status_at = 1; s.status_ring = pickRing(s.status); tellStatus(); }
+}
+/// (`re`: the pick it answers. While one of yours is on its way, only that counts.)
+function onStatus(p, re) {
+  if (S.settings.status_at && S.settings.status_at !== re) return;
+  H.statusAt = Date.now();
+  if (p.at) takeStatus(p);
+}
+function takeStatus(p) {
+  const was = { ...S.settings };
+  const s = S.settings;
+  s.status = p.status;
+  s.status_text = p.text || null;
+  s.status_ring = !!p.ring;
+  s.status_at = 0;
+  if (['status', 'status_text', 'status_ring', 'status_at'].every((k) => (was[k] || null) === (s[k] || null))) return;
+  settingsNews?.(was, s);
+  invoke('save_settings', { settings: s }).catch((e) => toast(errText(e), true));
+  if (was.status !== s.status && dnd() && H.ring) hideRing();
+  renderMe();
+  if (S.showMembers && S.conn) renderMembers();
+  paintPresDots();
+}
 /// Do Not Disturb on this PC: the account server keeps your phones quiet too, for as long as
 /// this one is connected (unless that's turned off in the settings).
 let toldQuiet = false;
 function tellQuiet() {
   if (!H.on) { toldQuiet = false; return; }
-  const on = !window.WF_SHELL && S.settings?.status === 'dnd' && localStorage.getItem('wf-dnd-phone') !== '0';
+  // (A server that keeps your status knows by itself.)
+  const on = !H.follows && !window.WF_SHELL && S.settings?.status === 'dnd' && localStorage.getItem('wf-dnd-phone') !== '0';
   if (on === toldQuiet) return;
   toldQuiet = on;
   invoke('home_req', { req: { t: 'quiet', on } }).catch(() => {});
@@ -180,7 +239,7 @@ const others = (c) => c.members.filter((m) => m !== S.myId);
 // then your account's connection ----------
 function personStatus(id) {
   if (id === S.myId) return presClass({ id });
-  const u = S.conn ? [...S.conn.users.values()].find((x) => x.id === id) : null;
+  const u = S.conn ? [...S.conn.users.values()].filter((x) => x.id === id).reduce(hereMost, null) : null;
   if (u) return presClass(u);
   return H.online.has(id) ? 'on' : '';
 }
@@ -230,9 +289,11 @@ function onHome(ev) {
       H.quiet = ev.on;
       if (ev.on && window.WF_SHELL && H.ring) hideRing();
       return;
+    case 'status': onStatus(ev.status, ev.re); return;
     case 'welcome': {
       H.quiet = !!ev.quiet;
       H.on = true;
+      meetStatus(ev.status);
       toldQuiet = false; // (a new connection: said again)
       tellQuiet();
       // Let in: from now on this is a PC like any other.
