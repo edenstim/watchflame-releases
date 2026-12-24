@@ -168,11 +168,15 @@
   <p class="muted small compare-note">Discord details as of December 2026. Memory measured with both apps open on the same Windows 11 PC; yours will vary. Discord is a trademark of Discord Inc.; Watchflame isn't connected with it.</p>
 </section>
 
-<section id="new" class="new" hidden>
+<section id="new" class="new">
   <h2>What's new</h2>
   <p class="muted">Watchflame updates itself, so you always have the latest.</p>
-  <div class="releases" id="releases"></div>
-  <p class="small"><a href="https://github.com/edenstim/watchflame-releases/releases">Every release</a></p>
+  <div class="releases">
+    <article class="rel"><div class="rel-head"><b>Use it without an account</b><span class="muted small">December 2026</span></div><p>Pick a name, host servers on your own PC, or join friends with an invite link. You can add a free account later and keep everything.</p></article>
+    <article class="rel"><div class="rel-head"><b>Smoother screen sharing</b><span class="muted small">December 2026</span></div><p>Shares now run on your graphics card, and with Plus they go up to 1440p at 60 frames a second.</p></article>
+    <article class="rel"><div class="rel-head"><b>In your browser</b><span class="muted small">December 2026</span></div><p>Chats, voice, calls and screen sharing also work in Chrome, Edge and Firefox, with nothing to install.</p></article>
+    <article class="rel"><div class="rel-head"><b>Five languages</b><span class="muted small">December 2026</span></div><p>Watchflame speaks English, Spanish, Portuguese, French and German, and follows your computer's language.</p></article>
+  </div>
 </section>
 
 <section id="plus" class="plus">
@@ -213,8 +217,8 @@
 </footer>
 
 <script>
-// The newest releases: the download buttons go to the newest installer, and "What's new" lists the latest notes.
-fetch('https://api.github.com/repos/edenstim/watchflame-releases/releases?per_page=10')
+// The download buttons go to the newest installer.
+fetch('https://api.github.com/repos/edenstim/watchflame-releases/releases?per_page=5')
   .then((r) => r.json())
   .then((list) => {
     const rels = (Array.isArray(list) ? list : []).filter((r) => !r.draft && !r.prerelease);
@@ -226,26 +230,6 @@ fetch('https://api.github.com/repos/edenstim/watchflame-releases/releases?per_pa
       const mb = Math.round(a.size / 1048576);
       document.getElementById('dl-note').textContent = `Free · Version ${rel.tag_name.replace(/^v/, '')} · ${mb} MB · Windows 10 and 11 · updates itself`;
     }
-    const box = document.getElementById('releases');
-    for (const r of rels.slice(0, 4)) {
-      const notes = (r.body || '').trim();
-      if (!notes) continue;
-      const card = document.createElement('article');
-      card.className = 'rel';
-      const head = document.createElement('div');
-      head.className = 'rel-head';
-      const v = document.createElement('b');
-      v.textContent = `Version ${r.tag_name.replace(/^v/, '')}`;
-      const d = document.createElement('span');
-      d.className = 'muted small';
-      d.textContent = new Date(r.published_at).toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' });
-      head.append(v, d);
-      const p = document.createElement('p');
-      p.textContent = notes.length > 420 ? `${notes.slice(0, 400).replace(/\s+\S*$/, '')}…` : notes;
-      card.append(head, p);
-      box.append(card);
-    }
-    if (box.children.length) document.getElementById('new').hidden = false;
   })
   .catch(() => {});
 </script>
