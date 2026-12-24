@@ -440,7 +440,7 @@ function onHome(ev) {
         // (Getting back into one that dropped: callBackIn says so.)
         if ((H.callConnecting === ev.conv || H.callWant === ev.conv) && !H.callBack && !H.dialing) toast('The call ended.', true);
         if (H.callWant === ev.conv && !H.callBack && !H.dialing) H.callWant = null; // (answered too late)
-        if (S.call?.conv === ev.conv || (H.callConnecting === ev.conv && !H.callBack)) { hangUp(false); return; }
+        if (S.call?.conv === ev.conv || (H.callConnecting === ev.conv && !H.callBack)) { if (S.call?.conv === ev.conv) toast('The call ended.'); hangUp(false); return; }
       }
       if (S.call?.conv === ev.conv && ev.call && ev.call.people.some((p) => p !== S.myId)) clearTimeout(H.noAnswer);
       break;
