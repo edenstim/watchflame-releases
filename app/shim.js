@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.152';
+export const VERSION = '0.1.153';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -1958,9 +1958,10 @@ export async function start() {
     if (document.hidden) { hiddenAt ||= Date.now(); return; } // (the phone app may say so twice)
     const long = hiddenAt && Date.now() - hiddenAt > 5000;
     hiddenAt = 0;
-    if (long) dropStuck();
-    if (long) for (const c of [conn, call, home]) if (c?.ws) stillThere(c.ws);
+    if (long) check();
   });
+  const check = () => { dropStuck(); for (const c of [conn, call, home]) if (c?.ws) stillThere(c.ws); };
+  window.wfCheck = check; // (a call that rings on the locked phone: ui/phone.js)
   window.addEventListener('online', dropStuck);
   window.addEventListener('keydown', onHotkey);
   window.addEventListener('mousedown', onHotkey);
