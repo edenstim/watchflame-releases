@@ -378,10 +378,11 @@
   // Notifications while the app is closed: the account server learns this phone's address
   // (again on every connection, and when notifications are turned off or on).
   let phone = null;
-  let asked = false;
+  let asked = 0; // when Google was last asked for that address
+  let got = false;
   let given = null;
-  window.wfPush = (token, key) => { phone = { token, key }; };
-  window.wfPushAsk = () => { asked = false; };
+  window.wfPush = (token, key) => { phone = { token, key }; got = true; };
+  window.wfPushAsk = () => { asked = 0; got = false; };
   // Servers tell the account server about mentions, for the notifications. Each hears what
   // this phone wants, and the account server which servers may notify it.
   const FEAT2_PHONE = 8192;
@@ -404,7 +405,8 @@
     setInterval(() => {
       if (given) tellServer(); // (after the account server knows: it turns down servers it wasn't told about)
       if (!H.on || !S.settings?.account) { given = null; return; }
-      if (!asked) { asked = true; window.WfNative.postMessage(JSON.stringify({ t: 'push' })); }
+      // (No answer comes if it couldn't be reached: asked again.)
+      if (!asked || (!got && Date.now() - asked > 60_000)) { asked = Date.now(); window.WfNative.postMessage(JSON.stringify({ t: 'push' })); }
       if (phone) {
         const req = { t: 'push', ...phone, quiet: S.settings.notify === false || S.settings.status === 'dnd', servers: S.servers.map((s) => s.id).filter(wantsFrom).sort() };
         const now = JSON.stringify(req);
