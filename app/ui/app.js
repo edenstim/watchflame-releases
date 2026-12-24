@@ -1815,7 +1815,8 @@ function openNotifySettings() {
 
 // Notifications: a short chime and, when Watchflame isn't in front, a Windows pop-up.
 let audioCtx = null;
-const dnd = () => S.settings?.status === 'dnd';
+// (`H.quiet`: a PC of yours is on it, and keeps this phone quiet.)
+const dnd = () => S.settings?.status === 'dnd' || (!!window.WF_SHELL && !!H.quiet);
 /// A Windows notification, unless you're on Do Not Disturb.
 function popUp(n) {
   if (!dnd()) invoke('notify', n).catch(() => {});
@@ -1953,7 +1954,7 @@ const noteTag = (channel = '') => `s:${S.conn?.serverId}:${channel}`;
 /// those from the account server, and shows each once.
 function alertUser(title, body, tag, more = {}) {
   if (window.wfSeenElsewhere?.(tag)) return; // (browser: another tab, in front, shows it)
-  if (S.settings?.notify === false || S.settings?.status === 'dnd') return;
+  if (S.settings?.notify === false || dnd()) return;
   chime();
   if (!document.hasFocus()) invoke('notify', { title, body, tag, ...more }).catch(() => {});
 }
@@ -2492,6 +2493,12 @@ async function connect(target, password = null, woke = false, auto = false) {
       const pw = await prompt2({ title: 'Password required', label: 'Server password', type: 'password', ok: 'Join', note: msg.includes('Wrong') ? 'That password was wrong. Try again.' : 'This server is protected by a password.' });
       if (pw != null) return connect(target, pw);
       return;
+    }
+    // On our VPS, and this PC is used without an account.
+    if (/need a free account/.test(msg)) {
+      await backToServer();
+      if (!auto) { if (needAccount(msg)) toast(msg, true); }
+      return 'no';
     }
     // Maybe a VPS server asleep after going unused: wake it and try once more.
     if (!woke && !/banned|Version mismatch|doesn't look like|is full|is busy/i.test(msg)) {
@@ -3509,7 +3516,7 @@ function onServerMsgInner(m) {
       } else {
       if (watch?.sharer === m.user.session && (!m.user.screen || m.user.voice !== me()?.voice)) stopWatch(`${m.user.name} stopped sharing.`);
       if (watch?.sharer === (m.user.session | CAM_BIT) && (!m.user.cam || m.user.voice !== me()?.voice)) stopWatch(`${m.user.name} turned their camera off.`);
-      if (m.user.session === c.session && m.user.voice == null) { if (camShare) stopShare(camShare); if (share && !share.replayOnly) stopShare(share); }
+      if (m.user.session === c.session && (m.user.voice == null || !canSpeak(m.user))) { if (camShare) stopShare(camShare); if (share && !share.replayOnly) stopShare(share); }
       if (m.user.session === c.session && watch && m.user.voice !== c.users.get(watch.sharer & ~CAM_BIT)?.voice) stopWatch();
       }
       // Out of the channel: its video together stops here too, whatever is on the screen.
@@ -6276,6 +6283,10 @@ async function openSettings() {
     $('#s-tray', m).onchange = (e) => { s.close_to_tray = e.target.checked; save(); };
     $('#s-notify', m).checked = s.notify !== false;
     $('#s-notify', m).onchange = (e) => { s.notify = e.target.checked; save(); };
+    // (Kept on this PC: another one may do otherwise.)
+    $('#s-dnd-phone-row', m).hidden = !s.account || !!window.WF_SHELL;
+    $('#s-dnd-phone', m).checked = localStorage.getItem('wf-dnd-phone') !== '0';
+    $('#s-dnd-phone', m).onchange = (e) => { if (e.target.checked) localStorage.removeItem('wf-dnd-phone'); else localStorage.setItem('wf-dnd-phone', '0'); };
     $('#s-game', m).checked = s.show_game !== false;
     $('#s-game', m).onchange = (e) => { s.show_game = e.target.checked; save(); };
     $('#s-ring', m).value = ringPrefs().sound;
@@ -6448,17 +6459,7 @@ async function openSettings() {
     $('#s-none-row', m).hidden = !!S.settings.account;
     $('#s-none-up', m).onclick = () => { closeModal(); showAuth('signup'); };
     $('#s-none-in', m).onclick = () => { closeModal(); showAuth('signin'); };
-    $('#s-pass', m).onclick = async () => {
-      const p1 = await prompt2({ title: 'Change password', label: 'New password (at least 8 characters)', type: 'password', ok: 'Next' });
-      if (!p1) return;
-      const p2 = await prompt2({ title: 'Change password', label: 'Type the new password again', type: 'password', ok: 'Change password' });
-      if (p2 === null) return;
-      if (p1 !== p2) return toast("The passwords don't match.", true);
-      try { await invoke('account_change_password', { host: (await getCloudHost()).id, password: p1 }); }
-      catch (e) { return toast(errText(e), true); }
-      toast('Password changed.');
-      askOthersOut();
-    };
+    $('#s-pass', m).onclick = () => openChangePassword();
     // Invite-only for a while (the VPS nearly full): codes for friends.
     const invRow = $('#s-invite-row', m);
     if (invRow && S.settings.account) getCloudHost().then((x) => invoke('signup_status', { host: x.id })).then((st) => { invRow.hidden = !st.invites; }).catch(() => {});
@@ -6493,12 +6494,15 @@ async function openSettings() {
           try { paint(await invoke('passkey_remove', { host: await pkHost(), id: p.id })); } catch (e) { toast(errText(e), true); }
         } }, 'Remove'))) : [h('p', { class: 'muted small' }, 'None yet.')]));
       const nameIn = h('input', { placeholder: 'Name it, e.g. My phone', maxlength: 40 });
+      const passIn = h('input', { type: 'password', placeholder: 'Your password', autocomplete: 'current-password' });
       const addBtn = h('button', {}, 'Add a passkey');
       addBtn.onclick = async () => {
+        const password = passIn.value;
+        if (!password) { passIn.focus(); return toast('Enter your password first.', true); }
         addBtn.disabled = true;
         try {
-          paint(await invoke('passkey_add', { host: await pkHost(), name: nameIn.value.trim() }));
-          nameIn.value = '';
+          paint(await invoke('passkey_add', { host: await pkHost(), name: nameIn.value.trim(), password }));
+          nameIn.value = passIn.value = '';
           toast('Passkey added. Use it to sign in to Watchflame in a browser.');
         } catch (e) { if (errText(e) !== 'Canceled.') toast(errText(e), true); }
         addBtn.disabled = false;
@@ -6506,7 +6510,7 @@ async function openSettings() {
       pkBox.replaceChildren(
         h('h4', {}, 'Passkeys'),
         h('p', { class: 'muted small' }, 'Sign in without your password, with your phone, Windows Hello, a password manager or a security key. For now passkeys sign in to Watchflame in a browser; the app will use them soon.'),
-        list, h('div', { class: 'row' }, nameIn, addBtn),
+        list, h('div', { class: 'row' }, nameIn, passIn, addBtn),
       );
       pkHost().then((id) => invoke('passkey_list', { host: id })).then(paint).catch(() => paint([]));
     }
@@ -7002,7 +7006,7 @@ function accountChoice(mode) {
   const pick = (to, title, text) => h('button', { class: `auth-pick${mode === to ? ' on' : ''}`, type: 'button', 'aria-pressed': String(mode === to), onclick: () => mode !== to && showAuth(to) }, h('b', {}, title), h('span', {}, text));
   return h('div', { class: 'auth-picks' },
     pick('signup', 'With an account', 'Everything: always-on servers, private chats, friends, and the same servers on all your devices.'),
-    pick('none', 'Without an account', S.policy?.no_hosting ? 'Join friends\' servers with an invite link. No username or password.' : 'Host servers on your own PC and join friends\' servers. No username or password.'));
+    pick('none', 'Without an account', S.policy?.no_hosting ? 'Join servers on friends\' PCs with an invite link. No username or password.' : 'Host servers on your own PC and join servers on friends\' PCs. No username or password.'));
 }
 
 /// Full-screen sign in / create account / no account / recover. mode: signin | signup | none | recover
@@ -7131,8 +7135,8 @@ function showAuth(mode) {
     card.append(
       h('h2', {}, 'Use Watchflame without an account'),
       accountChoice('none'),
-      list('yes', 'What you can do', ...(S.policy?.no_hosting ? [] : ['Host servers on this PC']), 'Join friends\' servers with an invite link', 'Voice, screen sharing, text channels and files on those servers'),
-      list('no', 'What needs an account', 'Your own always-on server on our VPS', 'Chats and calls outside a server, and a friends list', 'Your servers on your phone, in a browser or on another PC', 'Watchflame Plus (your servers can stay on your PC)'),
+      list('yes', 'What you can do', ...(S.policy?.no_hosting ? [] : ['Host servers on this PC']), 'Join servers on friends\' PCs with an invite link', 'Voice, screen sharing, text channels and files on those servers'),
+      list('no', 'What needs an account', 'Always-on servers on our VPS, yours or a friend\'s', 'Chats and calls outside a server, and a friends list', 'Your servers on your phone, in a browser or on another PC', 'Watchflame Plus (your servers can stay on your PC)'),
       h('p', { class: 'muted small' }, 'Your roles and servers are tied to this PC. If it is lost or reset, nobody can get them back for you, so turn on backups in the settings. You can create an account any time and keep everything.'),
       h('label', {}, 'Display name', h('span', { class: 'muted small' }, ' (what everyone sees; change it any time)'), shown),
       h('label', { class: 'check' }, agree, h('span', {}, "I'm 13 or older, and I agree to the terms and the privacy policy.")), legalLinks(), err, btn,
@@ -7348,6 +7352,51 @@ async function nudgeReports() {
     localStorage.setItem('wf-reports-seen', String(newest));
     toast(open.length === 1 ? '1 report is waiting. See About in Settings.' : `${open.length} reports are waiting. See About in Settings.`, false, 12000);
   } catch { /* offline, or not an admin anymore */ }
+}
+
+/// Settings > You > Change password: with the one until now, or (forgotten) the recovery code.
+function openChangePassword(forgot = false) {
+  openModal((m, close) => {
+    const field = (type, extra = {}) => h('input', { type, autocomplete: 'off', spellcheck: 'false', ...extra });
+    const old = forgot ? field('text', { placeholder: 'XXXX-XXXX-XXXX-XXXX-XXXX' }) : field('password');
+    const p1 = field('password', { placeholder: 'At least 8 characters' }), p2 = field('password', { placeholder: 'Type it again' });
+    const err = h('div', { class: 'err' });
+    const btn = h('button', { class: 'primary' }, 'Change password');
+    btn.onclick = async () => {
+      err.textContent = '';
+      if (!old.value) { err.textContent = forgot ? 'Type your recovery code first.' : 'Type your current password first.'; return; }
+      if (p1.value !== p2.value) { err.textContent = "The passwords don't match."; return; }
+      btn.disabled = true;
+      btn.textContent = 'Working…';
+      try {
+        const host = (await getCloudHost()).id;
+        if (forgot) {
+          // (In a browser the page starts again after it: the question comes then.)
+          localStorage.setItem('wf-ask-out', '1');
+          if (await invoke('account_recover', { host, username: S.settings.account, code: old.value, password: p1.value })) return;
+          localStorage.removeItem('wf-ask-out');
+        } else await invoke('account_change_password', { host, old: old.value, password: p1.value });
+      } catch (e) {
+        if (forgot) localStorage.removeItem('wf-ask-out');
+        err.textContent = errText(e);
+        btn.disabled = false;
+        btn.textContent = 'Change password';
+        return;
+      }
+      close();
+      toast('Password changed.');
+      askOthersOut();
+    };
+    for (const i of [old, p1, p2]) i.addEventListener('keydown', (e) => e.key === 'Enter' && !btn.disabled && btn.onclick());
+    m.append(
+      h('div', { class: 'modal-head' }, h('h2', {}, 'Change password'), h('button', { class: 'icon-btn', 'data-close': true }, '✕')),
+      h('label', {}, forgot ? 'Recovery code' : 'Current password', old),
+      h('button', { class: 'link-btn', type: 'button', onclick: () => { close(); openChangePassword(!forgot); } }, forgot ? 'Use your current password' : 'Forgot it? Use your recovery code'),
+      h('label', {}, 'New password', p1), h('label', {}, 'Confirm new password', p2), err,
+      h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), btn),
+    );
+    setTimeout(() => old.focus(), 0);
+  }, true);
 }
 
 /// Settings > You > Delete account.
@@ -8192,6 +8241,7 @@ async function startShareNow(qk, { camera = false, replayOnly = false, file = nu
   // A replay buffer only: captured and encoded here, kept for Save, sent nowhere.
   let q = camera ? CAMERA_Q : replayOnly ? (hasPlus() ? { ...SCREEN_Q['1440p60'], kbps: 16000 } : { ...SCREEN_Q['1080p30'], kbps: 8000 }) : SCREEN_Q[qk];
   if (!replayOnly && !S.call && (!S.conn || me()?.voice == null)) return toast('Join a voice channel first.', true);
+  if (!replayOnly && !S.call && !canSpeak(me())) return toast('On a stage, only people invited to speak can share their screen or camera.', true);
   if (typeof VideoEncoder === 'undefined' || typeof MediaStreamTrackProcessor === 'undefined') return toast(window.WF_WEB ? "This browser can't share video. Use Chrome or Edge, or the Watchflame app." : "This PC's Watchflame can't encode video. Updating Microsoft Edge WebView2 may help.", true);
   const place = sharePlace();
   const moved = () => !replayOnly && sharePlace() !== place;
