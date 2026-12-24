@@ -2325,5 +2325,7 @@
  "Join servers on friends' PCs with an invite link. No username or password.": "Únete con un enlace de invitación a servidores en los PC de tus amigos. Sin nombre de usuario ni contraseña.",
  "This server is on a Watchflame VPS, so you need a free account to join it.": "Este servidor está en un VPS de Watchflame, así que necesitas una cuenta gratuita para unirte.",
  "Update Watchflame to add a passkey.": "Actualiza Watchflame para agregar una llave de acceso.",
- "Enter your password first.": "Primero escribe tu contraseña."
+ "Enter your password first.": "Primero escribe tu contraseña.",
+ "Early supporter price.": "Precio para los primeros suscriptores.",
+ "Subscribe now and you keep $3 a month (or $30 a year) for as long as you stay subscribed, even if the price goes up later.": "Suscríbete ahora y conserva los $3 al mes (o $30 al año) mientras sigas suscrito, aunque el precio suba más adelante."
 }
