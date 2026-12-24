@@ -412,7 +412,8 @@
       // (No answer comes if it couldn't be reached: asked again.)
       if (!asked || (!got && Date.now() - asked > 60_000)) { asked = Date.now(); window.WfNative.postMessage(JSON.stringify({ t: 'push', url: window.WF_DECLINE })); }
       if (phone) {
-        const req = { t: 'push', ...phone, quiet: S.settings.notify === false || S.settings.status === 'dnd', servers: S.servers.map((s) => s.id).filter(wantsFrom).sort() };
+        // (Do Not Disturb: the account server knows, also when it's turned off elsewhere while this app is closed.)
+        const req = { t: 'push', ...phone, quiet: S.settings.notify === false || (S.settings.status === 'dnd' && !H.follows), servers: S.servers.map((s) => s.id).filter(wantsFrom).sort() };
         const now = JSON.stringify(req);
         if (now !== given) { given = now; invoke('home_req', { req }).catch(() => { given = null; }); }
       }
