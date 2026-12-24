@@ -430,7 +430,16 @@
     // Answered or declined outside the page (its notification, or the call screen on the lock
     // screen): done once the chats are connected.
     let press = null;
-    window.wfCall = (conv, what) => { press = { conv, what, until: Date.now() + 30_000 }; window.wfWake(); };
+    window.wfCall = (conv, what) => {
+      press = { conv, what, until: Date.now() + 30_000 };
+      window.wfDeclining = what === 'decline' ? conv : null;
+      if (what === 'decline') {
+        if (taking === conv) taking = null;
+        // (Silent from now on, whenever it can be sent.)
+        if (H.ring?.conv === conv) { press.rang = true; hideRing(); }
+      }
+      window.wfWake();
+    };
     setInterval(async () => {
       const p = press;
       if (!p) return;
@@ -442,21 +451,24 @@
       }
       p.on = true;
       const { conv } = p;
-      const rings = H.ring?.conv === conv;
+      const rings = p.rang || H.ring?.conv === conv;
       if (!over && !rings && !H.calls.has(conv)) {
         p.none ||= Date.now();
         if (Date.now() - p.none < 5000) return; // (it may still be on its way)
       }
-      press = null;
+      press = window.wfDeclining = null;
       const gone = () => { if (taking === conv) taking = null; window.WfNative.postMessage(JSON.stringify({ t: 'call_gone', conv })); };
       if (p.what === 'decline') {
         if (!over && (rings || H.calls.has(conv))) homeReq({ t: 'call_decline', conv });
-        if (rings) hideRing();
+        if (H.ring?.conv === conv) hideRing();
+        // (Hung up before it had even answered.)
+        if (H.callWant === conv || H.callConnecting === conv) hangUp();
       } else if (over) gone();
       else if (S.call?.conv !== conv && H.callConnecting !== conv) {
         // (Nobody can be asked on the lock screen: answering ends the call you're in.)
         taking = conv;
         if (S.call || H.callConnecting || H.dialing || H.callBack) await hangUp();
+        if (taking !== conv) return; // declined meanwhile
         if (H.ring?.conv === conv) answerRing(); else if (H.calls.has(conv)) askCall(conv, H.calls.get(conv).started); else return gone();
         for (let i = 0; i < 40 && taking === conv && H.callConnecting !== conv && S.call?.conv !== conv; i++) {
           if (!H.on && Date.now() < p.until) { // cut off meanwhile: again once it's back
@@ -495,8 +507,9 @@
   window.addEventListener('online', wake);
   // A call rings while the phone is locked: nobody sees the page, but it's needed at once.
   let calledAt = 0;
-  window.wfWake = () => {
-    if (!document.hidden || Date.now() - calledAt < 8000) return;
+  // (`seen`: a push told of a call while it's in sight. It may not have heard.)
+  window.wfWake = (seen) => {
+    if ((!document.hidden && !seen) || Date.now() - calledAt < 8000) return;
     calledAt = Date.now();
     window.wfCheck?.();
     setTimeout(comeBack, 60);
