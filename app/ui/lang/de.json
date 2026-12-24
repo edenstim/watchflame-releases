@@ -2168,5 +2168,7 @@
  "{0} left the call. Waiting a moment in case they come back…": "{0} hat den Anruf verlassen. Es wird noch kurz gewartet, falls die Person zurückkommt…",
  "Everyone else has left the call. Waiting a moment in case someone comes back…": "Alle anderen haben den Anruf verlassen. Es wird noch kurz gewartet, falls jemand zurückkommt…",
  "The call didn't go through. Try again in a moment.": "Der Anruf ist nicht zustande gekommen. Versuche es gleich noch einmal.",
- "Copy connection log": "Verbindungsprotokoll kopieren"
+ "Copy connection log": "Verbindungsprotokoll kopieren",
+ "Away": "Abwesend",
+ "That sound can't be played.": "Dieser Sound kann nicht abgespielt werden."
 }
