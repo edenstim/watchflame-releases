@@ -405,6 +405,7 @@ function onHome(ev) {
       }
       return;
     case 'call_state':
+      if (!ev.call || ev.call.people.includes(S.myId)) unring(ev.conv);
       if (ev.call) {
         H.calls.set(ev.conv, ev.call);
         // Answered on another of your devices: it stops ringing here.
@@ -414,13 +415,14 @@ function onHome(ev) {
         H.calls.delete(ev.conv);
         if (H.ring?.conv === ev.conv) hideRing();
         // (Getting back into one that dropped: callBackIn says so.)
-        if (H.callConnecting === ev.conv && !H.callBack) toast('The call ended.', true);
+        if ((H.callConnecting === ev.conv || H.callWant === ev.conv) && !H.callBack && !H.dialing) toast('The call ended.', true);
+        if (H.callWant === ev.conv && !H.callBack && !H.dialing) H.callWant = null; // (answered too late)
         if (S.call?.conv === ev.conv || (H.callConnecting === ev.conv && !H.callBack)) { hangUp(false); return; }
       }
       if (S.call?.conv === ev.conv && ev.call && ev.call.people.some((p) => p !== S.myId)) clearTimeout(H.noAnswer);
       break;
     case 'call_declined':
-      if (ev.by === S.myId) { if (H.ring?.conv === ev.conv) hideRing(); return; }
+      if (ev.by === S.myId) { unring(ev.conv); if (H.ring?.conv === ev.conv) hideRing(); return; }
       // (They may be quicker than your own way in.)
       if (S.call?.conv === ev.conv || H.callConnecting === ev.conv || H.callWant === ev.conv) {
         const c = H.convs.get(ev.conv);
@@ -1618,7 +1620,7 @@ async function joinCall(ev) {
   H.dialing = null;
   // Already in it, or getting in (a second "join" would knock the first one out).
   if (S.call?.conv === ev.conv || H.callConnecting === ev.conv) return;
-  hideRing();
+  hideRing(H.ring?.conv !== ev.conv); // (on the phone, someone else who calls is still shown)
   // Getting back in after a drop: you stay where you are on screen.
   const back = H.callBack?.conv === ev.conv ? H.callBack : null;
   if (S.call || H.callConnecting) await hangUp();
@@ -1852,7 +1854,7 @@ function showRing(ev) {
   if (!c) return;
   if (S.settings?.status === 'dnd') return; // Do Not Disturb: no ringing (the call shows in the list)
   if (isRequest(ev.conv)) return; // someone you haven't accepted can't ring you
-  hideRing();
+  hideRing(true); // (on the phone, someone who was calling already goes on ringing: both are shown)
   H.ring = ev;
   const box = $('#ring');
   box.innerHTML = '';
@@ -1870,12 +1872,20 @@ function answerRing() {
   const ev = H.ring;
   if (!ev) return;
   // (One learned of on connecting has no way in yet: asked for, like Join call.)
-  const go = () => { if (ev.invite) return joinCall(ev); hideRing(); startCall(ev.conv); };
+  // (Only into this one: should it end meanwhile, that isn't a new call.)
+  const go = () => {
+    if (ev.invite) return joinCall(ev);
+    hideRing();
+    const on = H.calls.get(ev.conv);
+    if (!on) return toast('The call ended.', true);
+    if (H.callConnecting !== ev.conv) { H.callBack = null; askCall(ev.conv, on.started); }
+  };
   if ((S.call && S.call.conv !== ev.conv) || (H.callConnecting && H.callConnecting !== ev.conv)) { hideRing(); confirmAction('Leave your call?', 'Answering ends the call you are in.', async () => { await hangUp(); go(); }); return; }
   go();
 }
-function hideRing() {
-  if (H.ring && window.WF_SHELL) window.WfNative.postMessage(JSON.stringify({ t: 'unring', tag: H.ring.conv }));
+function unring(conv) { if (window.WF_SHELL) window.WfNative.postMessage(JSON.stringify({ t: 'unring', tag: conv })); }
+function hideRing(shown = false) {
+  if (H.ring && !shown) unring(H.ring.conv);
   H.ring = null;
   clearInterval(H.ringTimer);
   clearTimeout(H.ringEnd);
