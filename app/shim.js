@@ -8,7 +8,7 @@ import { Mux } from './streams.js';
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
 // (The phone declines a call there when its app is closed.)
 window.WF_DECLINE = GATEWAY.replace(/^ws/, 'http').replace(/\/web$/, '/decline');
-export const VERSION = '0.1.157';
+export const VERSION = '0.1.158';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -700,8 +700,9 @@ async function callConnect({ target, password }) {
   if (selfState.muted || selfState.deafened) ws.send(JSON.stringify({ t: 'set_state', muted: selfState.muted, deafened: selfState.deafened }));
   return first;
 }
-/// Leaves the call: the mic and speakers go back to the server you're on.
-function closeCall() {
+/// Leaves the call: the mic and speakers go back to the server you're on. `hungUp`: on purpose
+/// (1000 says so: it's over for the other one then), not because the connection was lost.
+function closeCall(hungUp = false) {
   callGen++; // one still connecting doesn't become the call either
   const c = call;
   if (!c) return;
@@ -714,7 +715,7 @@ function closeCall() {
   voice?.streamStop();
   c.mux?.close();
   c.ws.onmessage = c.ws.onclose = null;
-  try { c.ws.close(); } catch {}
+  try { if (hungUp) c.ws.close(1000); else c.ws.close(); } catch {}
   if (!conn?.inVoice) voiceStop();
 }
 async function callSend({ msg }) {
@@ -1990,7 +1991,7 @@ const commands = {
   screen_stop: screenStop,
   call_connect: callConnect,
   call_send: callSend,
-  call_disconnect: () => { callGen++; closeCall(); },
+  call_disconnect: () => { callGen++; closeCall(true); },
   video_watch: videoWatch,
   screen_unwatch: screenUnwatch,
   set_stream_volume: ({ volume }) => { streamVolume = volume; voice?.setStreamVolume(volume); },
