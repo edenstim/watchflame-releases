@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.154';
+export const VERSION = '0.1.155';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -690,6 +690,7 @@ function clipMs(b) {
     const cfg = toc >> 3;
     const one = cfg < 12 ? [20, 40, 80, 120][cfg % 4] : cfg < 16 ? [20, 40][cfg % 2] : [5, 10, 20, 40][cfg % 4];
     const count = (toc & 3) === 0 ? 1 : (toc & 3) < 3 ? 2 : n > 1 ? b[i + 3] & 63 : NaN;
+    if (one * count > 240) return NaN; // (a packet is 120 ms at most)
     ms += Math.max(20, Math.ceil(one * count / 2));
     i += 2 + n;
   }
@@ -698,7 +699,7 @@ function clipMs(b) {
 async function soundPlay({ data, volume }) {
   if (selfState.deafened) return;
   const clip = Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0));
-  if (!(clipMs(clip) <= 30_000)) throw "That sound can't be played.";
+  if (clip.length > 400_000 || !(clipMs(clip) <= 30_000)) throw "That sound can't be played.";
   // Through voice's speakers (its volume applies there), else the default ones.
   playPcm(voice, await decodeClip(clip), Math.max(0, Math.min(2, volume)) * (voice ? 1 : settings.output_volume ?? 1));
 }
@@ -1857,9 +1858,9 @@ const commands = {
   report_send: ({ host, report }) => mgr(host, { op: 'report', report }).then(() => null),
   reports: async ({ host, id, suspend }) => (await mgr(host, id ? { op: 'report_done', id, suspend: suspend ?? null } : { op: 'reports' })).list || [],
   open_link: ({ url }) => { window.open(url, '_blank', 'noopener'); },
-  notify: ({ title, body, tag, call, at, missed }) => {
+  notify: ({ title, body, tag, call, at, missed, began }) => {
     if (document.hasFocus()) return;
-    if (window.WF_SHELL) { shell({ t: 'notify', title, body, tag: tag || '', call: !!call, missed: !!missed, at: at || 0 }); return; }
+    if (window.WF_SHELL) { shell({ t: 'notify', title, body, tag: tag || '', call: !!call, missed: !!missed, at: at || 0, began: began || 0 }); return; }
     // (Browsers on Android have it, but only let a page without a service worker ask, never show.)
     if (!('Notification' in window) || /Android/.test(navigator.userAgent)) return;
     if (seenElsewhere(tag)) return;
