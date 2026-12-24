@@ -17,7 +17,24 @@ function pickLang() {
   return 'en';
 }
 
-function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+/// What stands where {0}, {1}… are, when `s` is the fixed `pieces` with something between them
+/// (each as short as can be), else null. By hand: as a regular expression, a text made for it
+/// takes minutes, and servers send texts too.
+function between(s, pieces) {
+  const last = pieces[pieces.length - 1];
+  const end = s.length - last.length;
+  if (!s.startsWith(pieces[0]) || end < pieces[0].length || !s.endsWith(last)) return null;
+  const parts = [];
+  let at = pieces[0].length;
+  for (const p of pieces.slice(1, -1)) {
+    const i = s.indexOf(p, at);
+    if (i < 0 || i + p.length > end) return null;
+    parts.push(s.slice(at, i));
+    at = i + p.length;
+  }
+  parts.push(s.slice(at, end));
+  return parts;
+}
 
 async function loadLang() {
   I18N.lang = pickLang();
@@ -31,18 +48,20 @@ async function loadLang() {
   for (const [en, tr] of Object.entries(dict)) {
     if (!tr || en.startsWith('@')) continue;
     if (/\{\d\}/.test(en)) {
-      // "{0} is recording" -> /^(.+?) is recording$/ ; parts fill the translation's {0}…
+      // "{0} is recording" -> ['', ' is recording']; what's between fills the translation's {0}…
       const order = [...en.matchAll(/\{(\d)\}/g)].map((m) => Number(m[1]));
-      const re = new RegExp('^' + en.split(/\{\d\}/).map(escapeRe).join('(.*?)') + '$', 's');
-      I18N.patterns.push({ re, order, tr, head: en.split('{')[0] });
+      const pieces = en.split(/\{\d\}/);
+      I18N.patterns.push({ pieces, order, tr, size: en.length + (en.match(/[.*+?^$()|[\]\\/\n]/g) || []).length + 2 * order.length });
     } else I18N.exact.set(en, tr);
   }
   // Longest fixed text first, so the most specific pattern wins.
-  I18N.patterns.sort((a, b) => b.re.source.length - a.re.source.length);
+  I18N.patterns.sort((a, b) => b.size - a.size);
 }
 
 /// English in, the chosen language out (or the English, when there's no translation).
 const trSeen = new Map();
+const TR_MOST = 3000; // longer than any of ours
+let trDeep = 0;
 function tr(s) {
   if (I18N.lang === 'en' || !s) return s;
   const was = trSeen.get(s);
@@ -53,16 +72,18 @@ function tr(s) {
   return out;
 }
 function trFresh(s) {
-  const lead = s.match(/^\s*/)[0], tail = s.match(/\s*$/)[0];
+  if (s.length > TR_MOST || trDeep > 5) return s;
   const core = s.trim();
+  const lead = s.slice(0, s.length - s.trimStart().length), tail = s.slice(s.trimEnd().length);
   if (!core || !/[A-Za-z]/.test(core)) return s;
   const hit = I18N.exact.get(core);
   if (hit != null) return lead + hit + tail;
   for (const p of I18N.patterns) {
-    if (p.head && !core.startsWith(p.head)) continue;
-    const m = core.match(p.re);
+    const m = between(core, p.pieces);
     if (!m) continue;
-    const parts = m.slice(1).map((x) => tr(x));
+    trDeep++;
+    const parts = m.map((x) => tr(x));
+    trDeep--;
     return lead + p.tr.replace(/\{(\d)\}/g, (_, i) => parts[p.order.indexOf(Number(i))] ?? '') + tail;
   }
   return s;
