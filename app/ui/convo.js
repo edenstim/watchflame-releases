@@ -141,6 +141,17 @@ function tellLooking() {
   invoke('home_req', { req: { t: 'looking', on } }).catch(() => {});
 }
 setInterval(tellLooking, 1000);
+/// Do Not Disturb on this PC: the account server keeps your phones quiet too, for as long as
+/// this one is connected (unless that's turned off in the settings).
+let toldQuiet = false;
+function tellQuiet() {
+  if (!H.on) { toldQuiet = false; return; }
+  const on = !window.WF_SHELL && S.settings?.status === 'dnd' && localStorage.getItem('wf-dnd-phone') !== '0';
+  if (on === toldQuiet) return;
+  toldQuiet = on;
+  invoke('home_req', { req: { t: 'quiet', on } }).catch(() => {});
+}
+setInterval(tellQuiet, 1000);
 // At once when a phone locks: a moment later nothing gets out anymore.
 window.addEventListener('blur', tellLooking);
 const homeReq = (req) => invoke('home_req', { req }).catch((e) => toast(errText(e), true));
@@ -215,8 +226,15 @@ const inCall = (conv) => !!S.call && (conv == null || S.call.conv === conv);
 // ---------- events from the VPS ----------
 function onHome(ev) {
   switch (ev.t) {
+    case 'quiet': // (when that changes; how it stands comes with the welcome)
+      H.quiet = ev.on;
+      if (ev.on && window.WF_SHELL && H.ring) hideRing();
+      return;
     case 'welcome': {
+      H.quiet = !!ev.quiet;
       H.on = true;
+      toldQuiet = false; // (a new connection: said again)
+      tellQuiet();
       // Let in: from now on this is a PC like any other.
       if (S.settings.restored) { S.settings.restored = false; invoke('save_settings', { settings: S.settings }).catch(() => {}); }
       H.me = ev.me;
@@ -1900,7 +1918,7 @@ function showRing(ev) {
   if (S.call?.conv === ev.conv) return;
   const c = H.convs.get(ev.conv);
   if (!c) return;
-  if (S.settings?.status === 'dnd') return; // Do Not Disturb: no ringing (the call shows in the list)
+  if (dnd()) return; // Do Not Disturb: no ringing (the call shows in the list)
   if (window.wfDeclining === ev.conv) return; // (declined outside the page, not sent yet)
   // Someone you haven't accepted can't ring you (unless they're on the server you're on).
   if (isRequest(ev.conv)) {
