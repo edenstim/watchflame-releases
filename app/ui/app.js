@@ -1973,13 +1973,18 @@ function editText(ta, id, text) {
 function editBox(m) {
   const ta = h('textarea', { class: 'edit-box', rows: 1 }, m.text);
   const done = () => { S.editing = null; renderMessages(); editKept = null; };
-  const save = () => {
+  let busy = false;
+  const save = async () => {
+    if (busy) return;
     const text = ta.value.trim();
     if (text === m.text) return done();
     if (!text && !m.image) return deleteMessage(m, true);
-    if (S.reconnect) return toast("You're not connected to this server right now. Your change is still here: save it once you're back.", true);
-    send({ t: 'edit_text', channel: m.channel, id: m.id, text });
-    done();
+    if (S.reconnect || S.connecting) return toast("You're not connected to this server right now. Your change is still here: save it once you're back.", true);
+    busy = true;
+    const sent = await send({ t: 'edit_text', channel: m.channel, id: m.id, text });
+    busy = false;
+    // (Not sent: it stays here. Editing another one by now: that goes on.)
+    if (sent && S.editing === m.id) done();
   };
   ta.onkeydown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); save(); }
@@ -2688,6 +2693,7 @@ async function forgetServer(s) {
 
 async function disconnect() {
   if (S.reconnect) cancelReconnect(false);
+  sentLost(); // (what only just went out may not have arrived: looked at when you're back there)
   endScreens();
   await invoke('disconnect');
   S.conn = null;
@@ -2996,7 +3002,7 @@ async function postClip(clip, channel, text) {
   const server = S.conn.serverId;
   const thumb = await clipThumb(clip.blob);
   if (S.conn?.serverId !== server) return;
-  return startUpload(new File([clip.blob], clip.name, { type: 'video/mp4' }), channel, { t: 'send_text', channel, text, image: thumb });
+  return startUpload(new File([clip.blob], clip.name, { type: 'video/mp4' }), channel, { t: 'send_text', channel, text, image: thumb }, true);
 }
 /// Where a clip goes: the text channel you have open, else #clips, else the first one.
 function clipChannel() {
@@ -7486,7 +7492,7 @@ function dropUpload(up) {
   if (S.upload === up) S.upload = null;
   // It had a message waiting for it: you get that back.
   if (up.pending) slowLast.delete(up.place);
-  if (up.pending?.text) putBack(up.place, { ...up.pending, image: null });
+  if (up.pending?.text && !up.auto) putBack(up.place, { ...up.pending, image: null }, true);
 }
 /// All of them: they go with the connection. True if there were any.
 function dropUploads() {
@@ -7500,12 +7506,19 @@ function clearAttach() {
   const a = $('#attach');
   if (a) a.hidden = true;
 }
+/// A file you've sent is still on its way there: another one would take its place.
+function sendingFile(place = chatPlace()) {
+  if (!uploads.get(place)?.pending) return false;
+  toast('One file at a time: wait until this one is sent.', true);
+  return true;
+}
 async function setAttach(blob) {
-  if (!S.conn || (S.textChannel == null && S.dmWith == null)) return;
+  if (!S.conn || (S.textChannel == null && S.dmWith == null) || sendingFile()) return;
   const at = chatPlace();
   try {
     const data = await compressImage(blob);
     // Went elsewhere meanwhile: it waits there.
+    if (sendingFile(at)) return;
     if (chatPlace() !== at) return void drafts.set(at, { text: drafts.get(at)?.text || '', image: data });
     showAttach(data);
     $('#composer-input').focus();
@@ -7754,8 +7767,9 @@ function paintUpload() {
   $('#attach-bar i').style.width = up.pct;
   $('#attach').hidden = false;
 }
-/// `channel`: where it goes (the one that's open); `pending`: sent by itself once it's up.
-async function startUpload(file, channel = S.textChannel, pending = null) {
+/// `channel`: where it goes (the one that's open); `pending`: sent by itself once it's up
+/// (`auto`: with words you didn't type, so they aren't put in your box if it fails).
+async function startUpload(file, channel = S.textChannel, pending = null, auto = false) {
   if (!S.conn || (channel == null && S.dmWith == null)) return;
   if (S.dmWith != null && !pending) return toast('Only pictures can be sent in private messages.', true);
   if (!(S.conn.features & FEAT_FILES)) return toast("This server can't take files yet: it needs updating to Watchflame 0.1.31 or newer.", true);
@@ -7765,10 +7779,11 @@ async function startUpload(file, channel = S.textChannel, pending = null) {
     return toast(`That file is ${fmtSize(file.size)}. Files can be up to 25 MB, or much bigger with Watchflame Plus.`, true);
   }
   const place = `${S.conn.serverId}:${channel}`;
+  if (sendingFile(place)) return;
   const here = () => chatPlace() === place;
   if (here()) clearAttach();
   else if (uploads.has(place)) dropUpload(uploads.get(place));
-  const up = { tag: `up:${Math.random().toString(36).slice(2)}`, name: file.name, size: file.size, id: null, place, pending, pct: '0%', off: false };
+  const up = { tag: `up:${Math.random().toString(36).slice(2)}`, name: file.name, size: file.size, id: null, place, pending, auto, pct: '0%', off: false };
   uploads.set(place, up);
   if (here()) { S.upload = up; paintUpload(); $('#composer-input').focus(); }
   let token = null;
@@ -9746,6 +9761,7 @@ async function main() {
     const { reason, retry } = typeof e.payload === 'string' ? { reason: e.payload, retry: false } : e.payload;
     if (retry && S.conn && !S.reconnect) return startReconnect(reason);
     endReconnect();
+    sentLost();
     endScreens();
     S.conn = null;
     S.textChannel = null;
