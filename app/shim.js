@@ -6,7 +6,7 @@ import { Voice, voiceSupported, listDevices, MOUSE_BUTTON, encodeClip, decodeCli
 import { Mux } from './streams.js';
 
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
-export const VERSION = '0.1.153';
+export const VERSION = '0.1.154';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -679,9 +679,26 @@ async function callSend({ msg }) {
 }
 
 // ---------- soundboard and recording ----------
+/// How long a clip plays, or NaN if it isn't one (proto.rs, sound_clip_ms). Servers check it too;
+/// one that doesn't could send hours of it.
+function clipMs(b) {
+  let ms = 0;
+  for (let i = 0; i < b.length;) {
+    const n = b[i] | (b[i + 1] << 8);
+    if (!(n > 0 && n <= 1500) || i + 2 + n > b.length) return NaN;
+    const toc = b[i + 2];
+    const cfg = toc >> 3;
+    const one = cfg < 12 ? [20, 40, 80, 120][cfg % 4] : cfg < 16 ? [20, 40][cfg % 2] : [5, 10, 20, 40][cfg % 4];
+    const count = (toc & 3) === 0 ? 1 : (toc & 3) < 3 ? 2 : n > 1 ? b[i + 3] & 63 : NaN;
+    ms += Math.max(20, Math.ceil(one * count / 2));
+    i += 2 + n;
+  }
+  return ms || NaN;
+}
 async function soundPlay({ data, volume }) {
   if (selfState.deafened) return;
   const clip = Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0));
+  if (!(clipMs(clip) <= 30_000)) throw "That sound can't be played.";
   // Through voice's speakers (its volume applies there), else the default ones.
   playPcm(voice, await decodeClip(clip), Math.max(0, Math.min(2, volume)) * (voice ? 1 : settings.output_volume ?? 1));
 }
@@ -1962,7 +1979,7 @@ export async function start() {
   });
   const check = () => { dropStuck(); for (const c of [conn, call, home]) if (c?.ws) stillThere(c.ws); };
   window.wfCheck = check; // (a call that rings on the locked phone: ui/phone.js)
-  window.addEventListener('online', dropStuck);
+  window.addEventListener('online', check);
   window.addEventListener('keydown', onHotkey);
   window.addEventListener('mousedown', onHotkey);
   window.__TAURI__ = { core: { invoke, Channel }, event: { listen } };
