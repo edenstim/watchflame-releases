@@ -7982,12 +7982,14 @@ async function startShareNow(qk, { camera = false, replayOnly = false, file = nu
   if (typeof VideoEncoder === 'undefined' || typeof MediaStreamTrackProcessor === 'undefined') return toast(window.WF_WEB ? "This browser can't share video. Use Chrome or Edge, or the Watchflame app." : "This PC's Watchflame can't encode video. Updating Microsoft Edge WebView2 may help.", true);
   const place = sharePlace();
   const moved = () => !replayOnly && sharePlace() !== place;
-  const picked = await pickCodec(q);
   const native = !camera && !file && nativeShareOn();
+  // (Asking the graphics card about encoders can take many seconds the first time. Fast screen
+  // capture has its own, so the page's are only looked for if that fails.)
+  let picked = native ? null : await pickCodec(q);
   if (!picked && !native) return toast("Couldn't find a video encoder on this PC.", true);
   // The quality asked for; the page's own encoder may only do a smaller one.
   const asked = q;
-  const codec = picked?.codec;
+  let codec = picked?.codec;
   if (picked) q = picked.q;
   const rangeFix = codec ? await encoderRange(codec) : '';
   let stream;
@@ -8056,6 +8058,18 @@ async function startShareNow(qk, { camera = false, replayOnly = false, file = nu
   if (native) {
     await startNative(s, asked, tset);
     if (!shareLive(s)) return;
+    if (!s.native) {
+      picked = await pickCodec(asked);
+      const fix = picked ? await encoderRange(picked.codec) : '';
+      if (!shareLive(s)) return;
+      codec = picked?.codec;
+      if (picked) {
+        q = picked.q;
+        Object.assign(s, { q, codec, rangeFix: fix, refused: picked.refused });
+        if (q !== asked) await track.applyConstraints({ width: { max: q.w }, height: { max: q.h }, frameRate: { ideal: q.fps, max: q.fps } }).catch(() => {});
+        if (!shareLive(s)) return;
+      }
+    }
     if (!s.native && !codec) { stopShare(s); return toast("Couldn't find a video encoder on this PC.", true); }
   }
   if (!s.native) {
@@ -8166,9 +8180,9 @@ async function startNative(s, asked, tset) {
     }
   }
 }
-/// The small picture is only made while the preview is there to see.
+/// The small picture is only made while the preview is there to see (in a call: your own tile).
 function nativePreview(s) {
-  if (s?.native) invoke('native_share_preview', { on: !s.replayOnly && !S.call && !$('#share-preview').classList.contains('mini') }).catch(() => {});
+  if (s?.native) invoke('native_share_preview', { on: !s.replayOnly && (!!S.call || !$('#share-preview').classList.contains('mini')) }).catch(() => {});
 }
 
 // What a share is doing, counted over each second: how many frames came from the
