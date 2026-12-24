@@ -623,7 +623,7 @@ function sendServerVoice(data) {
   const msg = { t: 'send_text', channel: S.textChannel, text: '', image: data };
   if (S.replyTo?.id && S.replyTo.channel === S.textChannel) { msg.reply_to = S.replyTo.id; setReply(null); }
   // It can't go back in the box: sent as soon as the server is back.
-  if (S.reconnect) { noteSent(msg); sentBox.at(-1).lost = true; toast(VOICE_LATER); return; }
+  if (S.reconnect || S.connecting) { noteSent(msg); sentBox.at(-1).lost = true; toast(VOICE_LATER); return; }
   send(msg);
 }
 
@@ -1911,7 +1911,7 @@ function alertUser(title, body, tag, more = {}) {
 }
 
 // Your status: menu on your name in the bottom left.
-const STATUS_LABEL = { online: 'Online', idle: 'Idle', dnd: 'Do Not Disturb', invisible: 'Invisible' };
+const STATUS_LABEL = { online: 'Online', idle: 'Away', dnd: 'Do Not Disturb', invisible: 'Invisible' };
 function myStatus() {
   const s = S.settings?.status || 'online';
   return s === 'online' && S.away ? 'idle' : s;
@@ -2078,11 +2078,12 @@ function renderMembers() {
   const row = (m, isOn) => {
     const u = online.get(m.id);
     const name = u?.name || m.name;
-    const where = u ? (u.voice != null ? `In ${S.conn.channels.find((c) => c.id === u.voice)?.name || 'voice'}` : 'Online') : 'Offline';
+    const st = u && (STATUS_LABEL[u.id === S.myId ? myStatus() : u.status || 'online'] || 'Online');
+    const where = u ? (u.voice != null ? `In ${S.conn.channels.find((c) => c.id === u.voice)?.name || 'voice'}` : st) : 'Offline';
     const stText = u && (u.id === S.myId ? S.settings.status_text : u.status_text);
     const sub = stText ? h('span', { title: where }, stText) : u?.game ? h('span', { class: 'playing', title: `Playing ${u.game} · ${where}` }, 'Playing ', h('b', {}, u.game)) : where;
     const el = h('div', { class: `mem${isOn ? '' : ' offline'}`, title: m.id === S.myId ? 'You' : `Message ${name}` },
-      h('div', { class: 'avw' }, avatar(name, m.id), h('span', { class: `pres ${isOn ? presClass(u) : ''}`, title: isOn ? STATUS_LABEL[u.id === S.myId ? myStatus() : u.status || 'online'] || '' : 'Offline' })),
+      h('div', { class: 'avw' }, avatar(name, m.id), h('span', { class: `pres ${isOn ? presClass(u) : ''}`, title: isOn ? st : 'Offline' })),
       h('div', { class: 'nm' }, h('div', {}, nameEl('span', '', name, m.id), m.role !== 'member' ? h('span', { class: 'role-dot', title: m.role }, m.role === 'owner' ? ' ★' : ' ◆') : m.moderator ? h('span', { class: 'role-dot mod', title: 'moderator' }, ' ◇') : null), h('div', { class: 'sub' }, sub)));
     const n = S.unread.get(m.id);
     if (n) el.append(h('span', { class: 'badge' }, n));
@@ -2352,6 +2353,7 @@ async function wakeVps(target) {
 async function connect(target, password = null, woke = false, auto = false) {
   if (S.reconnect) cancelReconnect(false);
   if (S.connecting) return;
+  sentLost(); // (what only just went out may not have arrived: looked at when you're back there)
   const mine = S.connecting = {}; // (this attempt, to tell it from a later one)
   renderMe();
   const from = S.view;
@@ -2392,6 +2394,7 @@ async function connect(target, password = null, woke = false, auto = false) {
     return /banned|invite|Version mismatch|doesn't look like/i.test(msg) ? 'no' : false; // ('no': trying again is no use)
   }
   S.connecting = false;
+  askLost(); // (what was kept when you left it last)
   renderAll();
   return true;
 }
@@ -2781,7 +2784,7 @@ const dmSent = []; // { serverId, to, text, image, after, at, lost }
 function sendDm(to, text, image, after = 0, first = Date.now()) {
   const now = Date.now();
   while (dmSent.length && !dmSent[0].lost && now - dmSent[0].at > sentFor(dmSent[0].image)) dmSent.shift();
-  const e = { serverId: S.conn.serverId, to, text: text.trim(), image, after: (S.dms.get(to) || []).reduce((a, x) => Math.max(a, x.ts), after), at: now, first, lost: !!S.reconnect };
+  const e = { serverId: S.conn.serverId, to, text: text.trim(), image, after: (S.dms.get(to) || []).reduce((a, x) => Math.max(a, x.ts), after), at: now, first, lost: !!(S.reconnect || S.connecting) };
   dmSent.push(e);
   if (e.lost) return false;
   invoke('send_dm', { to, text, image }).catch((err) => {
@@ -4518,11 +4521,11 @@ function wrNight(v) {
   WR.dirty = true;
 }
 setInterval(wrTick, 15000);
-// The screen stays on while you're watching a stream or a video together, or on camera.
+// The screen stays on while you're watching a stream or a video together, on camera, or being called.
 // (The phone and browser versions; the app on a PC leaves it to Windows.)
 let awakeSent = false;
 if (window.WF_WEB) setInterval(() => {
-  const on = !!(watch || camShare || (TG.player && S.together?.get(me()?.voice)?.playing));
+  const on = !!(watch || camShare || H.ring || (TG.player && S.together?.get(me()?.voice)?.playing));
   if (on === awakeSent) return;
   awakeSent = on;
   invoke('keep_awake', { on }).catch(() => {});
@@ -7781,7 +7784,7 @@ async function startUpload(file, channel = S.textChannel, pending = null) {
     if (up.off) return;
     up.id = id;
     if (up.pending) {
-      if (S.reconnect || `${S.conn?.serverId}:${channel}` !== place) throw 'The file reached the server, but the connection dropped before your message did. Send it again.';
+      if (S.reconnect || S.connecting || `${S.conn?.serverId}:${channel}` !== place) throw 'The file reached the server, but the connection dropped before your message did. Send it again.';
       const sent = send({ ...up.pending, file: id });
       up.pending = null;
       if (S.upload === up) clearAttach(); else dropUpload(up);
@@ -9335,7 +9338,7 @@ function restartWouldHurt() {
   const typed = $('#composer-input').value.trim() || $('#cv-input').value.trim() || $('#thread-input').value.trim() || $('.msg textarea') || drafts.size || convDrafts.size || threadDrafts.size;
   // Signing up or in: the recovery code is shown once, and waiting in line goes on by itself.
   const auth = !$('#auth').hidden && ($('#auth .code-box, #auth .waiting') || $$('#auth input').some((i) => i.type !== 'checkbox' && i.value));
-  return !!(authWaits || auth || share || camShare || H.callBack || H.file || convUps.size || [...downloads.values()].some((d) => d.busy) || me()?.voice != null || S.reconnect?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0);
+  return !!(authWaits || auth || share || camShare || vmRec || H.dialing || H.callConnecting || H.ring || H.callBack || H.file || convUps.size || [...downloads.values()].some((d) => d.busy) || me()?.voice != null || S.reconnect?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0);
 }
 const othersHere = () => runningHosts().reduce((n, x) => n + Math.max(0, x.status.users - (S.conn?.serverId === x.id ? 1 : 0)), 0);
 /// Installs a waiting update when it bothers nobody: you're away from the PC, or have only
@@ -9442,7 +9445,13 @@ function wire() {
   $('#btn-mute').onclick = toggleMute;
   $('#btn-deafen').onclick = toggleDeafen;
   $('#btn-settings').onclick = openSettings;
-  $('#vb-leave').onclick = () => (S.call || H.dialing || H.callConnecting || H.callBack ? hangUp() : send({ t: 'leave_voice' }));
+  $('#vb-leave').onclick = () => {
+    if (S.call || H.dialing || H.callConnecting || H.callBack) return hangUp();
+    // (Only asked for so far, or left over: whatever you're in here ends as well.)
+    const asked = !!H.callWant;
+    if (asked) hangUp();
+    if (!asked || S.reconnect || me()?.voice != null) send({ t: 'leave_voice' });
+  };
   $('#vb-chan').onclick = () => { if (S.call) openConv(S.call.conv); };
   $('#vb-sounds').onclick = openSoundboard;
   $('#vb-rec').onclick = toggleRecording;
@@ -9538,7 +9547,7 @@ function wire() {
     if (!text && !image && !up) return;
     if (up?.pending) return; // already waiting for the upload
     // Reconnecting: keep what was typed (and attached) for when the server is back.
-    if (S.reconnect) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
+    if (S.reconnect || S.connecting) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
     let waiting = false;
     if (S.dmWith != null) sendDm(S.dmWith, text, image);
     else if (S.textChannel != null) {
@@ -9585,7 +9594,7 @@ function wire() {
     const ta = $('#thread-input');
     const text = ta.value.trim();
     if (!text || !S.thread) return;
-    if (S.reconnect) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
+    if (S.reconnect || S.connecting) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
     const msg = { t: 'send_text', channel: S.thread.channel, text, thread: S.thread.id };
     const mentions = findMentions(text);
     if (mentions.length) msg.mentions = mentions;
