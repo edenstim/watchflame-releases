@@ -357,6 +357,8 @@
     window.WfNative.postMessage(now);
   }
   setInterval(tellShell, 500);
+  // Its notifications and call screen speak the app's language.
+  if (window.WF_SHELL) I18N.ready.then(() => window.WfNative.postMessage(JSON.stringify({ t: 'lang', lang: I18N.lang })));
   // For the connection log (kept on the phone): when a connection went, and whether the page
   // itself had stopped.
   if (window.WF_SHELL) {
@@ -408,7 +410,7 @@
       if (given) tellServer(); // (after the account server knows: it turns down servers it wasn't told about)
       if (!H.on || !S.settings?.account) { given = null; return; }
       // (No answer comes if it couldn't be reached: asked again.)
-      if (!asked || (!got && Date.now() - asked > 60_000)) { asked = Date.now(); window.WfNative.postMessage(JSON.stringify({ t: 'push' })); }
+      if (!asked || (!got && Date.now() - asked > 60_000)) { asked = Date.now(); window.WfNative.postMessage(JSON.stringify({ t: 'push', url: window.WF_DECLINE })); }
       if (phone) {
         const req = { t: 'push', ...phone, quiet: S.settings.notify === false || S.settings.status === 'dnd', servers: S.servers.map((s) => s.id).filter(wantsFrom).sort() };
         const now = JSON.stringify(req);
