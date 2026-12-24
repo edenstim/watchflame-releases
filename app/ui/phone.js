@@ -107,6 +107,8 @@
   function closeMembers() { if (S.showMembers) { S.showMembers = false; renderMain(); } }
   /// One step back; false when there's nowhere left to go (the phone app then leaves).
   function goBack() {
+    const q = $('dialog.ask');
+    if (q) { q.close(); return true; }
     const gone = (sel, close) => { const el = $(sel); if (!el || el.hidden) return false; close(el); return true; };
     if (document.fullscreenElement) { document.exitFullscreen(); return true; }
     if ($('#image-view')) { $('#image-view').remove(); return true; }
