@@ -146,3 +146,7 @@ footer a { color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .hero-glow { animation: none; } }
 .card.wide { grid-column: 1 / -1; display: flex; gap: 18px; align-items: center; }
 .card.wide h3 { margin-top: 0; }
+
+/* The menu in narrower windows */
+@media (max-width: 1040px) { .top nav { gap: 14px; } .top nav a { font-size: 14px; white-space: nowrap; } }
+@media (max-width: 880px) { .top nav a:not(.btn) { display: none; } .top nav a.node { display: inline; } }
