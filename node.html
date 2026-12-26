@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watchflame Node: game servers on your own PC or VPS (coming soon)</title>
+<meta name="description" content="Watchflame Node runs game servers for you and your friends on your own PC or Linux server: Valheim, Palworld, Rust, Satisfactory and more, from one simple page. Coming soon.">
+<meta property="og:title" content="Watchflame Node">
+<meta property="og:description" content="Game servers for your group, on your own PC. Coming soon.">
+<meta property="og:image" content="https://www.watchflame.net/img/demo-poster.jpg">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="site.css">
+<style>
+.games { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; max-width: 860px; margin: 0 auto; padding: 0; list-style: none; }
+.games li { padding: 9px 18px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg1); }
+.games .win { margin-left: 6px; font-size: 12px; color: var(--muted); }
+.gamesec { text-align: center; padding-bottom: 40px; }
+.plans { text-align: center; }
+.plans > p { max-width: 640px; margin: 0 auto 26px; }
+.plans .price .amt { font-size: 30px; }
+.plans .price p { color: var(--muted); font-size: 15px; margin: 8px 0 0; }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="./"><img src="icon.png" alt="" width="32" height="32"> Watchflame</a>
+  <nav>
+    <a href="./#features">Features</a>
+    <a href="./#teams">Teams</a>
+    <a href="./#compare">Compare</a>
+    <a href="./#new">What's new</a>
+    <a href="./#plus">Plus</a>
+    <a class="node" href="node.html" aria-current="page" style="color:var(--text)">Node</a>
+    <a href="./#faq">FAQ</a>
+    <a href="app/">Open in browser</a>
+    <a class="btn small" href="./#download">Download</a>
+  </nav>
+</header>
+
+<section class="hero">
+  <div class="hero-glow" aria-hidden="true"></div>
+  <div class="hero-text">
+    <span class="soon">Coming soon</span>
+    <h1 style="margin-top:18px">Watchflame Node.<br><span class="glow">Your games, your servers.</span></h1>
+    <p class="lead">Run game servers for your friends on your own PC, or on a Linux server you rent. Pick a game, give it a name and press Install. Node downloads it, keeps it running and backs up your world, all from one page in your browser.</p>
+  </div>
+  <div class="shot reveal">
+    <div class="window">
+      <div class="window-bar"><i></i><i></i><i></i><span>Watchflame Node</span></div>
+      <img src="img/node.webp" alt="The Watchflame Node dashboard with six example game servers, four of them online, each with its memory use and buttons to stop, restart and manage it" width="1600" height="1100">
+    </div>
+    <p class="muted small">Preview with example servers. Details may change before release.</p>
+  </div>
+</section>
+
+<section class="gamesec">
+  <h2 class="reveal">Ten games planned to start</h2>
+  <ul class="games reveal"><li>Valheim</li><li>Palworld</li><li>Enshrouded <span class=win>Windows only</span></li><li>V Rising <span class=win>Windows only</span></li><li>ARK: Survival Ascended <span class=win>Windows only</span></li><li>Rust</li><li>7 Days to Die</li><li>Project Zomboid</li><li>Satisfactory</li><li>Soulmask</li></ul>
+  <p class="muted small" style="margin-top:20px">All ten on Windows, seven of them on Linux too. Missing yours? Write to <a href="mailto:support@watchflame.net">support@watchflame.net</a> and tell us which game to add next.</p>
+</section>
+
+<section class="features">
+  <h2 class="reveal">What you can expect</h2>
+
+  <div class="row reveal">
+    <div class="row-text">
+      <span class="kicker">Settings</span>
+      <h3>Forms, not config files</h3>
+      <p>Change difficulty, drop rates, passwords and player limits in a clear form, with an explanation next to each setting. Like editing the file yourself? You can do that too, and the old version is always kept.</p>
+    </div>
+    <figure class="pic wide"><img src="img/node-settings.webp" alt="Valheim's gameplay settings as a form: portal rules, resource drop rate, raids, combat difficulty and death penalty" width="1353" height="786" loading="lazy"></figure>
+  </div>
+
+  <div class="grid more">
+    <div class="card reveal"><div class="ico">📦</div><h3>Install in a few clicks</h3><p>Node gets the server from Steam and sets it up. No command lines and no hunting through guides.</p></div>
+    <div class="card reveal"><div class="ico">💾</div><h3>Your world, backed up</h3><p>Back up by hand or on a schedule, and go back to an earlier world with one button. Before it does, Node keeps a copy of the current one.</p></div>
+    <div class="card reveal"><div class="ico">🔁</div><h3>Keeps itself running</h3><p>If a server crashes, Node starts it again. After you restart your PC, your servers can come back on their own.</p></div>
+    <div class="card reveal"><div class="ico">⏰</div><h3>On a schedule</h3><p>Restarts, backups and game updates at the hours you choose.</p></div>
+    <div class="card reveal"><div class="ico">💬</div><h3>Tells your group</h3><p>Send a message to your Watchflame channel when a server starts, stops or crashes, so everyone knows when it's time to play.</p></div>
+    <div class="card reveal"><div class="ico">🏠</div><h3>Stays on your PC</h3><p>Games, worlds and backups are on your own drive. The control page only opens on your PC, unless you allow the other devices in your home.</p></div>
+    <div class="card reveal wide"><div class="ico">🐧</div><div><h3>Windows, Linux or your own VPS</h3><p>Use the PC you play on, an old one in the closet, or a Linux server you rent, so your world stays online while your PC is off. Node is a single file, and it's the same control page everywhere.</p></div></div>
+  </div>
+</section>
+
+<section class="plans">
+  <h2 class="reveal">Free to start</h2>
+  <p class="muted">Node will be a separate, free download that works with Watchflame.</p>
+  <div class="grid reveal" style="text-align:center">
+    <div class="price"><div class="per">Free</div><div class="amt">1 game server</div><p>Everything you need to host a game for your friends.</p></div>
+    <div class="price best"><div class="per">Watchflame Plus</div><div class="amt">3 game servers</div><p>Included in the Plus subscription, with as many schedules as you like and your own game templates.</p></div>
+    <div class="price"><div class="per">Pro</div><div class="amt">Unlimited</div><p>For people who host a lot. Planned for later; the price isn't set yet.</p></div>
+  </div>
+</section>
+
+<section class="faq">
+  <h2>Questions</h2>
+  <details><summary>When can I get it?</summary><p>We're testing it now and will put the download here when it's ready. There's no date yet.</p></details>
+  <details><summary>What kind of PC do I need?</summary><p>Windows 10 or 11, or 64-bit Linux. How much memory you need depends on the game: many servers want 4 to 16 GB each, on top of what you use for playing. The server is online while the PC is on.</p></details>
+  <details><summary>Can I run it on a VPS?</summary><p>Yes, on a Linux VPS or dedicated server with a 64-bit Intel or AMD processor that you rent from any provider. Check the memory first: the smallest plans are too small for most games. Setting it up takes some basic Linux knowledge, and we'll have a guide for opening the control page safely from home. ARK: Survival Ascended, Enshrouded and V Rising need Windows. This is a server you rent and look after yourself; it's separate from the chat servers we host.</p></details>
+  <details><summary>How do my friends join?</summary><p>In the game itself, with the address Node shows you. If it runs at home, most games need ports opened on your router for friends outside. Node shows which ones, and gives you the matching rule for the Windows firewall. On a VPS there's no router, only its firewall.</p></details>
+  <details><summary>Do I need the Watchflame app?</summary><p>Not to run a game server. Together they do more: messages in your channel when a server starts or stops, and more servers with Plus.</p></details>
+  <details><summary>Do I need to own the game?</summary><p>For these games the server is a free download from Steam. To play, everyone needs their own copy of the game.</p></details>
+</section>
+
+<p class="muted small" style="text-align:center;padding:0 6vw 30px">Game names belong to their owners. Watchflame isn't connected with them, or with Valve or Steam.</p>
+
+<footer>
+  <div><img src="icon.png" alt="" width="20" height="20"> Watchflame is made by Mineral Heights LLC.</div>
+  <div class="links"><a href="terms.html">Terms</a><a href="privacy.html">Privacy</a><a href="mailto:support@watchflame.net">support@watchflame.net</a></div>
+</footer>
+
+<script>
+// Visits and download clicks, counted by GoatCounter (no cookies). Only a tiny picture is
+// asked for: its script isn't loaded, because the browser version shares this address.
+const tally = (q) => { if (!navigator.webdriver) new Image().src = `https://watchflame.goatcounter.com/count?${new URLSearchParams({ ...q, rnd: Math.random().toString(36).slice(2) })}`; };
+tally({ p: location.pathname, t: document.title, r: document.referrer, q: location.search, s: screen.width });
+document.querySelectorAll('[data-dl]').forEach((el) => el.addEventListener('click', () => {
+  tally({ p: 'download-click', t: 'Download clicked', e: 'true' });
+}));
+</script>
+<script>
+// Things fade in as they scroll into view (not for people who asked for less motion).
+// A plain check on each scroll: cheap, and it works everywhere.
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  const els = [...document.querySelectorAll('.reveal')];
+  document.documentElement.classList.add('anim');
+  els.forEach((el, i) => el.style.setProperty('--d', `${(i % 3) * 70}ms`));
+  const check = () => {
+    const h = innerHeight;
+    for (const el of els) if (!el.classList.contains('in') && el.getBoundingClientRect().top < h * 0.92) el.classList.add('in');
+  };
+  addEventListener('scroll', check, { passive: true });
+  addEventListener('resize', check);
+  addEventListener('load', check);
+  check();
+}
+</script>
+
+</body>
+</html>
