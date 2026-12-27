@@ -11,9 +11,22 @@
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="site.css">
 <style>
-.games { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; max-width: 860px; margin: 0 auto; padding: 0; list-style: none; }
-.games li { padding: 9px 18px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg1); }
-.games .win { margin-left: 6px; font-size: 12px; color: var(--muted); }
+.games { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; max-width: 1150px; margin: 0 auto; padding: 0; list-style: none; }
+.games li { position: relative; aspect-ratio: 5 / 3; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); text-align: left; }
+.games img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .5s ease; }
+.games li:hover img { transform: scale(1.05); }
+.games li > span { position: absolute; inset: auto 0 0; padding: 34px 12px 10px; font-weight: 600; line-height: 1.25; color: #fff; background: linear-gradient(transparent, rgba(0,0,0,.8)); }
+.games .ask a { display: flex; flex-direction: column; justify-content: center; height: 100%; padding: 12px; text-align: center; font-size: 14px; color: var(--muted); text-decoration: none; background: var(--card, transparent); }
+.games .ask b { color: #ffa04d; font-size: 16px; }
+.games .win { display: block; font-size: 12px; font-weight: 400; color: #d9cfc4; }
+.sets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; align-items: start; max-width: 1150px; margin: -40px auto 100px; }
+.sets figure { margin: 0; }
+.sets img { width: 100%; height: auto; aspect-ratio: 902 / 887; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: 14px; display: block; -webkit-mask-image: linear-gradient(#000 80%, transparent); mask-image: linear-gradient(#000 80%, transparent); }
+.sets figcaption { margin-top: 8px; color: var(--muted); font-size: 15px; text-align: left; }
+.sets b { display: block; color: var(--text); }
+.pic picture { display: contents; }
+@media (max-width: 900px) { .games { grid-template-columns: repeat(2, 1fr); } .games .ask { grid-column: 1 / -1; aspect-ratio: auto; } .sets { grid-template-columns: 1fr; margin-top: 0; } }
+@media (prefers-reduced-motion: reduce) { .games li:hover img { transform: none; } }
 .gamesec { text-align: center; padding-bottom: 40px; }
 .plans { text-align: center; }
 .plans > p { max-width: 640px; margin: 0 auto 26px; }
@@ -42,25 +55,50 @@
   <div class="hero-text">
     <span class="soon">Coming soon</span>
     <h1 style="margin-top:18px">Watchflame Node.<br><span class="glow">Your games, your servers.</span></h1>
-    <p class="lead">Run game servers for your friends on your own PC, or on a Linux server you rent. Pick a game, give it a name and press Install. Node downloads it, keeps it running and backs up your world, all from one page in your browser.</p>
+    <p class="lead">Run game servers for your friends on your own PC, or on a Linux server you rent. Pick a game, give it a name and press Download. Node gets it from Steam, keeps it running and backs up your world, all from one page in your browser.</p>
   </div>
   <div class="shot reveal">
     <div class="window">
       <div class="window-bar"><i></i><i></i><i></i><span>Watchflame Node</span></div>
-      <img src="img/node.webp" alt="The Watchflame Node dashboard with six example game servers, four of them online, each with its memory use and buttons to stop, restart and manage it" width="1600" height="1100">
+      <picture><source srcset="img/node-still.webp" media="(prefers-reduced-motion: reduce)"><img src="img/node-live.webp" alt="The Watchflame Node page with six example game servers. Five are running: the number of people playing goes up and down and the processor and memory graphs move along" width="1200" height="958"></picture>
     </div>
-    <p class="muted small">Preview with example servers. Details may change before release.</p>
+    <p class="muted small">Recorded with example servers and sped up. Details may change before release.</p>
   </div>
 </section>
 
 <section class="gamesec">
-  <h2 class="reveal">Ten games planned to start</h2>
-  <ul class="games reveal"><li>Valheim</li><li>Palworld</li><li>Enshrouded <span class=win>Windows only</span></li><li>V Rising <span class=win>Windows only</span></li><li>ARK: Survival Ascended <span class=win>Windows only</span></li><li>Rust</li><li>7 Days to Die</li><li>Project Zomboid</li><li>Satisfactory</li><li>Soulmask</li></ul>
-  <p class="muted small" style="margin-top:20px">All ten on Windows, seven of them on Linux too. Missing yours? Write to <a href="mailto:support@watchflame.net">support@watchflame.net</a> and tell us which game to add next.</p>
+  <h2 class="reveal">14 games planned to start</h2>
+  <ul class="games reveal">
+    <li><img src="img/games/valheim.webp" alt="" width="600" height="240" loading="lazy"><span>Valheim</span></li>
+    <li><img src="img/games/palworld.webp" alt="" width="600" height="240" loading="lazy"><span>Palworld</span></li>
+    <li><img src="img/games/enshrouded.webp" alt="" width="600" height="240" loading="lazy"><span>Enshrouded <span class="win">Windows only</span></span></li>
+    <li><img src="img/games/vrising.webp" alt="" width="600" height="240" loading="lazy"><span>V Rising <span class="win">Windows only</span></span></li>
+    <li><img src="img/games/ark-sa.webp" alt="" width="600" height="240" loading="lazy"><span>ARK: Survival Ascended <span class="win">Windows only</span></span></li>
+    <li><img src="img/games/rust.webp" alt="" width="600" height="240" loading="lazy"><span>Rust</span></li>
+    <li><img src="img/games/7d2d.webp" alt="" width="600" height="240" loading="lazy"><span>7 Days to Die</span></li>
+    <li><img src="img/games/project-zomboid.webp" alt="" width="600" height="240" loading="lazy"><span>Project Zomboid</span></li>
+    <li><img src="img/games/satisfactory.webp" alt="" width="600" height="240" loading="lazy"><span>Satisfactory</span></li>
+    <li><img src="img/games/soulmask.webp" alt="" width="600" height="240" loading="lazy"><span>Soulmask</span></li>
+    <li><img src="img/games/conan-exiles.webp" alt="" width="600" height="240" loading="lazy"><span>Conan Exiles <span class="win">Windows only</span></span></li>
+    <li><img src="img/games/sons-of-the-forest.webp" alt="" width="600" height="240" loading="lazy"><span>Sons of the Forest <span class="win">Windows only</span></span></li>
+    <li><img src="img/games/abiotic-factor.webp" alt="" width="600" height="240" loading="lazy"><span>Abiotic Factor <span class="win">Windows only</span></span></li>
+    <li><img src="img/games/core-keeper.webp" alt="" width="600" height="240" loading="lazy"><span>Core Keeper <span class="win">Windows only</span></span></li>
+    <li class="ask"><a href="mailto:support@watchflame.net"><b>Missing yours?</b> Tell us which game to add next</a></li>
+  </ul>
+  <p class="muted small" style="margin-top:20px">All 14 on Windows, seven of them on Linux too.</p>
 </section>
 
 <section class="features">
   <h2 class="reveal">What you can expect</h2>
+
+  <div class="row flip reveal">
+    <div class="row-text">
+      <span class="kicker">Live</span>
+      <h3>See who's on without starting the game</h3>
+      <p>For most games, Node shows how many people are playing right now, next to the processor and memory each server uses. Open a server to read its console as it happens and type commands into it.</p>
+    </div>
+    <figure class="pic wide"><picture><source srcset="img/node-server-still.webp" media="(prefers-reduced-motion: reduce)"><img src="img/node-server.webp" alt="One example server up close: players join and leave, and each one shows up in the console and in the number playing" width="976" height="870" loading="lazy"></picture></figure>
+  </div>
 
   <div class="row reveal">
     <div class="row-text">
@@ -68,14 +106,29 @@
       <h3>Forms, not config files</h3>
       <p>Change difficulty, drop rates, passwords and player limits in a clear form, with an explanation next to each setting. Like editing the file yourself? You can do that too, and the old version is always kept.</p>
     </div>
-    <figure class="pic wide"><img src="img/node-settings.webp" alt="Valheim's gameplay settings as a form: portal rules, resource drop rate, raids, combat difficulty and death penalty" width="1353" height="786" loading="lazy"></figure>
+    <figure class="pic wide"><img src="img/node-set-valheim.webp" alt="Valheim's settings as a form: portal rules, resource drop rate, raids, combat difficulty and death penalty" width="902" height="834" loading="lazy"></figure>
+  </div>
+
+  <div class="sets reveal">
+    <figure><img src="img/node-set-7d2d.webp" alt="7 Days to Die settings: zombie speeds by day and night, and how often the blood moon comes" width="902" height="1506" loading="lazy"><figcaption><b>7 Days to Die</b> How fast the zombies run, and when the blood moon comes</figcaption></figure>
+    <figure><img src="img/node-set-palworld.webp" alt="Palworld settings: experience, capture rate, egg time, and the speed of day and night" width="902" height="1076" loading="lazy"><figcaption><b>Palworld</b> Experience, capture rate, eggs, and day and night</figcaption></figure>
+    <figure><img src="img/node-set-vrising.webp" alt="V Rising settings: stack size, loot, crafting speed and castle decay" width="902" height="887" loading="lazy"><figcaption><b>V Rising</b> Loot, crafting speed and how castles decay</figcaption></figure>
+  </div>
+
+  <div class="row flip reveal">
+    <div class="row-text">
+      <span class="kicker">Updates</span>
+      <h3>The game has an update? Node takes care of it</h3>
+      <p>Node notices when a game has a new version on Steam. It waits until nobody is playing, backs up the world, updates the server and starts it again. Prefer a set time, or just a message so you can decide? That's one click.</p>
+    </div>
+    <figure class="pic wide"><img src="img/node-set-updates.webp" alt="The Game updates setting with four choices: when nobody is playing, at a set time, right away, or only tell me" width="1239" height="378" loading="lazy"></figure>
   </div>
 
   <div class="grid more">
-    <div class="card reveal"><div class="ico">📦</div><h3>Install in a few clicks</h3><p>Node gets the server from Steam and sets it up. No command lines and no hunting through guides.</p></div>
+    <div class="card reveal"><div class="ico">📦</div><h3>Set up in a few clicks</h3><p>Node gets the server from Steam and sets it up. No command lines and no hunting through guides.</p></div>
     <div class="card reveal"><div class="ico">💾</div><h3>Your world, backed up</h3><p>Back up by hand or on a schedule, and go back to an earlier world with one button. Before it does, Node keeps a copy of the current one.</p></div>
     <div class="card reveal"><div class="ico">🔁</div><h3>Keeps itself running</h3><p>If a server crashes, Node starts it again. After you restart your PC, your servers can come back on their own.</p></div>
-    <div class="card reveal"><div class="ico">⏰</div><h3>On a schedule</h3><p>Restarts, backups and game updates at the hours you choose.</p></div>
+    <div class="card reveal"><div class="ico">⏰</div><h3>On a schedule</h3><p>Restarts and backups at the hours you choose, so they happen while everyone sleeps.</p></div>
     <div class="card reveal"><div class="ico">💬</div><h3>Tells your group</h3><p>Send a message to your Watchflame channel when a server starts, stops or crashes, so everyone knows when it's time to play.</p></div>
     <div class="card reveal"><div class="ico">🏠</div><h3>Stays on your PC</h3><p>Games, worlds and backups are on your own drive. The control page only opens on your PC, unless you allow the other devices in your home.</p></div>
     <div class="card reveal wide"><div class="ico">🐧</div><div><h3>Windows, Linux or your own VPS</h3><p>Use the PC you play on, an old one in the closet, or a Linux server you rent, so your world stays online while your PC is off. Node is a single file, and it's the same control page everywhere.</p></div></div>
@@ -96,13 +149,13 @@
   <h2>Questions</h2>
   <details><summary>When can I get it?</summary><p>We're testing it now and will put the download here when it's ready. There's no date yet.</p></details>
   <details><summary>What kind of PC do I need?</summary><p>Windows 10 or 11, or 64-bit Linux. How much memory you need depends on the game: many servers want 4 to 16 GB each, on top of what you use for playing. The server is online while the PC is on.</p></details>
-  <details><summary>Can I run it on a VPS?</summary><p>Yes, on a Linux VPS or dedicated server with a 64-bit Intel or AMD processor that you rent from any provider. Check the memory first: the smallest plans are too small for most games. Setting it up takes some basic Linux knowledge, and we'll have a guide for opening the control page safely from home. ARK: Survival Ascended, Enshrouded and V Rising need Windows. This is a server you rent and look after yourself; it's separate from the chat servers we host.</p></details>
+  <details><summary>Can I run it on a VPS?</summary><p>Yes, on a Linux VPS or dedicated server with a 64-bit Intel or AMD processor that you rent from any provider. Check the memory first: the smallest plans are too small for most games. Setting it up takes some basic Linux knowledge, and we'll have a guide for opening the control page safely from home. The games marked “Windows only” above need Windows. This is a server you rent and look after yourself; it's separate from the chat servers we host.</p></details>
   <details><summary>How do my friends join?</summary><p>In the game itself, with the address Node shows you. If it runs at home, most games need ports opened on your router for friends outside. Node shows which ones, and gives you the matching rule for the Windows firewall. On a VPS there's no router, only its firewall.</p></details>
   <details><summary>Do I need the Watchflame app?</summary><p>Not to run a game server. Together they do more: messages in your channel when a server starts or stops, and more servers with Plus.</p></details>
   <details><summary>Do I need to own the game?</summary><p>For these games the server is a free download from Steam. To play, everyone needs their own copy of the game.</p></details>
 </section>
 
-<p class="muted small" style="text-align:center;padding:0 6vw 30px">Game names belong to their owners. Watchflame isn't connected with them, or with Valve or Steam.</p>
+<p class="muted small" style="text-align:center;padding:0 6vw 30px">The game pictures here are our own drawings, not artwork from the games. Game names belong to their owners. Watchflame isn't connected with them, or with Valve or Steam.</p>
 
 <footer>
   <div><img src="icon.png" alt="" width="20" height="20"> Watchflame is made by Mineral Heights LLC.</div>
