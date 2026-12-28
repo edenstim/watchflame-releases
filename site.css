@@ -150,3 +150,21 @@ footer a { color: var(--muted); }
 /* The menu in narrower windows */
 @media (max-width: 1040px) { .top nav { gap: 14px; } .top nav a { font-size: 14px; white-space: nowrap; } }
 @media (max-width: 880px) { .top nav a:not(.btn) { display: none; } .top nav a.node { display: inline; } }
+
+/* One plan for Watchflame and Node: the same section on both pages. */
+.plans { text-align: center; background: linear-gradient(180deg, transparent, var(--bg1)); }
+.plans > p { max-width: 680px; margin: 0 auto 14px; }
+.plans > .lead { margin-bottom: 44px; }
+.tiers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; max-width: 1150px; margin: 0 auto 36px; align-items: stretch; }
+.tiers .price { padding: 30px 24px 26px; }
+.tiers h3 { margin: 0 0 6px; font-size: 22px; }
+.tiers .amt small { font-size: 17px; font-weight: 400; color: var(--muted); }
+.tiers h4 { text-align: left; font-size: 15px; margin: 24px 0 4px; padding-top: 16px; border-top: 1px solid var(--line); }
+.tiers .soon { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+.tiers ul { list-style: none; padding: 0; margin: 0; text-align: left; font-size: 15px; color: var(--muted); }
+.tiers li { padding: 5px 0 5px 24px; position: relative; }
+.tiers li::before { content: "✓"; position: absolute; left: 0; color: var(--accent); font-weight: 700; }
+.tiers li b { color: var(--text); }
+.tiers p { text-align: left; font-size: 15px; color: var(--muted); margin: 18px 0 0; }
+.price .tag.quiet { background: var(--bg3); color: var(--text); }
+@media (max-width: 900px) { .tiers { grid-template-columns: 1fr; max-width: 460px; } }
