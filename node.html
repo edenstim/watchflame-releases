@@ -9,7 +9,7 @@
 <meta property="og:description" content="Game servers for your group, on your own PC. Coming soon.">
 <meta property="og:image" content="https://www.watchflame.net/img/demo-poster.jpg">
 <link rel="icon" href="icon.png">
-<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="site.css?v=2">
 <style>
 .games { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; max-width: 1150px; margin: 0 auto; padding: 0; list-style: none; }
 .games li { position: relative; aspect-ratio: 5 / 3; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); text-align: left; }
@@ -28,14 +28,6 @@
 @media (max-width: 900px) { .games { grid-template-columns: repeat(2, 1fr); } .games .ask { grid-column: 1 / -1; aspect-ratio: auto; } .sets { grid-template-columns: 1fr; margin-top: 0; } }
 @media (prefers-reduced-motion: reduce) { .games li:hover img { transform: none; } }
 .gamesec { text-align: center; padding-bottom: 40px; }
-.plans { text-align: center; }
-.plans > p { max-width: 640px; margin: 0 auto 26px; }
-.plans .price .amt { font-size: 30px; }
-.plans .price p { color: var(--muted); font-size: 15px; margin: 8px 0 0; }
-.plans .cost { font-weight: 700; margin-top: 4px; }
-.plans .price ul { list-style: none; padding: 0; margin: 14px 0 0; text-align: left; color: var(--muted); font-size: 15px; }
-.plans .price li { padding: 5px 0 5px 22px; position: relative; }
-.plans .price li::before { content: "✓"; position: absolute; left: 0; color: var(--text); }
 </style>
 </head>
 <body>
@@ -46,7 +38,7 @@
     <a href="./#teams">Teams</a>
     <a href="./#compare">Compare</a>
     <a href="./#new">What's new</a>
-    <a href="./#plus">Plus</a>
+    <a href="#pricing">Pricing</a>
     <a class="node" href="node.html" aria-current="page" style="color:var(--text)">Node</a>
     <a href="./#faq">FAQ</a>
     <a href="app/">Open in browser</a>
@@ -64,7 +56,7 @@
   <div class="shot reveal">
     <div class="window">
       <div class="window-bar"><i></i><i></i><i></i><span>Watchflame Node</span></div>
-      <picture><source srcset="img/node-still.webp" media="(prefers-reduced-motion: reduce)"><img src="img/node-live.webp" alt="The Watchflame Node page with six example game servers. Five are running: the number of people playing goes up and down and the processor and memory graphs move along" width="1200" height="958"></picture>
+      <picture><source srcset="img/node-still.webp" media="(prefers-reduced-motion: reduce)"><img src="img/node-live.webp" alt="The Watchflame Node page with six example game servers. Five are running: the number of people playing goes up and down and the processor and memory graphs move along" width="1280" height="1022"></picture>
     </div>
     <p class="muted small">Recorded with example servers and sped up. Details may change before release.</p>
   </div>
@@ -157,18 +149,29 @@
   </div>
 </section>
 
-<section class="plans">
-  <h2 class="reveal">Free to start</h2>
-  <p class="muted">Node will be a separate, free download that works with Watchflame.</p>
-  <div class="grid reveal" style="text-align:center">
-    <div class="price"><div class="per">Free</div><div class="amt">1 game server</div><div class="cost">$0</div>
-      <ul><li>Every game on this page</li><li>Mods, backups and game updates</li><li>Player counts and the live console</li><li>1 schedule for your server</li><li>Messages to 1 channel</li></ul></div>
-    <div class="price best"><div class="per">Watchflame Plus</div><div class="amt">3 game servers</div><div class="cost">$3 a month or $30 a year</div>
-      <ul><li>Everything in Free</li><li>As many schedules as you like</li><li>Messages to as many channels as you like</li><li>Add other Steam games yourself</li><li>All the <a href="./#plus">Plus extras</a> in Watchflame</li></ul></div>
-    <div class="price"><div class="per">Pro</div><div class="amt">Unlimited servers</div><div class="cost">$7 a month or $70 a year</div>
-      <ul><li>Everything in Watchflame Plus, in Node and in the Watchflame app</li><li>No limit on servers, only what your PC can handle</li><li>For big groups and communities</li></ul><p>Not on sale yet. It comes after Node's first release.</p></div>
+<section id="pricing" class="plans">
+  <h2 class="reveal">One subscription for both</h2>
+  <p class="lead">Watchflame and Watchflame Node come as a pair, so you never pay for them separately. Both are free to use, and one subscription adds the extras in both.</p>
+  <div class="tiers reveal">
+    <div class="price"><h3>Free</h3><div class="amt">$0</div><div class="per">for as long as you like</div>
+      <h4>Watchflame</h4>
+      <ul><li>Voice, chat, servers, roles and events</li><li>Screen sharing at 720p, 30 fps</li><li>Files up to 25 MB</li><li>Recordings up to 30 minutes</li><li>Soundboard, recaps and Wrapped</li></ul>
+      <h4>Watchflame Node <span class="soon">coming soon</span></h4>
+      <ul><li><b>1 game server</b></li><li>Every supported game</li><li>Mods, backups and game updates</li><li>1 schedule, messages to 1 channel</li></ul></div>
+    <div class="price best"><div class="tag">Early supporter price</div><h3>Plus</h3><div class="amt">$3<small> a month</small></div><div class="per">or $30 a year (2 months free)</div>
+      <h4>Watchflame</h4>
+      <ul><li>Screen sharing at 1440p, 60 fps</li><li>Video files at 1080p, 60 seconds of instant replay</li><li>Studio voice and 256 kbps sound</li><li>Files up to 500 MB, or as big as the disk allows on a server on your PC</li><li>Recordings with no time limit, each person on their own track</li><li>12 soundboard clips and up to 100 custom emoji per server</li><li>Plus badge, name color and extra themes</li></ul>
+      <h4>Watchflame Node <span class="soon">coming soon</span></h4>
+      <ul><li><b>3 game servers</b></li><li>As many schedules and channels as you like</li><li>Add other Steam games yourself</li></ul></div>
+    <div class="price"><div class="tag quiet">Comes after Node's first release</div><h3>Pro</h3><div class="amt">$7<small> a month</small></div><div class="per">or $70 a year (2 months free)</div>
+      <h4>Watchflame</h4>
+      <ul><li><b>Everything in Plus</b></li></ul>
+      <h4>Watchflame Node <span class="soon">coming soon</span></h4>
+      <ul><li><b>Unlimited game servers</b>, only limited by what your PC can handle</li><li>Everything in Plus</li></ul>
+      <p>For big groups and communities. If you don't run more than 3 game servers, Plus is all you need.</p></div>
   </div>
-  <p class="muted small" style="margin-top:26px"><b>Early supporter price on Plus.</b> Subscribe now and you keep $3 a month (or $30 a year) for as long as you stay subscribed, even if the price goes up later.</p>
+  <p class="muted small"><b>Early supporter price on Plus.</b> Subscribe now and you keep $3 a month (or $30 a year) for as long as you stay subscribed, even if the price goes up later.</p>
+  <p class="muted small">Get Plus in the Watchflame app: Settings › Plus. It needs a free account, and works on servers on your own PC too. Cancel any time. Payments by Stripe. There's also a tip jar right next to it.</p>
 </section>
 
 <section class="faq">
@@ -178,6 +181,7 @@
   <details><summary>Can I run it on a VPS?</summary><p>Yes, on a Linux VPS or dedicated server with a 64-bit Intel or AMD processor that you rent from any provider. Check the memory first: the smallest plans are too small for most games. Setting it up takes some basic Linux knowledge, and we'll have a guide for opening the control page safely from home. The games marked “Windows only” above need Windows. This is a server you rent and look after yourself; it's separate from the chat servers we host.</p></details>
   <details><summary>Which games can have mods?</summary><p>Project Zomboid, Conan Exiles, Soulmask, Palworld, ARK: Survival Ascended, 7 Days to Die, Valheim, Rust, Satisfactory, Sons of the Forest, Core Keeper, Abiotic Factor and Minecraft: Java Edition. V Rising and Enshrouded can't have mods for now, because their makers would have to allow it first. For Palworld, only the Windows server takes mods. In some games your friends get the mods by themselves when they join, in others they have to install them too; Node tells you which. Mods are made by other players, not by us, so only add ones you trust.</p></details>
   <details><summary>How do my friends join?</summary><p>In the game itself, with the address Node shows you. If it runs at home, most games need ports opened on your router for friends outside. Node shows which ones, and gives you the matching rule for the Windows firewall. On a VPS there's no router, only its firewall.</p></details>
+  <details><summary>Do I pay separately for Watchflame and Watchflame Node?</summary><p>No, it's one subscription. Plus gives you the extras in Watchflame and 3 game servers in Node once Node is out. Pro, which comes later, includes everything in Plus and has no limit on game servers. You never need both.</p></details>
   <details><summary>Do I need the Watchflame app?</summary><p>Not to run a game server. Together they do more: messages in your channel when a server starts or stops, and more servers with Plus.</p></details>
   <details><summary>Do I need to own the game?</summary><p>The server is a free download, from Steam or from the game's makers. To play, everyone needs their own copy of the game.</p></details>
 </section>
