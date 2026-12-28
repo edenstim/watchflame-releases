@@ -9,7 +9,7 @@
 <meta property="og:description" content="Free voice chat, text chat and screen sharing for your group. No ads, no tracking.">
 <meta property="og:image" content="https://www.watchflame.net/img/demo-poster.jpg">
 <link rel="icon" href="icon.png">
-<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="site.css?v=2">
 </head>
 <body>
 <header class="top">
@@ -19,7 +19,7 @@
     <a href="#teams">Teams</a>
     <a href="#compare">Compare</a>
     <a href="#new">What's new</a>
-    <a href="#plus">Plus</a>
+    <a href="#plus">Pricing</a>
     <a class="node" href="node.html">Node</a>
     <a href="#faq">FAQ</a>
     <a href="app/">Open in browser</a>
@@ -181,32 +181,35 @@
   </div>
 </section>
 
-<section id="plus" class="plus">
-  <div class="plus-text">
-    <h2>Watchflame <span class="glow">Plus</span></h2>
-    <p class="lead">Watchflame is free, and the important things stay free: voice, chat, 720p sharing, roles, events and recaps, plus a soundboard and 30-minute recordings. Plus is for people who want a little more, and it keeps the servers running.</p>
-    <ul class="ticks">
-      <li>Screen sharing at 1440p and 60 fps (free: 720p, 30 fps)</li>
-      <li>Video file streaming at 1080p, and 60 seconds of instant replay</li>
-      <li>Studio voice: broadcast, warm and clear mic presets, and bass and treble for each person you hear</li>
-      <li>256 kbps voice</li>
-      <li>Recordings with no 30 minute limit, and multi-track: each person on their own track</li>
-      <li>Files up to 500 MB on our servers, or as big as the disk allows on a server on your PC (free: 25 MB)</li>
-      <li>12 soundboard clips of up to 15 seconds, and up to 100 custom emoji per server</li>
-      <li>A Plus badge, name color and extra themes, including your own custom colors</li>
-    </ul>
+<section id="plus" class="plans">
+  <h2 class="reveal">One subscription for both</h2>
+  <p class="lead">Watchflame and Watchflame Node come as a pair, so you never pay for them separately. Both are free to use, and one subscription adds the extras in both.</p>
+  <div class="tiers reveal">
+    <div class="price"><h3>Free</h3><div class="amt">$0</div><div class="per">for as long as you like</div>
+      <h4>Watchflame</h4>
+      <ul><li>Voice, chat, servers, roles and events</li><li>Screen sharing at 720p, 30 fps</li><li>Files up to 25 MB</li><li>Recordings up to 30 minutes</li><li>Soundboard, recaps and Wrapped</li></ul>
+      <h4>Watchflame Node <span class="soon">coming soon</span></h4>
+      <ul><li><b>1 game server</b></li><li>Every supported game</li><li>Mods, backups and game updates</li><li>1 schedule, messages to 1 channel</li></ul></div>
+    <div class="price best"><div class="tag">Early supporter price</div><h3>Plus</h3><div class="amt">$3<small> a month</small></div><div class="per">or $30 a year (2 months free)</div>
+      <h4>Watchflame</h4>
+      <ul><li>Screen sharing at 1440p, 60 fps</li><li>Video files at 1080p, 60 seconds of instant replay</li><li>Studio voice and 256 kbps sound</li><li>Files up to 500 MB, or as big as the disk allows on a server on your PC</li><li>Recordings with no time limit, each person on their own track</li><li>12 soundboard clips and up to 100 custom emoji per server</li><li>Plus badge, name color and extra themes</li></ul>
+      <h4>Watchflame Node <span class="soon">coming soon</span></h4>
+      <ul><li><b>3 game servers</b></li><li>As many schedules and channels as you like</li><li>Add other Steam games yourself</li></ul></div>
+    <div class="price"><div class="tag quiet">Comes after Node's first release</div><h3>Pro</h3><div class="amt">$7<small> a month</small></div><div class="per">or $70 a year (2 months free)</div>
+      <h4>Watchflame</h4>
+      <ul><li><b>Everything in Plus</b></li></ul>
+      <h4>Watchflame Node <span class="soon">coming soon</span></h4>
+      <ul><li><b>Unlimited game servers</b>, only limited by what your PC can handle</li><li>Everything in Plus</li></ul>
+      <p>For big groups and communities. If you don't run more than 3 game servers, Plus is all you need.</p></div>
   </div>
-  <div class="prices">
-    <div class="price"><div class="amt">$3</div><div class="per">a month</div></div>
-    <div class="price best"><div class="tag">2 months free</div><div class="amt">$30</div><div class="per">a year</div></div>
-    <p class="muted small"><b>Early supporter price.</b> Subscribe now and you keep $3 a month (or $30 a year) for as long as you stay subscribed, even if the price goes up later.</p>
-    <p class="muted small">Buy it in the app: Settings › Plus. It needs a free account, and works on servers on your own PC too. Cancel any time. Payments by Stripe. Not ready for Plus? The tip jar is right next to it.</p>
-  </div>
+  <p class="muted small"><b>Early supporter price on Plus.</b> Subscribe now and you keep $3 a month (or $30 a year) for as long as you stay subscribed, even if the price goes up later.</p>
+  <p class="muted small">Get Plus in the Watchflame app: Settings › Plus. It needs a free account, and works on servers on your own PC too. Cancel any time. Payments by Stripe. There's also a tip jar right next to it.</p>
 </section>
 
 <section id="faq" class="faq">
   <h2>Questions</h2>
   <details><summary>Is Watchflame really free?</summary><p>Yes. Voice, chat, screen sharing, servers and everything you need to hang out are free. Plus is optional and adds higher quality and extras.</p></details>
+  <details><summary>Do I pay separately for Watchflame and Watchflame Node?</summary><p>No, it's one subscription. Plus gives you the extras in Watchflame and 3 game servers in Node once Node is out. Pro, which comes later, includes everything in Plus and has no limit on game servers. You never need both.</p></details>
   <details><summary>Do I need an account?</summary><p>Not in the Windows app, if you host on your own PC. Choose "Use without an account", pick a name, and you can host servers there and join servers on friends' PCs with an invite link. Servers on our VPS need a free account. A free account adds an always-on server of your own on our computers, chats and calls outside a server, a friends list, your servers on your phone, in a browser and on your other PCs, and Plus. You can create one any time and keep your servers, roles and name. Without one, all of that lives only on your PC, so turn on backups in Settings.</p></details>
   <details><summary>Where are my messages kept?</summary><p>On whoever hosts your server: a member's own PC, or our server if you created it there. Direct messages are end-to-end encrypted, so even we can't read them. See the <a href="privacy.html">privacy policy</a>.</p></details>
   <details><summary>Do I need to forward ports or set anything up?</summary><p>No. Watchflame connects people directly when it can, and through a relay when it can't. Hosting a server on your PC is one click.</p></details>
