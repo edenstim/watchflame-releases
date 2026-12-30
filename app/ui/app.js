@@ -1817,28 +1817,40 @@ function openNotifySettings() {
 let audioCtx = null;
 // (`H.quiet`: a PC of yours is on it, and keeps this phone quiet.)
 const dnd = () => (S.settings?.status === 'dnd' && !(window.WF_SHELL && S.settings.status_ring)) || (!!window.WF_SHELL && !!H.quiet);
-/// A Windows notification, unless you're on Do Not Disturb.
+/// A Windows notification, unless you're on Do Not Disturb. (`quiet`: its sound is switched off.)
 function popUp(n) {
-  if (!dnd()) invoke('notify', n).catch(() => {});
+  if (!dnd()) invoke('notify', { quiet: !soundPrefs('other').on, ...n }).catch(() => {});
 }
 /// The phone app: while it isn't on screen the notification makes the sound, and a phone on
 /// silent stays silent (WF_QUIET comes from its ringer).
 const phoneQuiet = () => !!window.WF_SHELL && (document.hidden || !!window.WF_QUIET);
-function chime() {
+/// Something new for you: 'channel' (a text channel's message), 'chat', or 'other' (reminders,
+/// friend requests and the like).
+function chime(name = 'other') {
   if (dnd() || phoneQuiet()) return;
+  playSound(name);
+}
+/// Notes ([frequency Hz, start s, length s], `wave` the oscillator's shape) as loud as `peak`.
+/// `wood`: each with a short, high tap, like a knock.
+function playNotes({ wave = 'sine', notes, wood }, peak) {
   try {
     audioCtx ||= new AudioContext();
     const t = audioCtx.currentTime;
-    for (const [f, d] of [[880, 0], [1320, 0.09]]) {
+    const tone = (f, d, len, loud) => {
       const o = audioCtx.createOscillator();
       const g = audioCtx.createGain();
+      o.type = wave;
       o.frequency.value = f;
       g.gain.setValueAtTime(0.0001, t + d);
-      g.gain.exponentialRampToValueAtTime(0.12, t + d + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.18);
+      g.gain.exponentialRampToValueAtTime(Math.max(loud, 0.0002), t + d + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + d + len);
       o.connect(g).connect(audioCtx.destination);
       o.start(t + d);
-      o.stop(t + d + 0.2);
+      o.stop(t + d + len + 0.02);
+    };
+    for (const [f, d, len] of notes) {
+      tone(f, d, len, peak);
+      if (wood) tone(f * 4, d, len * 0.25, peak * 0.22);
     }
   } catch { /* no audio */ }
 }
@@ -1883,80 +1895,87 @@ function callingTone() {
 function ringTone() {
   const { sound, vol } = ringPrefs();
   const r = RINGS[sound];
-  if (!r) return;
-  try {
-    audioCtx ||= new AudioContext();
-    const t = audioCtx.currentTime;
-    const peak = 0.2 * vol * (r.wave === 'square' ? 0.35 : 1);
-    for (const [f, d, len] of r.notes) {
-      const o = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
-      o.type = r.wave;
-      o.frequency.value = f;
-      g.gain.setValueAtTime(0.0001, t + d);
-      g.gain.exponentialRampToValueAtTime(Math.max(peak, 0.0002), t + d + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + d + len);
-      o.connect(g).connect(audioCtx.destination);
-      o.start(t + d);
-      o.stop(t + d + len + 0.02);
-    }
-  } catch { /* no audio */ }
+  if (r) playNotes(r, 0.2 * vol * (r.wave === 'square' ? 0.35 : 1));
 }
 
-// Voice sounds: joining and leaving, someone joining or leaving your channel, going
-// live (you or someone in your channel), someone starting to watch you. Made here
-// (no sound files). Settings > Voice turns them off and sets how loud they are.
+// Watchflame's sounds, made here (no sound files). `loud`: how loud at full volume. Each kind
+// (`as` puts several under one) has its own switch and volume in Settings > Voice.
 const UI_SOUNDS = {
-  join: { wave: 'triangle', notes: [[523, 0, 0.12], [784, 0.08, 0.2]] },
-  leave: { wave: 'triangle', notes: [[784, 0, 0.12], [523, 0.08, 0.22]] },
-  live: { wave: 'sine', notes: [[659, 0, 0.1], [880, 0.07, 0.1], [1175, 0.14, 0.24]] },
-  unlive: { wave: 'sine', notes: [[1175, 0, 0.1], [880, 0.07, 0.1], [659, 0.14, 0.24]] },
-  watch: { wave: 'sine', notes: [[1319, 0, 0.16], [1760, 0.06, 0.26]] },
+  join: { loud: 0.16, wave: 'triangle', notes: [[523, 0, 0.1], [659, 0.1, 0.1], [784, 0.2, 0.2]] },
+  leave: { loud: 0.16, wave: 'triangle', notes: [[784, 0, 0.1], [659, 0.1, 0.1], [523, 0.2, 0.2]] },
+  live: { loud: 0.16, notes: [[659, 0, 0.1], [880, 0.07, 0.1], [1175, 0.14, 0.24]] },
+  unlive: { as: 'live', loud: 0.16, notes: [[1175, 0, 0.1], [880, 0.07, 0.1], [659, 0.14, 0.24]] },
+  watch: { as: 'live', loud: 0.16, notes: [[1319, 0, 0.16], [1760, 0.06, 0.26]] },
+  channel: { loud: 0.24, notes: [[880, 0, 0.18], [1320, 0.09, 0.18]] },
+  chat: { loud: 0.32, wood: true, notes: [[392, 0, 0.11], [392, 0.12, 0.16]] },
+  other: { loud: 0.24, notes: [[880, 0, 0.18], [1320, 0.09, 0.18]] },
 };
-function soundPrefs() {
+const SOUND_KINDS = [
+  ['join', 'Joining a voice channel'],
+  ['leave', 'Leaving a voice channel'],
+  ['live', 'Going live, and new viewers'],
+  ['channel', 'Text channel messages and @mentions'],
+  ['chat', 'Chat messages'],
+  ['other', 'Reminders, friend requests and other news'],
+];
+/// One kind's switch and volume. (Before 0.1.160 the voice ones had a single switch and volume,
+/// `on` and `vol`: they count until a kind has its own.)
+function soundPrefs(kind) {
   let p = {};
-  try { p = JSON.parse(localStorage.getItem('wf-sounds') || '{}'); } catch {}
-  return { on: p.on !== false, vol: typeof p.vol === 'number' ? p.vol : 0.5 };
+  try { p = JSON.parse(localStorage.getItem('wf-sounds') || '{}') || {}; } catch {}
+  const old = kind === 'join' || kind === 'leave' || kind === 'live' ? p : {};
+  const own = p.each?.[kind] || {};
+  return { on: (own.on ?? old.on) !== false, vol: [own.vol, old.vol].find((v) => typeof v === 'number') ?? 0.5 };
 }
-function setSoundPrefs(x) { localStorage.setItem('wf-sounds', JSON.stringify({ ...soundPrefs(), ...x })); }
-let lastUiSound = { name: '', at: 0 };
-function uiSound(name, force = false) {
-  const { on, vol } = soundPrefs();
+function setSoundPrefs(kind, x) {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem('wf-sounds') || '{}') || {}; } catch {}
+  localStorage.setItem('wf-sounds', JSON.stringify({ ...p, each: { ...p.each, [kind]: { ...soundPrefs(kind), ...x } } }));
+}
+/// Plays a sound as its kind is set (`force`: to hear it in the settings, also when it's off).
+function playSound(name, force = false) {
   const r = UI_SOUNDS[name];
-  if (!r || (!on && !force) || (S.deafened && !force)) return;
+  const { on, vol } = soundPrefs(r.as || name);
+  if (on || force) playNotes(r, r.loud * vol);
+}
+let lastUiSound = 0;
+/// A voice sound: joining, leaving, going live, someone starting to watch you.
+function uiSound(name) {
+  if (S.deafened) return;
   // Several at once (a reconnect, everyone moving together): just one.
   const now = performance.now();
-  if (!force && now - lastUiSound.at < 250) return;
-  lastUiSound = { name, at: now };
-  try {
-    audioCtx ||= new AudioContext();
-    const t = audioCtx.currentTime;
-    const peak = 0.16 * vol;
-    for (const [f, d, len] of r.notes) {
-      const o = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
-      o.type = r.wave;
-      o.frequency.value = f;
-      g.gain.setValueAtTime(0.0001, t + d);
-      g.gain.exponentialRampToValueAtTime(Math.max(peak, 0.0002), t + d + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + d + len);
-      o.connect(g).connect(audioCtx.destination);
-      o.start(t + d);
-      o.stop(t + d + len + 0.02);
-    }
-  } catch { /* no audio */ }
+  if (now - lastUiSound < 250) return;
+  lastUiSound = now;
+  playSound(name);
+}
+/// The rows in the settings: switch, volume, and a button to hear it.
+function soundRows() {
+  return SOUND_KINDS.map(([kind, label]) => {
+    const p = soundPrefs(kind);
+    const val = h('span', { class: 'val' }, `${Math.round(p.vol * 100)}%`);
+    const on = h('input', { type: 'checkbox' });
+    const vol = h('input', { type: 'range', min: 5, max: 100, step: 5, 'aria-label': 'Volume' });
+    on.checked = p.on;
+    vol.value = Math.round(p.vol * 100);
+    const row = h('div', { class: `snd-row${p.on ? '' : ' off'}`, role: 'group', 'aria-labelledby': `snd-${kind}` }, h('label', { class: 'check-row' }, on, h('span', { id: `snd-${kind}` }, label)), vol, val,
+      h('button', { type: 'button', onclick: () => playSound(kind, true) }, '▶ Play'));
+    on.onchange = () => { setSoundPrefs(kind, { on: on.checked }); row.classList.toggle('off', !on.checked); if (on.checked) playSound(kind, true); };
+    vol.oninput = () => { val.textContent = `${vol.value}%`; };
+    vol.onchange = () => { setSoundPrefs(kind, { vol: Number(vol.value) / 100 }); playSound(kind, true); };
+    return row;
+  });
 }
 
 /// Which place on this server a notification is about (as the servers' own, convo.rs).
 const noteTag = (channel = '') => `s:${S.conn?.serverId}:${channel}`;
 /// `tag`: which chat it's about (the phone keeps one notification per chat). `more`: for
 /// account chats, when it was sent (`at`) or that it's a missed call: the phone also hears of
-/// those from the account server, and shows each once.
-function alertUser(title, body, tag, more = {}) {
+/// those from the account server, and shows each once. `sound`: 'chat' or 'channel'.
+function alertUser(title, body, tag, { sound = 'chat', ...more } = {}) {
   if (window.wfSeenElsewhere?.(tag)) return; // (browser: another tab, in front, shows it)
   if (S.settings?.notify === false || dnd()) return;
-  chime();
-  if (!document.hasFocus()) invoke('notify', { title, body, tag, ...more }).catch(() => {});
+  chime(sound);
+  if (!document.hasFocus()) invoke('notify', { title, body, tag, quiet: !soundPrefs(sound).on, ...more }).catch(() => {});
 }
 
 // Your status: menu on your name in the bottom left.
@@ -3516,8 +3535,8 @@ function onServerMsgInner(m) {
         else if (isMod()) {
           const body = `${m.user.name} is waiting to join 🔊 ${room}.`;
           toastAction(body, 'Let in', () => send({ t: 'admit', session: m.user.session, allow: true }), 30000);
+          chime();
           popUp({ title: c.serverName, body });
-          uiSound('join');
         }
       }
       c.users.set(m.user.session, m.user);
@@ -3640,7 +3659,7 @@ function onServerMsgInner(m) {
         const root = arr?.find((x) => x.id === m.msg.thread);
         if (m.msg.author_id !== S.myId && !H.blocked.has(m.msg.author_id) && notifyPrefs().level !== 'none' && (answersMe || mentionsMe(m.msg, arr) || root?.author_id === S.myId) && !(S.thread?.id === m.msg.thread && document.hasFocus())) {
           const ch = c.channels.find((x) => x.id === m.msg.channel)?.name || '';
-          alertUser(`${m.msg.author_name} in a thread in #${ch}`, m.msg.text || 'Sent a picture or voice message', noteTag(m.msg.channel));
+          alertUser(`${m.msg.author_name} in a thread in #${ch}`, m.msg.text || 'Sent a picture or voice message', noteTag(m.msg.channel), { sound: 'channel' });
         }
         break;
       }
@@ -3663,9 +3682,9 @@ function onServerMsgInner(m) {
         const what = m.msg.text || (m.msg.file ? `Sent ${m.msg.file.name}` : 'Sent a picture or voice message');
         if (level !== 'none' && mention && (!viewing || !document.hasFocus())) {
           if (!viewing) toast(m.msg.everyone && !m.msg.mentions?.includes(S.myId) ? `${m.msg.author_name} pinged @${m.msg.everyone} in #${ch}` : `${m.msg.author_name} mentioned you in #${ch}`);
-          alertUser(`${m.msg.author_name} in #${ch}`, what, noteTag(m.msg.channel));
+          alertUser(`${m.msg.author_name} in #${ch}`, what, noteTag(m.msg.channel), { sound: 'channel' });
         } else if (level === 'all' && !isMutedCh(m.msg.channel) && (!viewing || !document.hasFocus())) {
-          alertUser(`${m.msg.author_name} in #${ch}`, what, noteTag(m.msg.channel));
+          alertUser(`${m.msg.author_name} in #${ch}`, what, noteTag(m.msg.channel), { sound: 'channel' });
         }
       }
       break;
@@ -4141,6 +4160,7 @@ function checkEventReminders() {
         const ch = e.channel != null ? S.conn.channels.find((c) => c.id === e.channel) : null;
         const there = ch ? [...S.conn.users.values()].filter((u) => u.voice === ch.id && u.session !== S.conn.session).map((u) => u.name) : [];
         const body = `${e.title} ${label}${ch ? ` in 🔊 ${ch.name}` : ''}.${there.length ? (there.length === 1 ? ` ${nameList(there)} is already there.` : ` ${nameList(there)} are already there.`) : ''}`;
+        chime();
         popUp({ title: S.conn.serverName, body, tag: noteTag() });
         // It already says who's there: no second "they're here" note for this one.
         if (there.length) done[`${e.id}:${e.when}:here`] = now;
@@ -6177,13 +6197,8 @@ async function openSettings() {
     };
     range('s-gain', 'input_gain_db', (x) => `${x > 0 ? '+' : ''}${x} dB`);
     range('s-vol', 'output_volume', (x) => `${Math.round(x * 100)}%`, 100);
-    {
-      const on = $('#s-sounds', m), vol = $('#s-sounds-vol', m), p = soundPrefs();
-      on.checked = p.on;
-      vol.value = Math.round(p.vol * 100);
-      on.onchange = () => { setSoundPrefs({ on: on.checked }); if (on.checked) uiSound('join', true); };
-      vol.onchange = () => { setSoundPrefs({ vol: Number(vol.value) / 100 }); uiSound('join', true); };
-    }
+    $('#s-sounds', m).append(...soundRows());
+    if (window.WF_SHELL) $('#s-sounds', m).after(h('p', { class: 'muted small' }, "While Watchflame isn't on the screen, your phone plays its own notification sound instead."));
     range('s-ptt-rel', 'ptt_release_ms', (x) => `${x} ms`);
     {
       // Up to 128 kbps, or 256 with Watchflame Plus.

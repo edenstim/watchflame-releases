@@ -2006,7 +2006,7 @@ function ringOutside() {
   const c = ev && H.convs.get(ev.conv);
   if (!c) return;
   if (document.hasFocus()) return unring(ev.conv);
-  popUp({ title: c.group ? convTitle(c) : person(ev.by).name, body: c.group ? `${person(ev.by).name} started a call` : 'Calling you…', tag: ev.conv, call: true, began: H.calls.get(ev.conv)?.started || 0 });
+  popUp({ title: c.group ? convTitle(c) : person(ev.by).name, body: c.group ? `${person(ev.by).name} started a call` : 'Calling you…', tag: ev.conv, call: true, quiet: ringPrefs().sound === 'off', began: H.calls.get(ev.conv)?.started || 0 });
 }
 // The phone was locked, unlocked or put away while it rings.
 if (window.WF_SHELL) {

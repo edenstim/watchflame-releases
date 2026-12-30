@@ -846,6 +846,13 @@ img.cemoji.big { width: 40px; height: 40px; }
 .cv-sys.missed { color: #ffb4b2; display: flex; align-items: center; justify-content: center; gap: 8px; }
 .cv-sys.missed button { padding: 2px 10px; font-size: 12px; }
 #s-ring-vol { width: 110px; }
+.snd-row { display: grid; grid-template-columns: minmax(0, 1fr) 130px 42px auto; gap: 4px 12px; align-items: center; padding: 5px 0; }
+.snd-row .check-row { margin: 0; color: var(--text); }
+.snd-row input[type=range] { width: 100%; margin: 0; }
+.snd-row .val { text-align: right; }
+.snd-row.off :is(input[type=range], .val) { opacity: .4; }
+body.phone .snd-row { grid-template-columns: minmax(0, 1fr) 42px auto; }
+body.phone .snd-row .check-row { grid-column: 1 / -1; }
 
 /* Message requests */
 .cv-row.req-row .req-ico { background: #3b3170; font-size: 15px; }

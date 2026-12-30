@@ -1395,11 +1395,9 @@
  "Someone you picked doesn't have a Watchflame account here.": "Jemand, den du gewählt hast, hat hier kein Watchflame-Konto.",
  "Something changed.": "Etwas hat sich geändert.",
  "Something went wrong.": "Etwas ist schiefgelaufen.",
- "Sound volume": "Sound-Lautstärke",
  "Soundboard": "Soundboard",
  "Soundboard volume (for you; 0 turns it off)": "Soundboard-Lautstärke (für dich; 0 schaltet aus)",
  "Sounds can be up to {0} seconds{1}.": "Sounds dürfen bis zu {0} Sekunden lang sein{1}.",
- "Sounds when people join or leave, go live, or start watching you": "Sounds, wenn Leute beitreten oder gehen, live gehen oder anfangen, dir zuzuschauen",
  "Speakers / headphones": "Lautsprecher / Kopfhörer",
  "Spoiler: click to show": "Spoiler: zum Anzeigen klicken",
  "Spread evenly": "Gleichmäßig verteilen",
@@ -2328,5 +2326,15 @@
  "Enter your password first.": "Gib zuerst dein Passwort ein.",
  "Early supporter price.": "Preis für frühe Unterstützer.",
  "Subscribe now and you keep $3 a month (or $30 a year) for as long as you stay subscribed, even if the price goes up later.": "Abonniere jetzt und du behältst 3 $ im Monat (oder 30 $ im Jahr), solange dein Abo läuft, auch wenn der Preis später steigt.",
- "Status on all your devices": "Status auf allen deinen Geräten"
+ "Status on all your devices": "Status auf allen deinen Geräten",
+ "Sounds": "Sounds",
+ "Volume": "Lautstärke",
+ "Joining a voice channel": "Beitritt zu einem Sprachkanal",
+ "Leaving a voice channel": "Verlassen eines Sprachkanals",
+ "Going live, and new viewers": "Live gehen und neue Zuschauer",
+ "Text channel messages and @mentions": "Nachrichten in Textkanälen und @Erwähnungen",
+ "Chat messages": "Chat-Nachrichten",
+ "Reminders, friend requests and other news": "Erinnerungen, Freundschaftsanfragen und andere Neuigkeiten",
+ "Which channel messages alert you is set per server: click the arrow next to the server's name, then Notifications. Do Not Disturb keeps messages and other news silent, not the voice sounds.": "Welche Kanalnachrichten dich benachrichtigen, stellst du pro Server ein: Klick auf den Pfeil neben dem Servernamen, dann auf Benachrichtigungen. Bitte nicht stören schaltet Nachrichten und andere Neuigkeiten stumm, nicht die Sprachkanal-Sounds.",
+ "While Watchflame isn't on the screen, your phone plays its own notification sound instead.": "Solange Watchflame nicht auf dem Bildschirm ist, spielt dein Handy stattdessen seinen eigenen Benachrichtigungston."
 }

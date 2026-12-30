@@ -1395,11 +1395,9 @@
  "Someone you picked doesn't have a Watchflame account here.": "Alguém que você escolheu não tem conta do Watchflame aqui.",
  "Something changed.": "Algo mudou.",
  "Something went wrong.": "Algo deu errado.",
- "Sound volume": "Volume dos sons",
  "Soundboard": "Mesa de sons",
  "Soundboard volume (for you; 0 turns it off)": "Volume do soundboard (para você; 0 desliga)",
  "Sounds can be up to {0} seconds{1}.": "Sons podem ter até {0} segundos{1}.",
- "Sounds when people join or leave, go live, or start watching you": "Sons quando as pessoas entram ou saem, ficam ao vivo ou começam a te assistir",
  "Speakers / headphones": "Caixas de som / fones",
  "Spoiler: click to show": "Spoiler: clique para mostrar",
  "Spread evenly": "Espalhar igualmente",
@@ -2328,5 +2326,15 @@
  "Enter your password first.": "Digite sua senha primeiro.",
  "Early supporter price.": "Preço para os primeiros apoiadores.",
  "Subscribe now and you keep $3 a month (or $30 a year) for as long as you stay subscribed, even if the price goes up later.": "Assine agora e mantenha $3 por mês (ou $30 por ano) enquanto sua assinatura continuar ativa, mesmo que o preço suba depois.",
- "Status on all your devices": "Status em todos os seus dispositivos"
+ "Status on all your devices": "Status em todos os seus dispositivos",
+ "Sounds": "Sons",
+ "Volume": "Volume",
+ "Joining a voice channel": "Entrada em um canal de voz",
+ "Leaving a voice channel": "Saída de um canal de voz",
+ "Going live, and new viewers": "Início de transmissão e novos espectadores",
+ "Text channel messages and @mentions": "Mensagens de canais de texto e @menções",
+ "Chat messages": "Mensagens de conversa",
+ "Reminders, friend requests and other news": "Lembretes, pedidos de amizade e outras novidades",
+ "Which channel messages alert you is set per server: click the arrow next to the server's name, then Notifications. Do Not Disturb keeps messages and other news silent, not the voice sounds.": "Quais mensagens de canais avisam você é definido em cada servidor: clique na seta ao lado do nome do servidor e depois em Notificações. Não perturbe silencia as mensagens e outras novidades, não os sons de voz.",
+ "While Watchflame isn't on the screen, your phone plays its own notification sound instead.": "Enquanto o Watchflame não está na tela, seu celular toca o próprio som de notificação."
 }

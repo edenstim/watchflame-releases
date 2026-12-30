@@ -8,7 +8,7 @@ import { Mux } from './streams.js';
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
 // (The phone declines a call there when its app is closed.)
 window.WF_DECLINE = GATEWAY.replace(/^ws/, 'http').replace(/\/web$/, '/decline');
-export const VERSION = '0.1.159';
+export const VERSION = '0.1.160';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -91,8 +91,11 @@ function seenElsewhere(tag) {
 }
 window.wfSeenElsewhere = seenElsewhere;
 /// A browser notification, from one tab only when several have the same to say.
-async function notifyOnce(title, body, tag) {
-  const show = () => { new Notification(title, tag ? { body, tag, renotify: true } : { body }); };
+async function notifyOnce(title, body, tag, quiet) {
+  // The page makes its own sound, as loud as it's set. Only until someone has clicked in it may it
+  // not: then the notification's own sound is all there is.
+  const silent = !!quiet || !!navigator.userActivation?.hasBeenActive;
+  const show = () => { new Notification(title, tag ? { body, tag, renotify: true, silent } : { body, silent }); };
   if (!tag || !navigator.locks) return show();
   await navigator.locks.request('wf-notify', () => {
     const last = store.get('wf-noted', null);
@@ -1953,13 +1956,13 @@ const commands = {
   report_send: ({ host, report }) => mgr(host, { op: 'report', report }).then(() => null),
   reports: async ({ host, id, suspend }) => (await mgr(host, id ? { op: 'report_done', id, suspend: suspend ?? null } : { op: 'reports' })).list || [],
   open_link: ({ url }) => { window.open(url, '_blank', 'noopener'); },
-  notify: ({ title, body, tag, call, at, missed, began }) => {
+  notify: ({ title, body, tag, call, at, missed, began, quiet }) => {
     if (document.hasFocus()) return;
     if (window.WF_SHELL) { shell({ t: 'notify', title, body, tag: tag || '', call: !!call, missed: !!missed, at: at || 0, began: began || 0 }); return; }
     // (Browsers on Android have it, but only let a page without a service worker ask, never show.)
     if (!('Notification' in window) || /Android/.test(navigator.userAgent)) return;
     if (seenElsewhere(tag)) return;
-    if (Notification.permission === 'granted') return notifyOnce(title, body, tag);
+    if (Notification.permission === 'granted') return notifyOnce(title, body, tag, quiet);
     if (Notification.permission === 'default') askNotify = true;
   },
   get_autostart: () => false,
