@@ -1064,10 +1064,12 @@ function paintVoiceBar() {
     $('#vb-sounds').hidden = true;
     $('#vb-tg').hidden = true;
     $('#vb-hand').hidden = true;
+    $('#tg-ask').hidden = true;
     return;
   }
   $('#vb-chan').title = '';
   if (!S.conn) {
+    $('#tg-ask').hidden = true;
     $('#voice-bar').hidden = true;
     $('#rec-bar').hidden = true;
     voiceOver();
@@ -1081,12 +1083,14 @@ function paintVoiceBar() {
   $('#vb-screen').classList.toggle('engaged', !!share);
   $('#vb-screen').title = share ? 'Stop sharing your screen' : 'Share your screen';
   if (v != null) $('#vb-chan').textContent = `${S.conn.channels.find((c) => c.id === v)?.name || ''} / ${S.conn.serverName}`;
+  if (tgInvite()) return; // (it opened, and that painted this again)
   const tgBtn = $('#vb-tg');
   tgBtn.hidden = !(S.conn.features & FEAT_TOGETHER);
   const tgNow = S.together?.get(v);
   tgBtn.classList.toggle('engaged', !!tgNow);
   tgBtn.title = tgNow ? (S.tgOpen ? 'Hide the video (it keeps playing for the others)' : 'Show the video your channel is watching') : 'Watch a YouTube video together';
-  tgBtn.onclick = () => { if (!tgNow) return startTogether(); S.tgOpen = !S.tgOpen; renderMain(); paintVoiceBar(); };
+  tgBtn.classList.toggle('named', !!tgNow && !S.tgOpen);
+  tgBtn.onclick = () => { if (!tgNow) return startTogether(); if (S.tgOpen) tgHide(); else tgShow(); };
   // A stage: the audience's mic stays off; a hand to ask, or a way to step down.
   const mine = me();
   const stage = !!chanOf(v)?.stage;
@@ -3064,6 +3068,7 @@ function onWelcome(w, back = null, kept = null) {
     S.newSince = null;
     S.editing = null;
     S.tgOpen = false;
+    S.tgNo = S.tgIn = null;
   }
   avatarAsked.clear(); // (one asked for just before a drop never came)
   const conn = S.conn;
@@ -4202,21 +4207,25 @@ function onServerMsgInner(m) {
       if (camShare) camShare.wantKey = true;
       break;
     case 'queue':
+      // (Something new after it had run out: you're asked again.)
+      if (S.queue?.channel === m.channel && S.queue.done && !m.state.done && S.tgNo === m.channel) S.tgNo = null;
       S.queue = { channel: m.channel, ...m.state };
       tgItem();
       tgTitles();
       paintQueue();
+      paintVoiceBar();
       break;
     case 'together': {
       S.together ||= new Map();
       const before = S.together.get(m.channel);
       if (m.state) S.together.set(m.channel, { ...m.state, at: Date.now() - (m.state.elapsed_ms || 0) });
-      else { S.together.delete(m.channel); if (S.queue?.channel === m.channel) S.queue = null; }
+      else { S.together.delete(m.channel); if (S.tgNo === m.channel) S.tgNo = null; if (S.queue?.channel === m.channel) S.queue = null; }
       if (m.channel === me()?.voice) {
         if (m.state && !before && !(lastBack && Date.now() - lastBack.at < 5000)) { // (nor after a short drop)
           // Started in your channel: shown to whoever started it, offered to everyone else.
           if (m.state.by === S.conn?.users.get(c.session)?.name) S.tgOpen = true;
-          else if (!S.tgOpen) toast(`▶ ${m.state.by} started a video. Click ▶ in the voice bar to watch together.`, false, 7000);
+          // (Where the voice bar and its invitation can't be seen.)
+          else if (!S.tgOpen && !tgAlways() && document.body.classList.contains('phone') && document.body.dataset.pane !== 'nav') toast(`▶ ${m.state.by} started a video. Press Watch in the voice bar to join in.`, false, 7000);
         }
         if (!m.state && before) { S.tgOpen = false; toast('The video was stopped.'); }
       }
@@ -6824,6 +6833,8 @@ async function openSettings() {
     $('#s-squad', m).onchange = (e) => localStorage.setItem('wf-squad', e.target.checked ? '1' : '0');
     $('#s-squad-back', m).checked = squadBackOn();
     $('#s-squad-back', m).onchange = (e) => localStorage.setItem('wf-squad-back', e.target.checked ? '1' : '0');
+    $('#s-tg-always', m).checked = tgAlways();
+    $('#s-tg-always', m).onchange = (e) => { localStorage.setItem('wf-tg-always', e.target.checked ? '1' : '0'); paintVoiceBar(); };
     $('#s-recap', m).checked = recapOn();
     $('#s-recap', m).onchange = (e) => localStorage.setItem('wf-recap', e.target.checked ? '1' : '0');
     $('#s-replay-help', m).textContent = `Saves the last ${replaySecs()} seconds of your screen share to Videos\\Watchflame`;
@@ -9557,6 +9568,48 @@ function youtubeId(text) {
   const start = m ? (Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0)) : 0;
   return { id, start };
 }
+/// Videos others put on open by themselves here (small, in the corner), if you want that.
+const tgAlways = () => localStorage.getItem('wf-tg-always') === '1';
+function tgShow() {
+  S.tgOpen = true;
+  tgSmall = localStorage.getItem('wf-tg-small') === '1';
+  renderMain();
+  paintVoiceBar();
+}
+/// Not for you: you aren't asked again until something new starts.
+function tgHide() {
+  S.tgOpen = false;
+  S.tgNo = me()?.voice ?? null;
+  renderMain();
+  paintVoiceBar();
+}
+/// The invitation over the voice bar while your channel watches something you haven't opened.
+/// True if it opened it instead.
+function tgInvite() {
+  const box = $('#tg-ask');
+  const v = me()?.voice;
+  if (v != null && S.tgIn !== v) {
+    // Another channel: what you had open or turned down was the last one's.
+    if (S.tgIn != null) { S.tgOpen = false; S.tgNo = null; }
+    S.tgIn = v;
+  }
+  const t = v == null ? null : S.together?.get(v);
+  const q = tgQueue();
+  if (!t || S.tgOpen || S.tgNo === v || q?.done) { box.hidden = true; return false; }
+  if (tgAlways()) {
+    box.hidden = true;
+    S.tgOpen = true;
+    tgSmall = true;
+    renderMain();
+    paintVoiceBar();
+    return true;
+  }
+  if (box.hidden) $('#tga-always').checked = false;
+  box.hidden = false;
+  $('#tga-who').textContent = `${q ? q.now.by : t.by} is playing a video`;
+  $('#tga-title').textContent = $('#tga-title').title = q?.now.title || '';
+  return false;
+}
 async function startTogether() {
   if (!S.conn || me()?.voice == null) return toast('Join a voice channel first.', true);
   const link = await prompt2({ title: 'Watch together', label: 'YouTube or Twitch link', ok: 'Play for everyone', note: tgQueued() ? 'Videos or music, in sync for everyone in your voice channel. Anyone can add more, and the next one starts by itself.' : 'Everyone in your voice channel can watch it with you, in sync. Anyone can pause or skip around. A Twitch channel plays live; to share a video file of your own, use "Stream a video file" in the share menu.' });
@@ -9564,6 +9617,7 @@ async function startTogether() {
   if (tgQueued()) return addToQueue(link);
   const v = youtubeId(link) || twitchId(link);
   if (!v) return toast("That doesn't look like a YouTube or Twitch link.", true);
+  if (!togetherUp()) tgSmall = localStorage.getItem('wf-tg-small') === '1';
   S.tgOpen = true;
   send({ t: 'together_set', video: v.id, playing: true, pos: v.start });
 }
@@ -9595,6 +9649,7 @@ function addToQueue(text) {
   if (found.length < links.length) toast('Some of that was left out: only YouTube and Twitch links work here.');
   const room = 20 - (tgQueue()?.next.filter((i) => i.by_id === S.myId).length || 0);
   if (found.length > room) { toast('You can have 20 in the queue at a time.', room <= 0); found = found.slice(0, Math.max(0, room)); if (!found.length) return false; }
+  if (!togetherUp()) tgSmall = localStorage.getItem('wf-tg-small') === '1';
   S.tgOpen = true;
   const c = S.conn;
   (async () => {
@@ -9710,9 +9765,23 @@ function paintQueue() {
   else if (!$('#tg-title').textContent) $('#tg-title').textContent = tr('Watching together');
   $('#tg-by').textContent = q.done ? '' : t.playing ? `· added by ${q.now.by}` : `· paused by ${t.by}`;
   if (queueDrag != null) return; // (not under your finger)
+  // (Kept from one painting to the next, so they don't blink.)
+  const had = new Map([...$('#tgq-list').querySelectorAll('.tgq-pic')].map((p) => [p.dataset.v, p]));
+  const pic = (v) => {
+    const old = had.get(v);
+    if (old) { had.delete(v); return old; }
+    const p = h('div', { class: 'tgq-pic', 'data-v': v, 'aria-hidden': 'true' }, '▶');
+    if (!isTwitch(v)) {
+      const img = h('img', { src: `https://i.ytimg.com/vi/${encodeURIComponent(v)}/mqdefault.jpg`, alt: '', loading: 'lazy', draggable: 'false', referrerpolicy: 'no-referrer' });
+      img.onerror = () => img.remove();
+      p.append(img);
+    }
+    return p;
+  };
   const row = (i, now) => {
     const del = !now && speak && (i.by_id === S.myId || isMod() || q.only === S.myId || (!q.only && q.need <= 1));
     const r = h('div', { class: `tgq-row${now ? ' now' : ''}`, 'data-id': i.id, draggable: String(!now && mine) },
+      pic(i.video),
       h('div', { class: 'tgq-txt', 'data-no-tr': '' }, h('div', { class: 'tgq-title', title: tgName(i) }, tgName(i)), h('div', { class: 'muted small' }, i.by)),
       !now && mine && q.next[0]?.id !== i.id ? h('button', { class: 'icon-btn', 'data-do': 'up', title: 'Play this next', 'aria-label': 'Play this next', onclick: () => queueDo('move', { id: i.id, to: 0 }) }, '↑') : '',
       del ? h('button', { class: 'icon-btn', 'data-do': 'del', title: 'Remove from the queue', 'aria-label': 'Remove from the queue', onclick: () => queueDo('remove', { id: i.id }) }, '✕') : '');
@@ -10760,7 +10829,9 @@ function wire() {
   wireSharePreview();
   $('#stage-close').onclick = () => stopWatch();
   wireDrawing();
-  $('#tg-close').onclick = () => { S.tgOpen = false; renderMain(); paintVoiceBar(); };
+  $('#tg-close').onclick = tgHide;
+  $('#tga-no').onclick = tgHide;
+  $('#tga-yes').onclick = () => { if ($('#tga-always').checked) localStorage.setItem('wf-tg-always', '1'); tgShow(); };
   $('#tg-chat').onclick = toggleStageChat;
   $('#tg-small').onclick = () => { tgSmall = !$('#together').classList.contains('mini'); localStorage.setItem('wf-tg-small', tgSmall ? '1' : '0'); renderMain(); };
   $('#tg-list').onclick = () => { if (document.body.classList.contains('phone')) tgPhoneList = !tgPhoneList; else localStorage.setItem('wf-tg-list', localStorage.getItem('wf-tg-list') === '0' ? '1' : '0'); renderMain(); };

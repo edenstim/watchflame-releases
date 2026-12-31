@@ -99,6 +99,11 @@
       </div>
 
       <div id="rec-bar" hidden><span class="rec-dot"></span><span id="rec-text" class="grow"></span><button id="rec-optout"></button></div>
+      <div id="tg-ask" role="status" hidden>
+        <div class="tga-txt"><b id="tga-who"></b><div class="muted small" id="tga-title" data-no-tr></div></div>
+        <div class="tga-row"><button class="primary" id="tga-yes">Watch</button><button id="tga-no">Not now</button>
+          <label class="check-row" title="Videos others play open by themselves from now on, small in the corner. Change it in Settings."><input type="checkbox" id="tga-always" /> Always join</label></div>
+      </div>
       <div id="voice-bar" hidden>
         <div>
           <div class="vb-status"><span class="dot"></span> Voice connected</div>
@@ -106,7 +111,7 @@
         </div>
         <button class="icon-btn" id="vb-hand" title="Raise your hand to speak" hidden>✋</button>
         <button class="icon-btn" id="vb-tg" title="Watch a YouTube video together" hidden>
-          <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 9.2v5.6l4.8-2.8z"/></svg>
+          <svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 9.2v5.6l4.8-2.8z"/></svg><span>Watch</span>
         </button>
         <button class="icon-btn" id="vb-screen" title="Share your screen" hidden>
           <svg viewBox="0 0 24 24"><path d="M3 4h18a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-7v2h3v2H7v-2h3v-2H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v9h16V6zm8 1 4 3.5-4 3.5v-2.2c-2 0-3.4.6-4.5 2 .4-2.8 1.9-5 4.5-5.4z"/></svg>
@@ -540,6 +545,7 @@
       <label class="check app-only"><input type="checkbox" id="s-lan" /> LAN party mode: let PCs on my network see the servers I host here (they still need an invite if a server is invite-only)</label>
       <label class="check app-only"><input type="checkbox" id="s-squad" /> Squad up: when friends on a server play the same game as me, offer a voice room for it</label>
       <label class="check app-only"><input type="checkbox" id="s-squad-back" /> When my game closes, take me back out of its room to where I was</label>
+      <label class="check"><input type="checkbox" id="s-tg-always" /> Open videos by themselves when someone in my voice channel plays one (small, in the corner)</label>
       <label class="check"><input type="checkbox" id="s-recap" /> Show a recap after voice sessions</label>
       <label class="check app-only"><input type="checkbox" id="s-steam" /> Let friends join my Steam games (shares my Steam profile with the game, for a Join button)</label>
       <label class="app-only">Ringtone <span class="muted small">— when someone calls you in a DM or group chat</span></label>

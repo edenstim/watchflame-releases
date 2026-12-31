@@ -159,7 +159,6 @@
  "⏰ Due": "⏰ Fällig",
  "⏰ Reminder{0}": "⏰ Erinnerung{0}",
  "⏰ Reminder{0}: {1}: {2}": "⏰ Erinnerung{0}: {1}: {2}",
- "▶ {0} started a video. Click ▶ in the voice bar to watch together.": "▶ {0} hat ein Video gestartet. Klick ▶ in der Voice-Leiste, um gemeinsam zu schauen.",
  "▶ Play": "▶ Abspielen",
  "▶ TOGETHER": "▶ GEMEINSAM",
  "○ Stopped": "○ Gestoppt",
@@ -2389,5 +2388,11 @@
  "Up next ({0})": "Als Nächstes ({0})",
  "You can have 20 in the queue at a time.": "Du kannst höchstens 20 gleichzeitig in der Warteschlange haben.",
  "Videos or music, in sync for everyone in your voice channel. Anyone can add more, and the next one starts by itself.": "Videos oder Musik, für alle in deinem Sprachkanal gleichzeitig. Jeder kann mehr hinzufügen, und das Nächste startet von selbst.",
- "With more in the queue, only whoever started it, a moderator or an admin can stop it.": "Solange noch etwas in der Warteschlange ist, können nur die Person, die sie gestartet hat, Moderatoren oder Admins sie stoppen."
+ "With more in the queue, only whoever started it, a moderator or an admin can stop it.": "Solange noch etwas in der Warteschlange ist, können nur die Person, die sie gestartet hat, Moderatoren oder Admins sie stoppen.",
+ "{0} is playing a video": "{0} spielt ein Video ab",
+ "▶ {0} started a video. Press Watch in the voice bar to join in.": "▶ {0} hat ein Video gestartet. Klick in der Voice-Leiste auf Ansehen, um mitzuschauen.",
+ "Always join": "Immer mitschauen",
+ "Open videos by themselves when someone in my voice channel plays one (small, in the corner)": "Videos von selbst öffnen, wenn jemand in meinem Sprachkanal eins abspielt (klein, in der Ecke)",
+ "Videos others play open by themselves from now on, small in the corner. Change it in Settings.": "Videos von anderen öffnen sich ab jetzt von selbst, klein in der Ecke. Ändern kannst du das in den Einstellungen.",
+ "Watch": "Ansehen"
 }

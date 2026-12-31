@@ -159,7 +159,6 @@
  "⏰ Due": "⏰ Vencido",
  "⏰ Reminder{0}": "⏰ Lembrete{0}",
  "⏰ Reminder{0}: {1}: {2}": "⏰ Lembrete{0}: {1}: {2}",
- "▶ {0} started a video. Click ▶ in the voice bar to watch together.": "▶ {0} começou um vídeo. Clique em ▶ na barra de voz para assistir junto.",
  "▶ Play": "▶ Reproduzir",
  "▶ TOGETHER": "▶ JUNTOS",
  "○ Stopped": "○ Parado",
@@ -2389,5 +2388,11 @@
  "Up next ({0})": "A seguir ({0})",
  "You can have 20 in the queue at a time.": "Você pode ter até 20 na fila por vez.",
  "Videos or music, in sync for everyone in your voice channel. Anyone can add more, and the next one starts by itself.": "Vídeos ou música, em sincronia para todos no seu canal de voz. Qualquer pessoa pode adicionar mais, e o próximo começa sozinho.",
- "With more in the queue, only whoever started it, a moderator or an admin can stop it.": "Com mais itens na fila, só quem a iniciou, um moderador ou um administrador pode parar."
+ "With more in the queue, only whoever started it, a moderator or an admin can stop it.": "Com mais itens na fila, só quem a iniciou, um moderador ou um administrador pode parar.",
+ "{0} is playing a video": "{0} está reproduzindo um vídeo",
+ "▶ {0} started a video. Press Watch in the voice bar to join in.": "▶ {0} iniciou um vídeo. Toque em Assistir na barra de voz para acompanhar.",
+ "Always join": "Sempre participar",
+ "Open videos by themselves when someone in my voice channel plays one (small, in the corner)": "Abrir vídeos automaticamente quando alguém no meu canal de voz reproduzir um (pequenos, no canto)",
+ "Videos others play open by themselves from now on, small in the corner. Change it in Settings.": "De agora em diante, os vídeos dos outros abrem sozinhos, pequenos no canto. Você pode mudar isso nas configurações.",
+ "Watch": "Assistir"
 }

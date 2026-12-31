@@ -96,7 +96,7 @@
     await leave(...a);
     if (on() && !S.conn) setPane('main');
   };
-  $('#vb-tg').addEventListener('click', () => setTimeout(() => { if (on() && S.tgOpen) setPane('main'); }, 0));
+  for (const id of ['#vb-tg', '#tga-yes']) $(id).addEventListener('click', () => setTimeout(() => { if (on() && S.tgOpen) setPane('main'); }, 0));
   // The keyboard comes up when you tap the box, reply or edit; not for opening a chat or
   // getting reconnected.
   for (const id of ['#composer-input', '#cv-input']) {
