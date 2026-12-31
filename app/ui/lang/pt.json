@@ -2338,5 +2338,18 @@
  "Which channel messages alert you is set per server: click the arrow next to the server's name, then Notifications. Do Not Disturb keeps messages and other news silent, not the voice sounds.": "Quais mensagens de canais avisam você é definido em cada servidor: clique na seta ao lado do nome do servidor e depois em Notificações. Não perturbe silencia as mensagens e outras novidades, não os sons de voz.",
  "While Watchflame isn't on the screen, your phone plays its own notification sound instead.": "Enquanto o Watchflame não está na tela, seu celular toca o próprio som de notificação.",
  "Connection trouble: they may not hear you right now": "Problema de conexão: talvez não esteja te ouvindo agora",
- "Sending…": "Enviando…"
+ "Sending…": "Enviando…",
+ "Both numbers": "Os dois números",
+ "Channel messages that count": "Mensagens de canal que contam",
+ "Channels of the server you're in": "Canais do servidor em que você está",
+ "Chat number and a blue dot": "Número de conversas e um ponto azul",
+ "Just a dot": "Só um ponto",
+ "Number": "Número",
+ "Only @mentions and replies": "Só @menções e respostas",
+ "Red is for chats, blue for channels. Muted channels never count.": "Vermelho é para conversas, azul para canais. Canais silenciados nunca contam.",
+ "Show unread messages on the taskbar icon": "Mostrar mensagens não lidas no ícone da barra de tarefas",
+ "Taskbar icon": "Ícone da barra de tarefas",
+ "That isn't a picture for the taskbar.": "Isso não é uma imagem para a barra de tarefas.",
+ "When both are unread": "Quando há não lidas dos dois",
+ "Didn't get in? {0} may not allow joining this way. Ask {1} for an invite.": "Não conseguiu entrar? {0} talvez não permita entrar desse jeito. Peça um convite a {1}."
 }

@@ -1188,10 +1188,11 @@ const chatShown = () => S.view !== 'msgs' && (stageChat || !(watch || togetherUp
 /// now, with the "new messages" line before it. True if there was any.
 function seeOpenChat() {
   if (!S.conn || !chatShown()) return false;
-  if (S.dmWith != null) { const had = S.unread.delete(S.dmWith); return dmSeen() || had; }
+  if (S.dmWith != null) { keepUnseen(S.dmWith, null); const had = S.unread.delete(S.dmWith); return dmSeen() || had; }
   const id = S.textChannel;
   if (id == null || !S.chUnread.get(id)) return false;
   S.newSince = { ch: id, ts: chReadMarks()[chReadKey(id)] || 0 };
+  keepUnseen(null, id);
   S.chUnread.delete(id);
   markChRead(id);
   return true;
@@ -1987,6 +1988,160 @@ function soundRows() {
   });
 }
 
+// ---------- unread numbers on the taskbar icon (the Windows app) ----------
+// Windows' own badge on the taskbar button: it also shows on a pinned app, where Windows
+// ignores a changed icon. Red: chats and private messages. Blue: this server's channels.
+const BADGE_KEY = 'wf-badge';
+const BADGE_PICKS = { chats: ['number', 'dot', 'off'], channels: ['number', 'dot', 'off'], count: ['all', 'mentions'], both: ['numbers', 'dot'] };
+const BADGE_RED = '#e53036', BADGE_BLUE = '#2f7deb';
+function badgePrefs() {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem(BADGE_KEY) || '{}') || {}; } catch {}
+  const out = { on: p.on !== false };
+  for (const [k, all] of Object.entries(BADGE_PICKS)) out[k] = all.includes(p[k]) ? p[k] : all[0];
+  return out;
+}
+function setBadgePrefs(x) {
+  localStorage.setItem(BADGE_KEY, JSON.stringify({ ...badgePrefs(), ...x }));
+  taskbarBadge();
+}
+/// What came into the chat on screen while another window was in front. (It counts as read in
+/// the app, as it's right there, but you haven't seen it.)
+const unseen = { ch: new Map(), dm: new Map() };
+function unseenHere(map, id, mention) {
+  if (document.hasFocus()) return;
+  const u = map.get(id) || { n: 0, mentions: 0 };
+  u.n++;
+  if (mention) u.mentions++;
+  map.set(id, u);
+}
+/// A chat comes on screen by itself while you're elsewhere (a stream ended, back after a drop):
+/// what was new in it counts on until you're here.
+function keepUnseen(dm, ch) {
+  if (document.hasFocus()) return;
+  const add = (map, id, n, mentions) => { if (n > 0) map.set(id, { n, mentions }); };
+  // (Private messages: both may count the same ones, see badgeCounts.)
+  if (dm != null) add(unseen.dm, dm, Math.max(S.unread.get(dm) || 0, unseen.dm.get(dm)?.n || 0), 0);
+  const u = ch != null && S.chUnread.get(ch);
+  if (u) add(unseen.ch, ch, u.n - (u.blocked || 0) + (unseen.ch.get(ch)?.n || 0), u.mentions + (unseen.ch.get(ch)?.mentions || 0));
+}
+function clearUnseen() { unseen.ch.clear(); unseen.dm.clear(); }
+function badgeCounts(count) {
+  let chats = 0, channels = 0;
+  // (0: new, how many isn't known.)
+  for (const [id, n] of H.unread) {
+    const c = H.convs.get(id);
+    if (!isRequest(id) && !(c && !c.group && H.blocked.has(others(c)[0]))) chats += n || 1;
+  }
+  if (S.conn) {
+    // (After a drop the server's word on what's new can be about messages counted here already.)
+    for (const id of new Set([...S.unread.keys(), ...unseen.dm.keys()])) if (!H.blocked.has(id)) chats += Math.max(S.unread.get(id) || 0, unseen.dm.get(id)?.n || 0);
+    const muted = mutedSet();
+    for (const c of S.conn.channels) {
+      if (c.kind !== 'text' || muted.has(mutedKey(c.id))) continue;
+      for (const u of [S.chUnread.get(c.id), unseen.ch.get(c.id)]) if (u) channels += count === 'mentions' ? u.mentions : u.n - (u.blocked || 0);
+    }
+  }
+  return { chats, channels };
+}
+/// What to draw: `split` (both numbers), or `main` with maybe a small dot of the other color.
+function badgeLook() {
+  const p = badgePrefs();
+  if (!p.on) return null;
+  const n = badgeCounts(p.count);
+  const part = (kind, color) => (p[kind] !== 'off' && n[kind] > 0 ? { color, text: p[kind] === 'number' ? (n[kind] > 9 ? '9+' : String(n[kind])) : '' } : null);
+  const chats = part('chats', BADGE_RED), channels = part('channels', BADGE_BLUE);
+  if (!chats || !channels) return chats || channels ? { main: chats || channels } : null;
+  if (p.both === 'numbers' && chats.text && channels.text) return { split: [channels, chats] };
+  const main = chats.text || !channels.text ? chats : channels;
+  return { main, dot: main === chats ? BADGE_BLUE : BADGE_RED };
+}
+/// Draws it, `size` pixels square (16 at 100% scaling).
+function drawBadge(look, size) {
+  const cv = h('canvas', { width: size, height: size });
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  const k = size / 16;
+  g.scale(k, k);
+  const pill = (x, y, w, ht, r, color) => { g.fillStyle = color; g.beginPath(); g.roundRect(x, y, w, ht, r); g.fill(); };
+  const text = (t, x, w, y, ht, px) => {
+    g.font = '700 ' + px + 'px Segoe UI, sans-serif';
+    g.fillStyle = '#fff';
+    const m = g.measureText(t);
+    const snap = (v) => Math.round(v * k - 0.25) / k;
+    g.fillText(t, snap(x + (w - m.actualBoundingBoxRight + m.actualBoundingBoxLeft) / 2), snap(y + (ht + m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2));
+  };
+  if (look.split) {
+    const [l, r] = look.split;
+    // Half a badge has room for one digit: from ten on it stays at 9.
+    pill(0, 2, 16, 13, 4, l.color);
+    g.save(); g.beginPath(); g.rect(8, 0, 8, 16); g.clip(); g.clearRect(8, 0, 8, 16); pill(0, 2, 16, 13, 4, r.color); g.restore();
+    text(l.text[0], 0, 8, 2, 13, 9.5);
+    text(r.text[0], 8, 8, 2, 13, 9.5);
+  } else {
+    const { main, dot } = look;
+    if (!main.text) pill(3, 3, 10, 10, 5, main.color);
+    else if (dot) { pill(2, 2, 14, 14, 7, main.color); text(main.text, 2, 14, 2, 14, main.text.length > 1 ? 9 : 11); }
+    else { pill(main.text.length > 1 ? 0 : 1, 1, main.text.length > 1 ? 16 : 14, 14, 7, main.color); text(main.text, 0, 16, 1, 14, 11); }
+    if (dot) pill(0, 0, 6, 6, 3, dot);
+  }
+  return cv;
+}
+// (null: what Windows shows isn't known, as when the page has just loaded.)
+let badgeShown = null, badgeScale = 1, badgeAt = 0, badgeBusy = false, badgeAgain = false;
+/// Puts the numbers on the taskbar button when they changed (`again`: also when they didn't,
+/// as Windows forgets them when the button goes, say into the tray and back).
+function taskbarBadge(again = false) {
+  if (window.WF_WEB) return;
+  const look = badgeLook();
+  const key = look ? JSON.stringify(look) : '';
+  if (key === badgeShown && !(again && key)) return;
+  // One at a time: two on their way could arrive the wrong way around.
+  if (badgeBusy) { badgeAgain ||= again; return; }
+  badgeBusy = true;
+  badgeShown = key;
+  badgeAt = Date.now();
+  const size = Math.round(16 * Math.min(4, Math.max(1, badgeScale)));
+  const rgba = look ? [...drawBadge(look, size).getContext('2d').getImageData(0, 0, size, size).data] : null;
+  let more = false;
+  invoke('taskbar_badge', { rgba, size }).then((scale) => {
+    more = scale !== badgeScale; // (the screen with the taskbar is scaled: once more, sharp)
+    badgeScale = scale;
+  }, () => setTimeout(() => { badgeShown = null; }, 5000)).then(() => {
+    badgeBusy = false;
+    more ||= badgeAgain;
+    badgeAgain = false;
+    taskbarBadge(more);
+  });
+}
+/// The rows in the settings.
+function badgeRows() {
+  const p = badgePrefs();
+  const on = h('input', { type: 'checkbox', checked: p.on });
+  const rows = h('div', { class: 'badge-rows' });
+  const pick = (key, label, names) => {
+    const sel = h('select', {}, ...BADGE_PICKS[key].map((v, i) => h('option', { value: v }, names[i])));
+    sel.value = p[key];
+    sel.onchange = () => { setBadgePrefs({ [key]: sel.value }); show(); };
+    const row = h('label', {}, h('span', {}, label), sel);
+    rows.append(row);
+    return row;
+  };
+  const shows = ['Number', 'Just a dot', 'Off'];
+  pick('chats', 'Chats', shows);
+  pick('channels', 'Channels of the server you\'re in', shows);
+  const count = pick('count', 'Channel messages that count', ['All messages', 'Only @mentions and replies']);
+  const both = pick('both', 'When both are unread', ['Both numbers', 'Chat number and a blue dot']);
+  const show = () => {
+    const q = badgePrefs();
+    rows.hidden = !q.on;
+    count.hidden = q.channels === 'off';
+    both.hidden = q.chats !== 'number' || q.channels !== 'number';
+  };
+  on.onchange = () => { setBadgePrefs({ on: on.checked }); show(); };
+  show();
+  return [h('label', { class: 'check-row' }, on, h('span', {}, 'Show unread messages on the taskbar icon')), rows];
+}
+
 /// Which place on this server a notification is about (as the servers' own, convo.rs).
 const noteTag = (channel = '') => `s:${S.conn?.serverId}:${channel}`;
 /// `tag`: which chat it's about (the phone keeps one notification per chat). `more`: for
@@ -2210,7 +2365,7 @@ function renderMembers() {
       h('div', { class: 'nm' }, h('div', {}, nameEl('span', '', name, m.id), m.role !== 'member' ? h('span', { class: 'role-dot', title: m.role }, m.role === 'owner' ? ' ★' : ' ◆') : m.moderator ? h('span', { class: 'role-dot mod', title: 'moderator' }, ' ◇') : null), h('div', { class: 'sub' }, sub)));
     const n = S.unread.get(m.id);
     if (n) el.append(h('span', { class: 'badge' }, n));
-    if (u?.steam && m.id !== S.myId) el.append(h('button', { class: 'join-btn', title: `Join ${name} in ${u.game}`, onclick: (e) => { e.stopPropagation(); joinGameMenu(e, u); } }, 'Join'));
+    if (u?.steam?.app && m.id !== S.myId) el.append(h('button', { class: 'join-btn', title: `Join ${name} in ${u.game}`, onclick: (e) => { e.stopPropagation(); joinGameMenu(e, u); } }, 'Join'));
     if (m.id !== S.myId) el.onclick = () => messageUser(m.id);
     el.oncontextmenu = (e) => memberMenu(e, m, u);
     return el;
@@ -2822,6 +2977,7 @@ function onWelcome(w, back = null) {
     // Channel ids are each server's own: nothing about another server's carries over.
     S.unread = new Map();
     S.chUnread = new Map();
+    clearUnseen();
     S.newSince = null;
     S.editing = null;
     S.tgOpen = false;
@@ -3520,6 +3676,7 @@ function dmReadElsewhere(id, ts) {
   const mine = all[dmPlace()];
   if (mine && ts > (mine[id] || 0)) { mine[id] = ts; saveDmMarks(all); }
   const newest = (S.dms.get(id) || []).reduce((a, x) => Math.max(a, x.ts), S.dmLast?.get(id) || 0);
+  if (newest <= ts) unseen.dm.delete(id);
   if (newest <= ts && S.unread.delete(id)) { renderSidebar(); if (S.showMembers) renderMembers(); }
 }
 /// The private messages on screen are read.
@@ -3540,11 +3697,11 @@ function dmNews(last) {
   // The first time: nobody gets a pile of old ones.
   if (!mine) { all[dmPlace()] = { '': Math.max(0, ...S.dmLast.values()) }; saveDmMarks(all); return; }
   // (Not in it: nothing from them, or you've answered since.)
-  for (const id of [...S.unread.keys()]) if (!S.dmLast.has(id)) S.unread.delete(id);
+  for (const map of [S.unread, unseen.dm]) for (const id of [...map.keys()]) if (!S.dmLast.has(id)) map.delete(id);
   for (const [id, ts] of S.dmLast) {
     if (id === S.myId || H.blocked.has(id)) continue;
     if (ts > Math.max(mine[id] || 0, mine[''] || 0)) S.unread.set(id, S.unread.get(id) || 1);
-    else S.unread.delete(id);
+    else { S.unread.delete(id); unseen.dm.delete(id); }
     // Read here, which the server hadn't heard.
     if ((mine[id] || 0) >= ts) tellDmRead(id, mine[id]);
   }
@@ -3566,7 +3723,7 @@ function openDm(id, stay = false) {
   if (!S.conn || id === S.myId) return;
   if (!stay) S.view = null;
   S.dmWith = id;
-  if (chatShown()) S.unread.delete(id);
+  if (chatShown()) { keepUnseen(id, null); S.unread.delete(id); }
   if (!stay) setReply(null);
   if (!S.dms.has(id)) S.dms.set(id, []);
   // (Once a connection: a message that came in by itself isn't the whole chat.)
@@ -3625,7 +3782,7 @@ function openText(id, stay = false) {
   if (seen) markChRead(id);
   S.dmWith = null;
   S.textChannel = id;
-  if (seen) S.chUnread.delete(id);
+  if (seen) { keepUnseen(null, id); S.chUnread.delete(id); }
   if (!stay) setReply(null);
   saveSnapSoon();
   if (!S.messages.has(id)) {
@@ -3688,6 +3845,7 @@ function toggleDeafen() {
 function onServerMsg(m) {
   if (!S.conn) return;
   onServerMsgInner(m);
+  if (m.t === 'text' || m.t === 'dm') taskbarBadge(); // (timers can be slow while the window is minimized)
 }
 const gotTexts = new Set(); // the ids of the last ones
 function onServerMsgInner(m) {
@@ -3795,11 +3953,11 @@ function onServerMsgInner(m) {
       if (H.blocked.has(other) && m.msg.from_id !== S.myId) break;
       if (!S.dms.has(other)) S.dms.set(other, []);
       S.dms.get(other).push(m.msg);
-      if (m.msg.from_id === S.myId) { gotDm(m.msg); S.unread.delete(other); } // answered, here or on another device
+      if (m.msg.from_id === S.myId) { gotDm(m.msg); S.unread.delete(other); unseen.dm.delete(other); } // answered, here or on another device
       if (S.dmWith === other && chatShown() && (document.hasFocus() || m.msg.from_id === S.myId)) renderMessages();
       else if (m.msg.from_id !== S.myId) {
         const open = S.dmWith === other && chatShown();
-        if (open) renderMessages();
+        if (open) { renderMessages(); unseenHere(unseen.dm, other); }
         else S.unread.set(other, (S.unread.get(other) || 0) + 1);
         if (!open) toast(`New message from ${m.msg.from_name}`);
         alertUser(`Private message from ${m.msg.from_name}`, 'Open Watchflame to read it.', noteTag());
@@ -3851,6 +4009,7 @@ function onServerMsgInner(m) {
         if (m.msg.author_id !== S.myId && !H.blocked.has(m.msg.author_id) && notifyPrefs().level !== 'none' && (answersMe || mentionsMe(m.msg, arr) || root?.author_id === S.myId) && !(S.thread?.id === m.msg.thread && document.hasFocus())) {
           const ch = c.channels.find((x) => x.id === m.msg.channel)?.name || '';
           alertUser(`${m.msg.author_name} in a thread in #${ch}`, m.msg.text || 'Sent a picture or voice message', noteTag(m.msg.channel), { sound: 'channel' });
+          unseenHere(unseen.ch, m.msg.channel, true);
         }
         break;
       }
@@ -3866,9 +4025,10 @@ function onServerMsgInner(m) {
           const u = S.chUnread.get(m.msg.channel) || { n: 0, mentions: 0 };
           u.n++;
           if (mention) u.mentions++;
+          if (quiet) u.blocked = (u.blocked || 0) + 1;
           S.chUnread.set(m.msg.channel, u);
           renderSidebar();
-        }
+        } else if (!quiet) unseenHere(unseen.ch, m.msg.channel, mention);
         const ch = c.channels.find((x) => x.id === m.msg.channel)?.name || '';
         const what = m.msg.text || (m.msg.file ? `Sent ${m.msg.file.name}` : 'Sent a picture or voice message');
         if (level !== 'none' && mention && (!viewing || !document.hasFocus())) {
@@ -5136,36 +5296,69 @@ function addEmoji() {
 
 // ---------- in-game overlay ----------
 // Several times a second: who's in your voice channel and talking. Sent on only when it changes.
-let overlayLast = '';
+let overlayLast = '', overlayBusy = false;
 function overlayTick() {
   const mode = S.settings.overlay || 'game';
   const mine = S.conn && me();
   const voice = mine?.voice;
   let people = null;
-  if (mode !== 'off' && voice != null && (mode === 'voice' || mine.game || S.localGame)) {
+  if (mode !== 'off' && voice != null && (mode === 'voice' || S.gameFront)) {
     people = [...S.conn.users.values()].filter((u) => u.voice === voice).sort((a, b) => a.name.localeCompare(b.name)).map((u) => {
       const isMe = u.session === S.conn.session;
       return { name: u.name, speaking: isMe ? !!S.transmitting : S.speaking.has(u.session), muted: !!u.muted, deafened: !!u.deafened, color: /^#[0-9a-f]{6}$/i.test(u.color || '') ? u.color : null };
     });
   }
   const corner = S.settings.overlay_corner || 'tl';
-  const key = JSON.stringify([people, corner]);
-  if (key === overlayLast) return;
+  const key = JSON.stringify([people, corner, mode, S.gameFront]); // (gameFront: which screen the game is on)
+  // (One at a time: a hide mustn't overtake the show before it.)
+  if (key === overlayLast || overlayBusy) return;
   overlayLast = key;
-  invoke('overlay_set', { people, corner }).then((created) => {
+  overlayBusy = true;
+  invoke('overlay_set', { people, corner, withGame: mode !== 'voice' }).then((created) => {
     if (created) setTimeout(() => { overlayLast = ''; }, 800); // its page was still loading
-  }).catch(() => {});
+  }).catch(() => {}).finally(() => { overlayBusy = false; });
 }
 
 // Join a friend's game: Steam doesn't let other apps join for you, so this opens
 // their Steam profile, where Steam's own Join Game button is, or starts the game.
+// (App 0: a game that isn't from Steam, from someone on an older version.)
 function joinGameItems(u) {
-  if (!u?.steam || (u.session != null && u.session === S.conn?.session) || u.id === S.myId) return [];
+  if (!u?.steam?.app || (u.session != null && u.session === S.conn?.session) || u.id === S.myId) return [];
   const items = [ctxBtn(`Join ${u.game} (opens Steam)`, () => {
-    invoke('steam_open', { what: 'profile', user: u.steam.user }).then(() => toast(`Opened ${u.name}'s Steam profile. Click Join Game there (you need to be Steam friends, and the game has to allow joining).`, false, 9000)).catch((e) => toast(errText(e), true));
+    invoke('steam_open', { what: 'profile', user: u.steam.user }).then(() => { toast(`Opened ${u.name}'s Steam profile. Click Join Game there (you need to be Steam friends, and the game has to allow joining).`, false, 9000); hintJoin(u); }).catch((e) => toast(errText(e), true));
   })];
-  if (u.steam.app && !window.WF_WEB) items.push(ctxBtn(`Launch ${u.game}`, () => invoke('steam_open', { what: 'launch', app: u.steam.app }).catch((e) => toast(errText(e), true))));
+  if (!window.WF_WEB) items.push(ctxBtn(`Launch ${u.game}`, () => invoke('steam_open', { what: 'launch', app: u.steam.app }).catch((e) => toast(errText(e), true))));
   return items;
+}
+/// Steam doesn't tell us whether joining worked. If the game isn't running here a minute after,
+/// it probably didn't: then it helps to ask for an invite. (Shown once you're back at Watchflame.)
+let joinHint = null;
+async function hintJoin(u) {
+  joinHint?.stop();
+  if (window.WF_WEB) return; // (a browser can't see what you're playing)
+  const here = async () => (await invoke('local_game').catch(() => null) || '').toLowerCase() === u.game.toLowerCase();
+  const mine = joinHint = { stop() { clearInterval(this.timer); window.removeEventListener('focus', show); if (joinHint === this) joinHint = null; } };
+  const until = Date.now() + 10 * 60_000;
+  const show = async () => {
+    if (joinHint !== mine || !document.hasFocus()) return;
+    mine.stop();
+    const now = H.activity.get(u.id) || [...(S.conn?.users.values() || [])].find((x) => x.id === u.id)?.game;
+    if (Date.now() > until || now !== u.game || await here()) return;
+    toastAction(`Didn't get in? ${u.game} may not allow joining this way. Ask ${u.name} for an invite.`, 'Message', () => messageUser(u.id), 12000);
+  };
+  // (Open already: whether you got in doesn't show.)
+  if (await here()) return mine.stop();
+  if (joinHint !== mine) return;
+  // (Looked at all along: a game that's minimized just then doesn't show as running.)
+  const from = Date.now();
+  let asked = false;
+  mine.timer = setInterval(async () => {
+    if (Date.now() > until || await here()) return mine.stop();
+    if (asked || Date.now() < from + 60_000 || joinHint !== mine) return;
+    asked = true;
+    window.addEventListener('focus', show);
+    show();
+  }, 5000);
 }
 function joinGameMenu(e, u) {
   showCtx(e, [h('div', { class: 'menu-label' }, `${u.name} is playing ${u.game}`), ...joinGameItems(u)]);
@@ -6389,6 +6582,7 @@ async function openSettings() {
     range('s-gain', 'input_gain_db', (x) => `${x > 0 ? '+' : ''}${x} dB`);
     range('s-vol', 'output_volume', (x) => `${Math.round(x * 100)}%`, 100);
     $('#s-sounds', m).append(...soundRows());
+    $('#s-badge', m).append(...badgeRows());
     if (window.WF_SHELL) $('#s-sounds', m).after(h('p', { class: 'muted small' }, "While Watchflame isn't on the screen, your phone plays its own notification sound instead."));
     range('s-ptt-rel', 'ptt_release_ms', (x) => `${x} ms`);
     {
@@ -6772,6 +6966,7 @@ async function openSettings() {
       $$('#p-buy button', m).forEach((b) => (b.disabled = !S.settings.account || p.available === false));
       // (Nothing is being sold right now: no tips either.)
       for (const id of ['p-tips', 'p-tips-head', 'p-tips-note']) $(`#${id}`, m).hidden = noBuying() || p.available === false;
+      $('.support-box', m).hidden = noBuying() || p.available === false;
       $('#p-manage-row', m).hidden = !p.subscribed || noBuying();
       colorOn.disabled = color.disabled = !on;
       colorOn.checked = !!s.name_color;
@@ -7410,7 +7605,7 @@ async function signOut() {
   signingOut = true;
   const had = [localStorage, sessionStorage].map((s) => Object.entries(s));
   if (!window.WF_WEB) { // (the browser version does this itself)
-    const keep = new Set(['wf-moved', 'wf-lang', 'wf-sidebar-order', 'wf-sp-mini', 'wf-sp-corner', 'wf-mem-w', 'wf-native-share', 'wf-lab-host']);
+    const keep = new Set(['wf-moved', 'wf-lang', 'wf-sidebar-order', 'wf-sp-mini', 'wf-sp-corner', 'wf-mem-w', 'wf-native-share', 'wf-badge', 'wf-lab-host']);
     for (const k of Object.keys(localStorage)) if (k.startsWith('wf-') && !keep.has(k)) localStorage.removeItem(k);
     sessionStorage.clear();
   }
@@ -10295,9 +10490,9 @@ async function main() {
   });
   await listen('wf-servers', (e) => { S.servers = e.payload; renderRail(); });
   // Name or picture changed on another of your PCs.
-  // The game this PC is running, for the overlay (known here even when it isn't shown to others).
-  await listen('wf-local-game', (e) => { S.localGame = e.payload || null; });
-  if (!window.WF_WEB) invoke('local_game').then((g) => { S.localGame ??= g; }, () => {});
+  // Whether a game is the window in front, for the overlay (also when what you play isn't shown to others).
+  await listen('wf-game-front', (e) => { S.gameFront = e.payload; });
+  if (!window.WF_WEB) invoke('game_front').then((on) => { S.gameFront ??= on; }, () => {});
   await listen('wf-settings', (e) => { const was = S.settings; S.settings = e.payload; settingsNews?.(was, e.payload); renderAll(); });
   await listen('wf-toggle', (e) => (e.payload === 'replay' ? saveReplay() : e.payload === 'mute' ? toggleMute() : toggleDeafen()));
   await listen('wf-host', (e) => { S.hosts = e.payload; renderRail(); if (!S.conn) renderHome(); });
@@ -10331,6 +10526,12 @@ async function main() {
   setTimeout(() => checkGone(), 5000);
   setInterval(() => checkGone(), 10 * 60_000);
   setInterval(overlayTick, 120);
+  if (!window.WF_WEB) {
+    // (Unread counts change in many places: whatever changed them, it shows within half a second.)
+    // (Coming back to a video or PDF in the window doesn't say so: hasFocus does.)
+    setInterval(() => { if (document.hasFocus()) clearUnseen(); taskbarBadge(Date.now() - badgeAt > 30_000); }, 500);
+    window.addEventListener('focus', () => { clearUnseen(); setTimeout(() => taskbarBadge(true), 300); });
+  }
 
   // Bring back what was running when the app closed. The last server shows at
   // once; we only wait for this PC's servers to start if it's one of them.

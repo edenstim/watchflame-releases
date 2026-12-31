@@ -855,6 +855,9 @@ img.cemoji.big { width: 40px; height: 40px; }
 .snd-row input[type=range] { width: 100%; margin: 0; }
 .snd-row .val { text-align: right; }
 .snd-row.off :is(input[type=range], .val) { opacity: .4; }
+#s-badge .check-row { margin: 0; color: var(--text); }
+.badge-rows label { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 12px; align-items: center; margin: 0; padding: 5px 0 5px 26px; }
+.badge-rows label[hidden] { display: none; }
 body.phone .snd-row { grid-template-columns: minmax(0, 1fr) 42px auto; }
 body.phone .snd-row .check-row { grid-column: 1 / -1; }
 

@@ -412,7 +412,9 @@ function onHome(ev) {
       const looking = H.open === m.conv && convShown() && document.hasFocus();
       if (m.from && m.from !== S.myId) {
         if (!looking) {
-          H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
+          // (Someone you blocked, in a group you share: not new to you.)
+          if (!H.blocked.has(m.from)) H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
+          else if (!H.unread.has(m.conv)) markRead(m.conv);
           // Message requests come in quietly.
           if (c && !isRequest(m.conv) && !H.blocked.has(m.from)) alertUser(c.group ? `${person(m.from).name} in ${convTitle(c)}` : person(m.from).name, m.bad ? 'New message' : m.text || (m.image?.startsWith('data:audio/') ? 'Sent a voice message' : m.image ? 'Sent a picture' : m.file ? `Sent ${m.file.name}` : 'New message'), m.conv, { at: m.ts });
         } else markRead(m.conv);
@@ -565,6 +567,7 @@ function paintMsgsRail() {
   b.hidden = !any;
   b.textContent = n ? (n > 99 ? '99+' : String(n)) : '';
   b.classList.toggle('dot', !n);
+  taskbarBadge();
 }
 
 // ---------- opening things ----------
@@ -815,7 +818,7 @@ function accountGame(id) {
 /// "Join" for someone playing a Steam game who shares their Steam account (None otherwise).
 function joinGameBtn(id) {
   const g = accountGame(id);
-  if (!g?.steam) return null;
+  if (!g?.steam?.app) return null;
   return h('button', { class: 'join-btn', title: `Join ${g.name} in ${g.game}`, onclick: (e) => { e.stopPropagation(); joinGameMenu(e, g); } }, 'Join');
 }
 

@@ -8,7 +8,7 @@ import { Mux } from './streams.js';
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
 // (The phone declines a call there when its app is closed.)
 window.WF_DECLINE = GATEWAY.replace(/^ws/, 'http').replace(/\/web$/, '/decline');
-export const VERSION = '0.1.161';
+export const VERSION = '0.1.162';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -2099,7 +2099,7 @@ const commands = {
 };
 // Things that only make sense on a PC: quietly nothing.
 const QUIET = ['set_voice_pans', 'set_user_eq', 'set_whisper',
-  'set_titlebar', 'set_autostart', 'my_game', 'overlay_set', 'gpu_boost', 'draw_overlay', 'lan_announce', 'capture_bind'];
+  'set_titlebar', 'set_autostart', 'my_game', 'overlay_set', 'taskbar_badge', 'gpu_boost', 'draw_overlay', 'lan_announce', 'capture_bind'];
 
 async function invoke(cmd, args = {}, opts = {}) {
   if (commands[cmd]) {
