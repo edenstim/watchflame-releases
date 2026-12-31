@@ -1,8 +1,8 @@
 # Watchflame Terms of Service
 
-*Last updated: December 19, 2026*
+*Last updated: December 31, 2026*
 
-These terms are an agreement between you and Mineral Heights LLC ("we", "us"), the maker of Watchflame. By installing or using Watchflame, you agree to them. If you don't agree, please don't use Watchflame.
+These terms are an agreement between you and [Chatrat Studios LLC](https://www.chatratstudios.com) ("we", "us"), the maker of Watchflame. By installing or using Watchflame, you agree to them. If you don't agree, please don't use Watchflame.
 
 ## 1. Who can use Watchflame
 
@@ -64,7 +64,7 @@ Watchflame is provided "as is" and "as available". We work hard to keep it runni
 
 ## 10. Limit of liability
 
-To the extent the law allows, Mineral Heights LLC isn't liable for indirect, incidental, special or consequential damages, or for lost data, profits or goodwill, arising from your use of Watchflame. Our total liability for any claim about Watchflame is limited to the greater of what you paid us in the 12 months before the claim, or $50.
+To the extent the law allows, [Chatrat Studios LLC](https://www.chatratstudios.com) isn't liable for indirect, incidental, special or consequential damages, or for lost data, profits or goodwill, arising from your use of Watchflame. Our total liability for any claim about Watchflame is limited to the greater of what you paid us in the 12 months before the claim, or $50.
 
 Some places don't allow these limits, so they may not all apply to you.
 
@@ -78,5 +78,5 @@ We may update these terms. We'll change the date at the top, and for important c
 
 ## 13. Contact
 
-Mineral Heights LLC, Missouri, USA
+[Chatrat Studios LLC](https://www.chatratstudios.com), USA
 Email: support@watchflame.net

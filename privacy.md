@@ -1,8 +1,8 @@
 # Watchflame Privacy Policy
 
-*Last updated: December 19, 2026*
+*Last updated: December 31, 2026*
 
-Watchflame is a voice chat, text chat and screen sharing app made by Mineral Heights LLC ("we", "us"). This page explains what information Watchflame handles, where it goes, and the choices you have. We've tried to keep it short and plain.
+Watchflame is a voice chat, text chat and screen sharing app made by [Chatrat Studios LLC](https://www.chatratstudios.com) ("we", "us"). This page explains what information Watchflame handles, where it goes, and the choices you have. We've tried to keep it short and plain.
 
 **The short version:** the Watchflame app has no ads, no analytics and no tracking. Our website counts visits anonymously, without cookies. We don't sell your data and never will. Most of what you do in Watchflame stays between you, the people you talk to, and whoever hosts the server you're on.
 
@@ -84,5 +84,5 @@ If we change this policy, we'll update the date at the top. For important change
 
 ## Contact
 
-Mineral Heights LLC, Missouri, USA
+[Chatrat Studios LLC](https://www.chatratstudios.com), USA
 Email: support@watchflame.net
