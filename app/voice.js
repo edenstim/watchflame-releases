@@ -145,7 +145,8 @@ export class Voice {
     this.getSettings = getSettings;
     this.muted = false;
     this.deafened = false;
-    this.seq = 0;
+    // (By the clock, so they go on from before: to the others you may never have been gone.)
+    this.seq = Date.now() >>> 0;
     this.tx = false;
     this.hang = 0;
     this.recent = [];
@@ -196,14 +197,14 @@ export class Voice {
     this.stillWanted();
     this.play.port.onmessage = (e) => { if (e.data.speaking) this.speaking = e.data.speaking; };
     this.play.port.postMessage({ deafened: this.deafened });
-    try {
+    // (`micIn`: only in that many ms, see micAfter in shim.js. Hearing works meanwhile.)
+    if (this.micIn > 0) {
+      this.micWaits = true;
+      setTimeout(() => this.micLate(), this.micIn);
+    } else try {
       this.stream = await this.openMic();
     } catch (e) {
-      this.micError = e?.name === 'NotAllowedError'
-        ? (window.WF_SHELL
-          ? "Allow the microphone for Watchflame in your phone's settings to talk. You can still hear everyone."
-          : 'Allow the microphone for this site to talk (the icon in the address bar). You can still hear everyone.')
-        : `Could not open your microphone: ${e?.message || e}. You can still hear everyone.`;
+      this.micError = this.noMic(e);
     }
     // Voice was turned off while the browser asked about the microphone: let it go at once.
     if (this.closed) this.stream?.getTracks().forEach((t) => t.stop());
@@ -251,9 +252,26 @@ export class Voice {
     return true;
   }
 
+  noMic(e) {
+    return !e || e.name === 'NotAllowedError'
+      ? (window.WF_SHELL
+        ? "Allow the microphone for Watchflame in your phone's settings to talk. You can still hear everyone."
+        : 'Allow the microphone for this site to talk (the icon in the address bar). You can still hear everyone.')
+      : `Could not open your microphone: ${e.message || e}. You can still hear everyone.`;
+  }
+
+  /// The microphone that was to open a little later.
+  async micLate() {
+    this.micWaits = false;
+    if (this.closed) return;
+    this.micFails = null;
+    await this.micBack(true);
+    if (!this.closed) this.onMic?.(this.stream ? null : this.micError || this.noMic(this.micFails));
+  }
+
   /// The microphone you chose is there again, or there is one at last.
-  async micBack() {
-    if (this.closed || this.reopening) return;
+  async micBack(first = false) {
+    if (this.closed || this.reopening || this.micWaits) return;
     this.reopening = true;
     try {
       if (this.stream) {
@@ -276,8 +294,8 @@ export class Voice {
       if (!this.talk()) return;
       this.micError = null;
       this.applySettings();
-      this.onSound?.(null);
-    } catch (e) { console.warn('[voice] microphone', e); } finally {
+      if (!first) this.onSound?.(null);
+    } catch (e) { this.micFails = e; console.warn('[voice] microphone', e); } finally {
       this.reopening = false;
       // It went away again in the moment it was opened.
       if (!this.closed && this.stream?.getTracks().every((t) => t.readyState === 'ended')) this.micLost();
@@ -287,6 +305,7 @@ export class Voice {
   async openMic() {
     const st = this.getSettings();
     const id = await deviceId('audioinput', st.input_device);
+    window.wfMicOpens?.(); // (the phone app: its sound is about to move)
     return navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: st.echo_cancellation !== false,
@@ -351,7 +370,9 @@ export class Voice {
     if (this.closed) throw new Error('stopped');
   }
 
-  stop() {
+  /// `linger`: nothing is sent or heard any more, but the microphone and the sound are only let
+  /// go with another stop() (the phone app, see `leaving` in shim.js).
+  stop(linger = false) {
     this.recCancel();
     this.closed = true;
     for (const t of ['keydown', 'keyup']) window.removeEventListener(t, this.onKey, true);
@@ -359,12 +380,17 @@ export class Voice {
     window.removeEventListener('blur', this.onBlur);
     navigator.mediaDevices.removeEventListener?.('devicechange', this.onDevices);
     document.removeEventListener('visibilitychange', this.onSeen);
-    this.stream?.getTracks().forEach((t) => t.stop());
     try { this.encoder?.close(); } catch {}
     for (const d of this.decoders.values()) { try { d.close(); } catch {} }
     this.decoders.clear();
-    this.ctx?.close().catch(() => {});
     this.tx = false;
+    if (linger) {
+      this.stream?.getTracks().forEach((t) => { t.enabled = false; });
+      this.outGain?.disconnect();
+      return;
+    }
+    this.stream?.getTracks().forEach((t) => t.stop());
+    if (this.ctx?.state !== 'closed') this.ctx?.close().catch(() => {});
   }
 
   /// Gain, volume, buffering and bitrate from the settings (call after they change).

@@ -2336,5 +2336,7 @@
  "Chat messages": "Messages de discussion",
  "Reminders, friend requests and other news": "Rappels, demandes d'ami et autres nouvelles",
  "Which channel messages alert you is set per server: click the arrow next to the server's name, then Notifications. Do Not Disturb keeps messages and other news silent, not the voice sounds.": "Les messages de salon qui t'alertent se règlent pour chaque serveur : clique sur la flèche à côté du nom du serveur, puis sur Notifications. Ne pas déranger coupe le son des messages et des autres nouvelles, pas les sons du vocal.",
- "While Watchflame isn't on the screen, your phone plays its own notification sound instead.": "Quand Watchflame n'est pas à l'écran, ton téléphone joue son propre son de notification à la place."
+ "While Watchflame isn't on the screen, your phone plays its own notification sound instead.": "Quand Watchflame n'est pas à l'écran, ton téléphone joue son propre son de notification à la place.",
+ "Connection trouble: they may not hear you right now": "Problème de connexion : cette personne ne t'entend peut-être pas en ce moment",
+ "Sending…": "Envoi…"
 }

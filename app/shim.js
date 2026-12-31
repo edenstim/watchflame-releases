@@ -8,7 +8,7 @@ import { Mux } from './streams.js';
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
 // (The phone declines a call there when its app is closed.)
 window.WF_DECLINE = GATEWAY.replace(/^ws/, 'http').replace(/\/web$/, '/decline');
-export const VERSION = '0.1.160';
+export const VERSION = '0.1.161';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -16,7 +16,10 @@ const AWAY_MS = 10 * 60_000;
 // What this client understands (not: Steam games).
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 262144 | 524288 | 1048576 | 2097152
   | 4194304 | 8388608 | 16777216 | 33554432 | 67108864 | 134217728 | 268435456 | 536870912 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
-const FEATURES2 = 2 | 4 | 8 | 16 | 64 | 128 | 256 | 2048 | 4096;
+const FEATURES2 = 2 | 4 | 8 | 16 | 64 | 128 | 256 | 2048 | 4096 | 32768;
+/// What to show each server to get your place back after a lost connection, by server id. Leaving
+/// on purpose forgets it.
+const tickets = new Map();
 const NOT_YET = 'That isn\'t in the browser version yet. Use the Watchflame app for it.';
 
 const store = {
@@ -82,6 +85,10 @@ function tellTabs() {
   } catch { /* no room: each tab speaks for itself */ }
 }
 setInterval(tellTabs, 4000);
+// Closing the page is leaving: nobody waits for you. (Also while still connecting: the server
+// may have let you in already.)
+const sockets = new Set();
+window.addEventListener('pagehide', (e) => { if (!e.persisted) for (const ws of sockets) try { ws.close(1000); } catch {} });
 for (const t of ['focus', 'blur', 'pagehide']) window.addEventListener(t, () => setTimeout(tellTabs, 0));
 /// Whether another tab, in front of you now, shows what this is about (see noteTag in app.js).
 function seenElsewhere(tag) {
@@ -183,6 +190,8 @@ function pipe(id, to, again = to === 'home') {
     let ws;
     try { ws = new WebSocket(GATEWAY); } catch (e) { return reject(String(e)); }
     ws.binaryType = 'arraybuffer';
+    sockets.add(ws);
+    ws.addEventListener('close', () => sockets.delete(ws));
     if (again) {
       opening.add(ws);
       ws.addEventListener('close', () => opening.delete(ws));
@@ -452,6 +461,27 @@ async function testStart() {
   return t;
 }
 
+// The phone app: opening the microphone moves all of the phone's sound to its call mode, closing
+// it moves it back, and what plays right then is lost (on a Samsung for almost two seconds). So
+// the app plays the sounds for joining and leaving itself (Tones.kt), and keeps the phone in that
+// mode for a while after you leave. The microphone opens after the sound for joining, and closes
+// a moment after you left: by then the app holds on. Back in voice sooner, it stays open.
+const LINGER_MS = 900;
+let voiceOpening = null; // voice on its way (voiceStart)
+let micAfter = 0; // the microphone stays closed until then: the sound for joining is playing
+let leaving = null; // just left: { v, until, timer }, its microphone still open
+/// Whether the sound for joining can play before you're in.
+const joinFirst = () => !voice && !voiceOpening && !testEngine;
+/// Lets go of the voice you left (`now`: at once).
+function letGo(now = false) {
+  if (!leaving) return;
+  clearTimeout(leaving.timer);
+  const ms = leaving.until - performance.now();
+  if (!now && ms > 0) { leaving.timer = setTimeout(letGo, ms); return; }
+  leaving.v.stop();
+  leaving = null;
+}
+
 function testStop() {
   if (!testEngine) return;
   testEngine.stop();
@@ -461,6 +491,12 @@ function testStop() {
 
 async function voiceStart() {
   if (voice) return voice;
+  const p = voiceOpening = openVoice();
+  try { return await p; } finally { if (voiceOpening === p) voiceOpening = null; }
+}
+async function openVoice() {
+  // (Its microphone stays open until yours is.)
+  if (leaving && !call) { leaving.until = Math.max(leaving.until, micAfter + 1000, performance.now() + 1000); letGo(); } else letGo(true);
   testStop();
   if (!(await voiceSupported())) throw "This browser can't do Watchflame voice. Use Chrome, Edge or Firefox, or the Watchflame app.";
   const v = new Voice({
@@ -469,6 +505,15 @@ async function voiceStart() {
     rate: rateFor,
   });
   v.listenOnly = listenOnly;
+  const late = micAfter - performance.now();
+  if (window.WF_MIC && late > 0) {
+    v.micIn = late;
+    v.onMic = (no) => {
+      if (voice !== v) return;
+      if (!no) v.setMonitor(monitorOn);
+      if (no) emit('wf-msg', { t: 'notice', text: no });
+    };
+  }
   v.onSound = (e) => { if (voice === v) emit('wf-sound', e); };
   voice = v;
   try {
@@ -493,12 +538,21 @@ async function voiceStart() {
   return v;
 }
 
-function voiceStop() {
+/// `left`: you left a voice channel (its sound still has to play).
+function voiceStop(left = false) {
   clearInterval(voiceTimer);
   voiceTimer = null;
   // A recording still going is finished, not lost: record_stop picks it up.
   if (voice?.recorder) pendingRec = voice.recordStop();
-  if (voice) { voice.stop(); voice = null; }
+  const v = voice;
+  voice = null;
+  if (v && left && window.WF_SHELL && v.stream) {
+    letGo(true);
+    shell({ t: 'left' });
+    v.stop(true);
+    leaving = { v, until: performance.now() + LINGER_MS };
+    letGo();
+  } else v?.stop();
   emit('wf-audio', { level_db: -100, gate_db: -45, transmitting: false, whispering: false, whisper_from: [], speaking: [], rec_state: 0, rec_secs: 0 });
 }
 
@@ -508,7 +562,7 @@ function wantsVoice(c, msg) {
   else if (msg?.t === 'leave_voice') {
     c.wantsVoice = null;
     c.inVoice = false;
-    if (c === av()) voiceStop();
+    if (c === av()) voiceStop(c === conn);
   }
 }
 
@@ -545,7 +599,7 @@ function voiceWatch(c, m) {
     // Only the connection that has the audio (a call, else the server) starts or stops it.
     if (c === av()) {
       if (c.inVoice) voiceStart().catch((e) => emit('wf-msg', { t: 'notice', text: String(e) }));
-      else voiceStop();
+      else voiceStop(c === conn);
     }
   }
   if (c === av() && ['channels', 'server_info', 'user_updated'].includes(m.t)) voice?.setRate();
@@ -669,7 +723,7 @@ async function callConnect({ target, password }) {
   if (conn) conn.leftAt = conn.joins = (conn.joins || 0) + 1; // (a channel still waiting for the microphone: not any more)
   const g = ++callGen;
   const { ws, server, streams, first } = await openServer(inv, password);
-  if (g !== callGen) { ws.close(); throw 'Canceled.'; }
+  if (g !== callGen) { tickets.delete(server); ws.close(1000); throw 'Canceled.'; } // (hung up meanwhile)
   const c = { ws, server, session: first.session, features: first.features || 0, features2: first.features2 || 0, inVoice: false, isCall: true, pings: [], asked: 0 };
   c.mux = streams ? new Mux(ws, (st) => onServerStream(c, st), streams > 1) : null;
   voiceWatch(c, first);
@@ -690,6 +744,7 @@ async function callConnect({ target, password }) {
       return;
     }
     voiceWatch(c, m);
+    if (m.t === 'kicked') c.restarting = !!m.retry; // (you're on your way back, not hanging up)
     emit('wf-call-msg', m);
   };
   ws.onclose = () => {
@@ -699,7 +754,7 @@ async function callConnect({ target, password }) {
     emit('wf-call-closed', 'Connection lost.');
   };
   if (first.pong) c.timer = keepAsking(ws, 5000, 3, () => { c.asked = performance.now(); ws.send(JSON.stringify({ t: 'ping', n: 0 })); });
-  if (selfState.muted || selfState.deafened) ws.send(JSON.stringify({ t: 'set_state', muted: selfState.muted, deafened: selfState.deafened }));
+  if (selfState.muted || selfState.deafened || first.back) ws.send(JSON.stringify({ t: 'set_state', muted: selfState.muted, deafened: selfState.deafened }));
   return first;
 }
 /// Leaves the call: the mic and speakers go back to the server you're on. `hungUp`: on purpose
@@ -717,6 +772,8 @@ function closeCall(hungUp = false) {
   voice?.streamStop();
   c.mux?.close();
   c.ws.onmessage = c.ws.onclose = null;
+  if (c.restarting) hungUp = false;
+  if (hungUp) tickets.delete(c.server);
   try { if (hungUp) c.ws.close(1000); else c.ws.close(); } catch {}
   if (!conn?.inVoice) voiceStop();
 }
@@ -827,7 +884,8 @@ async function saveBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
-function closeConn() {
+/// `left`: on purpose (1000 says so, and nobody waits for you), not because the connection was lost.
+function closeConn(left = false) {
   if (!call) voiceStop();
   if (!conn) return;
   clearInterval(conn.timer);
@@ -835,20 +893,22 @@ function closeConn() {
   conn.mux?.close();
   for (const [st, w] of watches) if (w.c === conn) { w.stop(); watches.delete(st); }
   conn.ws.onmessage = conn.ws.onclose = null;
-  try { conn.ws.close(); } catch {}
+  if (left) tickets.delete(conn.server);
+  try { if (left) conn.ws.close(1000); else conn.ws.close(); } catch {}
   conn = null;
 }
 
 /// Reaches a server through the pipe and says hello; resolves once welcomed.
 async function openServer(inv, password, again = false) {
   const { ws, device, server, streams } = await pipe(inv.id, 'server', again);
-  const said = statusNow();
+  const said = statusNow() + away;
   ws.send(JSON.stringify({
     t: 'hello', version: PROTOCOL_VERSION, name: settings.display_name || settings.account || 'Player',
     password: password || null, invite: inv.code, features: FEATURES, features2: FEATURES2,
     avatar: settings.avatar || null, user: myId(), sig: wf.deviceSig(key, server, device),
     plus: settings.plus_pass || undefined, color: settings.name_color || undefined,
-    status: settings.status || 'online', status_text: settings.status_text || undefined,
+    status: (settings.status || 'online') === 'online' && away ? 'idle' : settings.status || 'online', status_text: settings.status_text || undefined,
+    back: tickets.get(server),
   }));
   const first = await new Promise((resolve, reject) => {
     const stop = patient(ws, 15000, () => { ws.close(); reject('The server did not answer.'); });
@@ -860,6 +920,7 @@ async function openServer(inv, password, again = false) {
   if (first.t !== 'welcome') { ws.close(); throw 'Unexpected reply from server'; }
   // A server is its key: one claiming another's id (to take over that entry in your list) is refused.
   if (first.server_id !== server) { ws.close(); throw "That server gave a false identity, so Watchflame didn't connect."; }
+  if (typeof first.ticket === 'string' && first.ticket.length <= 64) tickets.set(server, first.ticket); else tickets.delete(server);
   return { ws, server, streams, first, said };
 }
 
@@ -870,9 +931,9 @@ async function connect({ target, password, auto }) {
   if (saved) inv = { id: saved.id, code: null, name: saved.name };
   else inv = decodeInvite(target);
   const g = ++gen;
-  closeConn();
+  closeConn(!auto);
   const { ws, server, streams, first, said } = await openServer(inv, password, !!auto);
-  if (g !== gen) { ws.close(); throw 'Canceled.'; }
+  if (g !== gen) { tickets.delete(server); ws.close(1000); throw 'Canceled.'; }
   const c = { ws, server, session: first.session, features: first.features || 0, features2: first.features2 || 0, pings: [], sent: new Map(), n: 0, inVoice: false };
   c.mux = streams ? new Mux(ws, (st) => onServerStream(c, st), streams > 1) : null;
   conn = c;
@@ -914,7 +975,7 @@ async function connect({ target, password, auto }) {
       if (s) { s.name = shortName(m.name); s.icon = iconOk(m.icon); saveServers(); }
     }
     emit('wf-msg', decrypt(m));
-    if (m.t === 'kicked') { closeConn(); emit('wf-disconnected', { reason: m.reason, retry: !!m.retry }); }
+    if (m.t === 'kicked') { closeConn(!m.retry); emit('wf-disconnected', { reason: m.reason, retry: !!m.retry }); }
   };
   ws.onclose = () => {
     if (conn !== c) return;
@@ -923,8 +984,9 @@ async function connect({ target, password, auto }) {
   };
   if (first.pong) c.timer = keepAsking(ws, 5000, 3, () => { const n = ++c.n; c.sent.set(n, performance.now()); send({ t: 'ping', n }); });
   // The microphone and headphones as you have them now (it only knows a fresh connection).
-  if (selfState.muted || selfState.deafened) ws.send(JSON.stringify({ t: 'set_state', muted: selfState.muted, deafened: selfState.deafened }));
-  if (away || said !== statusNow()) sendStatus(); // (or picked while it was connecting)
+  // (Your place was held: it still has what you had before.)
+  if (selfState.muted || selfState.deafened || first.back) ws.send(JSON.stringify({ t: 'set_state', muted: selfState.muted, deafened: selfState.deafened }));
+  if (away || said !== statusNow() + away) sendStatus(); // (or picked while it was connecting)
   // Remember it, newest first. (Only joining it yourself counts as newer than having
   // forgotten it on another device; see `connect` in the app's main.rs.)
   const at = (auto && listedAt(servers.find((s) => s.id === first.server_id))) || Date.now();
@@ -1819,17 +1881,21 @@ const commands = {
     return v;
   },
   connect,
-  disconnect: () => { gen++; closeConn(); settings.last_server = null; store.set('wf-settings', settings); },
+  disconnect: () => { gen++; closeConn(true); settings.last_server = null; store.set('wf-settings', settings); },
   send: async ({ msg }) => {
     // Start the audio while the click that asked for it still counts (browsers
     // only let a page make sound or open the microphone after one).
     if (msg.t === 'join_voice') {
       const c = conn;
-      const n = c ? c.joins = (c.joins || 0) + 1 : 0;
+      if (!c) return; // (left, or on the way to another server: no microphone for nothing)
+      const n = c.joins = (c.joins || 0) + 1;
       await voiceStart();
       // Switched servers while the microphone prompt was open: joining now would put you
       // in a voice channel on the other server that you never picked.
-      if (conn !== c || !c) return;
+      if (conn !== c) {
+        if (voice && !conn?.joins && !conn?.inVoice && !call) voiceStop(); // (nor asked for there)
+        return;
+      }
       // Left, answered a call or picked another channel meanwhile: that's what counts.
       if (c.joins !== n) {
         if (c.leftAt === c.joins && voice && !c.inVoice && !call) voiceStop();
@@ -2058,6 +2124,10 @@ export async function start() {
   window.WF_WEB = true;
   if (window.WfNative) {
     window.WF_SHELL = 'android';
+    window.wfTone = (x) => shell({ t: 'tone', ...x });
+    window.wfJoinFirst = joinFirst;
+    window.wfMicAfter = (ms) => { micAfter = performance.now() + ms; };
+    window.wfMicOpens = () => shell({ t: 'mic' });
     // The app says whether it has the microphone, each time it comes into sight.
     window.wfMic = (ok) => { window.WF_MIC = ok; if (ok && voice?.onSeen && !voice.stream) voice.micBack(); }; // (onSeen: it's past opening it itself)
     // In voice the web view is told it's in sight while the phone is locked (or it would be

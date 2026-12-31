@@ -978,6 +978,7 @@ function drawSidebar() {
             const camTag = u.cam ? h('button', { class: `live-tag cam${watch?.sharer === (u.session | CAM_BIT) ? ' on' : ''}`, title: isMe ? 'Your camera is on' : `See ${u.name}'s camera`, onclick: (e) => { e.stopPropagation(); if (!isMe) watchScreen(u.session | CAM_BIT); } }, 'CAM') : null;
             const marks = [u.priority ? h('span', { class: 'prio-tag', title: 'Priority speaker: others are turned down while they talk' }, '📢') : null, u.recording ? h('span', { class: 'rec-tag', title: 'Recording this channel' }, 'REC') : null];
             if (c.stage && !canSpeak(u)) marks.push(u.hand ? h('span', { class: 'hand-tag', title: 'Wants to speak' }, '✋') : null);
+            if (!isMe && u.trouble) marks.push(troubleTag());
             if (!isMe && mutedForMe(u.id)) marks.push(h('span', { class: 'mfm-tag', title: 'You muted them, just for you. Right-click to unmute.' }, '🔇'));
             const aud = c.stage && !canSpeak(u);
             const item = h('div', { class: `vu${aud ? ' aud' : ''}`, 'data-session': u.session, title: aud ? 'Listening' : '' }, avatar(u.name, u.id, speaking ? 'speaking' : ''), nameEl('span', 'nm', u.name, u.id), ...marks, live, camTag, st, netBars(u.session));
@@ -1014,7 +1015,10 @@ function drawSidebar() {
 }
 
 /// The voice bar at the bottom of the sidebar, and the server menu's items.
+/// Someone in voice whose connection is having trouble: they may not hear you.
+const troubleTag = (cls = 'trouble-tag') => h('span', { class: cls, title: 'Connection trouble: they may not hear you right now' }, '⚠');
 function paintVoiceBar() {
+  paintVoiceDrop();
   if (S.conn) {
     $$('.admin-only', $('#server-menu')).forEach((b) => (b.hidden = !isAdmin()));
     $$('.mod-only', $('#server-menu')).forEach((b) => (b.hidden = !isMod()));
@@ -1164,8 +1168,8 @@ function renderMe() {
   meAv.style.backgroundImage = pic ? `url("${pic}")` : '';
   meAv.classList.toggle('pic', !!pic);
   let sub = 'Not connected';
-  if (S.reconnect) sub = S.reconnect.starting || justWoke() ? 'Connecting…' : 'Reconnecting…';
-  else if (S.connecting) sub = 'Connecting…';
+  if (dropShown()) sub = S.reconnect.starting || justWoke() ? 'Connecting…' : 'Reconnecting…';
+  else if (S.connecting && !S.reconnect) sub = 'Connecting…';
   else if (S.conn) sub = S.rtt != null ? `Connected · ${Math.round(S.rtt)}ms` : 'Connected';
   $('#me-sub').textContent = sub;
   const st = myStatus();
@@ -1259,6 +1263,7 @@ function renderMessages() {
   const canEdit = !dm && (S.conn.features & FEAT_EDIT) !== 0;
   const chat2 = !dm && (S.conn.features & FEAT_CHAT2) !== 0;
   msgRows(dm ? list : list.filter((m) => !m.thread), box, { dm, canEdit, chat2, all: list });
+  waitingRows(box, dm);
   if (atBottom || box.dataset.ch !== key) box.scrollTop = box.scrollHeight;
   box.dataset.ch = key;
   const since = !dm && S.newSince?.ch === S.textChannel ? S.newSince.ts : null;
@@ -1424,6 +1429,7 @@ function renderThread() {
   msgRows([root], box, opts);
   box.append(h('div', { class: 'thread-sep' }, replies.length ? `${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}` : 'No replies yet'));
   msgRows(replies, box, opts);
+  waitingRows(box, false, t.id);
   $('#thread-title').textContent = `Thread · #${S.conn.channels.find((c) => c.id === t.channel)?.name || ''}`;
   if (atBottom || box.dataset.id !== t.id) box.scrollTop = box.scrollHeight;
   box.dataset.id = t.id;
@@ -1946,7 +1952,22 @@ function uiSound(name) {
   const now = performance.now();
   if (now - lastUiSound < 250) return;
   lastUiSound = now;
-  playSound(name);
+  if (!window.wfTone) return playSound(name);
+  // The phone app plays these itself (Tones.kt), apart from the microphone.
+  const { as, loud, wave, notes } = UI_SOUNDS[name];
+  const { on, vol } = soundPrefs(as || name);
+  if (on) window.wfTone({ wave, notes, peak: loud * vol });
+}
+const JOIN_SOUND_MS = 600;
+/// The phone app: plays the sound for joining voice before the microphone opens. False if it
+/// has to wait for the answer after all (as everywhere else).
+/// (`again`: tapped twice, it was heard already.)
+function joinSoundFirst(channel, again) {
+  if (!window.wfJoinFirst?.() || S.deafened || S.call || !soundPrefs('join').on) return false;
+  const c = S.conn?.channels.find((x) => x.id === channel);
+  if (!c || c.waiting) return false; // (a waiting room: you may not get in)
+  if (!again) uiSound('join');
+  return true;
 }
 /// The rows in the settings: switch, volume, and a button to hear it.
 function soundRows() {
@@ -2310,6 +2331,17 @@ function renderAll() { renderRail(); renderSidebar(); renderMe(); renderMain(); 
 // When a connection drops (server update, network blip), stay on the server,
 // retry with growing waits, and put you back where you were.
 const RECONNECT_WAITS = [1, 2, 4, 8, 15, 30];
+/// The server holds your place for 10 seconds: every second until then. (Not when it keeps
+/// letting you in and dropping you.)
+const QUICK_MS = 12_000;
+const quick = (r) => r.drops < 3 && Date.now() - r.at < QUICK_MS;
+/// Most drops are over within seconds (an update of the server, say), and the server holds your
+/// place meanwhile. Only from here on the screen says anything...
+const QUIET_MS = 5000;
+/// ...except in voice: nobody hears you, so that shows sooner.
+const QUIET_VOICE_MS = 2000;
+/// Shown as gone? (Not for the first seconds.)
+const dropShown = () => !!S.reconnect && (S.reconnect.starting || S.reconnect.loud);
 let reconnectTick = null;
 /// A server that takes you back and drops you again right away: the waits keep growing
 /// until a connection has held this long.
@@ -2351,13 +2383,26 @@ function startReconnect(reason) {
     // (`was`: where you were meanwhile. Back there first.)
     was: wants(wantVoice?.id) ? voiceAsked() ?? (again ? lastBack.was : null) ?? null : null,
     voice: (wants(wantVoice?.id) ? wantVoice.id : null) ?? voiceAsked() ?? (again ? lastBack.voice : null) ?? null,
+    // Where you really were (null: nowhere). To the others you still are, for a moment.
+    had: me()?.voice ?? (again ? lastBack.had : null) ?? null,
     text: S.textChannel,
     dm: S.dmWith,
-    attempt: again ? lastBack.attempt : 0,
+    drops: again && Date.now() - lastBack.at < 10_000 ? lastBack.drops + 1 : 0, // right after it got back in, in a row
+    attempt: again ? lastBack.attempt : 0, // (the quick ones don't count)
     reason,
     timer: null,
+    at: Date.now(),
+    loud: false,
   };
-  c.users = new Map(); // nobody is online until we're back
+  const r = S.reconnect;
+  setTimeout(() => { if (S.reconnect === r) paintVoiceDrop(); }, QUIET_VOICE_MS);
+  setTimeout(() => {
+    if (S.reconnect !== r) return;
+    r.loud = true;
+    c.users = new Map(); // nobody is online until we're back
+    renderReconnect();
+    renderAll();
+  }, QUIET_MS);
   window.dispatchEvent(new Event('wf-refused')); // (what was asked for isn't coming)
   S.speaking.clear();
   scheduleReconnect();
@@ -2371,7 +2416,8 @@ function startReconnect(reason) {
 function scheduleReconnect() {
   const r = S.reconnect;
   if (!r) return;
-  const wait = RECONNECT_WAITS[Math.min(r.attempt, RECONNECT_WAITS.length - 1)];
+  // (Not everyone at the same instant, after the server restarted.)
+  const wait = (quick(r) ? (r.tried ? 1 : 0.5) : RECONNECT_WAITS[Math.min(r.attempt, RECONNECT_WAITS.length - 1)]) * (0.8 + Math.random() * 0.4);
   r.nextAt = Date.now() + wait * 1000;
   r.trying = false;
   clearTimeout(r.timer);
@@ -2383,7 +2429,8 @@ async function tryReconnect() {
   const r = S.reconnect;
   if (!r || r.trying) return;
   clearTimeout(r.timer);
-  r.attempt++;
+  r.tried = true;
+  if (!quick(r)) r.attempt++;
   r.trying = true;
   renderReconnect();
   S.connecting = true;
@@ -2397,36 +2444,58 @@ async function tryReconnect() {
     // Opening the app: keep showing the saved messages until the fresh ones arrive.
     // (You may have opened another channel or chat since the drop.)
     const at = { text: S.textChannel ?? r.text, dm: S.dmWith };
-    const cached = r.starting && at.text != null ? S.messages.get(at.text) : null;
-    const images = r.starting ? S.images : null;
-    lastBack = { serverId: r.serverId, attempt: r.attempt, at: Date.now() };
+    const cached = at.text != null ? S.messages.get(at.text) : null;
+    const cachedDm = at.dm != null ? S.dms.get(at.dm) : null;
+    const images = S.images;
+    const thread = S.thread;
+    lastBack = { serverId: r.serverId, attempt: r.attempt, drops: r.drops || 0, at: Date.now() };
     endReconnect();
+    const scrolls = ['#messages', '#thread-msgs'].map((q) => { const b = $(q); return b && b.scrollHeight - b.scrollTop - b.clientHeight >= 40 ? [b, b.scrollTop, b.dataset.ch] : null; });
     onWelcome(w, at);
+    // To the others you were never gone: so no sounds, and nothing to say.
+    const held = !!w.back;
     if (images) for (const [k, v] of images) if (v) S.images.set(k, v);
     askLost();
     if (r.voice != null && !S.call && !H.callConnecting && !H.callBack && S.conn.channels.some((c) => c.id === r.voice)) {
-      Object.assign(lastBack, { voice: r.voice, was: r.was });
-      const was = r.was !== r.voice && S.conn.channels.some((c) => c.id === r.was) ? r.was : null;
+      // (Held: you're still in the one you were in, so that comes first, without a sound.)
+      const had = held && me() && S.conn.channels.some((c) => c.id === r.had) ? r.had : null;
+      const from = had ?? r.was;
+      Object.assign(lastBack, { voice: r.voice, was: r.was, had });
+      const was = from !== r.voice && S.conn.channels.some((c) => c.id === from) ? from : null;
       const c = S.conn;
+      if (had != null) me().voice = had;
+      const go = (id) => (id === had ? send({ t: 'join_voice', channel: id }) : joinVoice(id));
       (async () => {
         if (was != null) {
           // (Out before the next is asked for: a browser drops all but the newest while its sound starts.)
-          await joinVoice(was);
+          await go(was);
           if (S.conn !== c || S.reconnect || S.call || H.callConnecting || H.callBack || wantVoice?.id !== was) return;
         }
-        joinVoice(r.voice);
+        go(r.voice);
         if (was != null && wantVoice) wantVoice.was = was;
       })();
+    } else if (held) send({ t: 'leave_voice' }); // (left meanwhile: the server still has you in it)
+    // (With what came in since, which may be here already.)
+    const plus = (old, now = [], same) => [...old, ...now.filter((x) => !old.some((y) => same(x, y)))];
+    if (cached?.length && S.textChannel === at.text) { S.messages.set(at.text, plus(cached, S.messages.get(at.text), (x, y) => x.id === y.id)); renderMain(); }
+    if (cachedDm?.length && S.dmWith === at.dm) { S.dms.set(at.dm, plus(cachedDm, S.dms.get(at.dm), (x, y) => x.ts === y.ts && x.from_id === y.from_id)); renderMain(); }
+    // (The thread you had open.)
+    if (thread && !r.starting && S.dmWith == null && S.textChannel === thread.channel && cached?.some((x) => x.id === thread.id)) {
+      S.thread = thread;
+      send({ t: 'thread', channel: thread.channel, id: thread.id });
+      renderMain();
     }
-    if (cached?.length && S.textChannel === at.text && !S.messages.get(at.text)?.length) { S.messages.set(at.text, cached); renderMain(); }
-    if (!r.starting && !justWoke()) toast(`Reconnected to ${S.conn.serverName}.`);
+    // (Reading further up: you stay there.)
+    for (const s of scrolls) if (s && s[0].dataset.ch === s[2]) s[0].scrollTop = s[1];
+    paintVoiceDrop();
+    if (r.loud && !justWoke()) toast(`Reconnected to ${S.conn.serverName}.`);
     renderAll();
   } catch (e) {
     if (S.reconnect !== r) return;
     S.connecting = false;
     const msg = errText(e);
     // Retrying can't fix these.
-    if (/banned|PASSWORD_REQUIRED|Wrong password|invite|Version mismatch|doesn't look like|signed this PC out|Could not verify your account|false identity/i.test(msg)) {
+    if (/banned|kicked|PASSWORD_REQUIRED|Wrong password|invite|Version mismatch|doesn't look like|signed this PC out|signed you out|Could not verify your account|false identity/i.test(msg)) {
       cancelReconnect();
       toast(msg, true);
       return;
@@ -2471,7 +2540,9 @@ const justWoke = () => Date.now() - (S.wokeAt || 0) < 4000;
 function renderReconnect() {
   const bar = $('#reconnect');
   const r = S.reconnect;
-  bar.hidden = !r || justWoke();
+  bar.hidden = !dropShown() || justWoke();
+  queuedBack();
+  paintVoiceDrop();
   if (!r) return;
   const secs = Math.max(0, Math.ceil((r.nextAt - Date.now()) / 1000));
   const status = r.trying ? 'Trying now…' : `Trying again in ${secs}s`;
@@ -2483,6 +2554,15 @@ function renderReconnect() {
     h('button', { onclick: () => cancelReconnect() }, 'Cancel'),
   );
   renderMe();
+}
+
+/// In voice, and the connection just dropped: the voice bar says so.
+function paintVoiceDrop() {
+  const on = !!S.reconnect && !S.call && Date.now() - S.reconnect.at >= QUIET_VOICE_MS - 50;
+  const el = $('.vb-status');
+  if (el.classList.contains('dropped') === on) return;
+  el.classList.toggle('dropped', on);
+  el.lastChild.textContent = on ? ' Reconnecting…' : ' Voice connected';
 }
 
 // ---------- connection ----------
@@ -2505,6 +2585,7 @@ async function connect(target, password = null, woke = false, auto = false) {
     if (S.connecting !== mine) return false;
     // Went to your chats while it connected: you stay there.
     onWelcome(welcome, S.view === 'msgs' && from !== 'msgs' ? {} : null);
+    if (welcome.back) send({ t: 'leave_voice' }); // (joined by hand: nobody still sees you in voice from before)
   } catch (e) {
     const msg = errText(e);
     if (msg === 'Canceled.') { // you left, or something else is connecting now
@@ -2553,7 +2634,7 @@ async function connect(target, password = null, woke = false, auto = false) {
 async function backToServer() {
   if (!S.conn || S.reconnect || S.connecting) return;
   const was = S.conn;
-  if (await invoke('connection_info').catch(() => null)) return; // never left it
+  if (await invoke('connection_info').catch(() => null)) { askLost(); return; } // never left it
   if (S.conn === was && !S.reconnect && !S.connecting) startReconnect('');
 }
 
@@ -2699,7 +2780,7 @@ function openNetDetails() {
 /// can arrive before the welcome itself is handled: it waits, and onWelcome plays it after.
 async function connectInvoke(args) {
   const asked = S.connecting;
-  await statusKnown();
+  if (!S.reconnect || S.reconnect.starting) await statusKnown();
   if (S.connecting !== asked) throw 'Canceled.'; // (left again meanwhile: nothing to disconnect yet)
   const mine = S.preWelcome = [];
   try {
@@ -2873,35 +2954,113 @@ let offlineSaid = 0;
 const sentBox = []; // { serverId, msg, after, at, lost, refused, back }
 /// Lost longer ago than this, it isn't sent by itself any more: you get it back to look at.
 const LOST_STALE = 10 * 60_000;
+/// The same for one you typed while you weren't connected: you saw that it hadn't gone out yet.
+const QUEUED_STALE = 60_000;
+const tooOld = (e) => Date.now() - (e.first || e.at) > (e.queued ? QUEUED_STALE : LOST_STALE);
+/// Typed while it's reconnecting: it goes out by itself once you're back.
+function queueText(msg) {
+  // (`wait`: what's in front of it is on its way, one at a time. See sendNext.)
+  const wait = samePlace(msg).some((e) => e.wait);
+  noteSent(msg);
+  Object.assign(sentBox.at(-1), { lost: true, queued: true, wait });
+  renderMessages();
+}
+/// Yours in the same channel or thread that haven't gone out yet.
+const samePlace = (msg) => sentBox.filter((e) => e.lost && e.serverId === S.conn?.serverId && e.msg.channel === msg.channel && (e.msg.thread || null) === (msg.thread || null));
+/// Sends a message, after the ones that are still waiting to go out there.
+const sendText = (msg) => { if (S.reconnect || samePlace(msg).length) queueText(msg); else send(msg); };
+/// It didn't go out, so slow mode doesn't count from it.
+const unslow = (e) => slowLast.delete(`${e.serverId}:${e.msg.channel}`);
+/// The next one that waited: only once the one before has shown up or was turned down, so a
+/// "no" from the server is about that one.
+let nextTimer = null;
+function sendNext() {
+  clearTimeout(nextTimer);
+  if (S.reconnect || !S.conn) return;
+  const here = sentBox.filter((e) => e.serverId === S.conn.serverId);
+  if (!here.some((e) => e.wait)) return;
+  // (No word about the last one after 5 seconds: on with it.)
+  const out = here.find((e) => e.turn && !e.refused && Date.now() - e.turn < 5000);
+  if (out) { nextTimer = setTimeout(sendNext, 5100 - (Date.now() - out.turn)); return; }
+  const e = here.find((x) => x.wait);
+  const i = sentBox.indexOf(e);
+  sentBox.splice(i, 1);
+  if (tooOld(e)) {
+    unslow(e);
+    putBack(`${e.serverId}:${e.msg.channel}`, e.msg, true);
+    if (e.msg.image?.startsWith('data:audio/')) toast("A voice message from a while ago couldn't be sent.", true);
+    if (S.textChannel != null || S.dmWith != null) renderMessages();
+    sendNext();
+    return;
+  }
+  send(e.msg, e.after, e.first || e.at, e.queued);
+  const now = sentBox.at(-1);
+  if (now?.msg !== e.msg) return;
+  now.turn = Date.now();
+  sentBox.splice(i, 0, sentBox.pop()); // (in the order you wrote them)
+  nextTimer = setTimeout(sendNext, 5100);
+}
+/// Still not connected after a minute: back in the box, so nothing old goes out by surprise.
+function queuedBack() {
+  if (!S.reconnect) return;
+  let any = false;
+  for (const e of sentBox.filter((x) => x.queued && x.lost && !x.sent && tooOld(x))) { // (`sent`: it went out once, so what's there is looked at first)
+    sentBox.splice(sentBox.indexOf(e), 1);
+    unslow(e);
+    putBack(`${e.serverId}:${e.msg.channel}`, e.msg, true);
+    any = true;
+  }
+  for (const e of dmSent.filter((x) => x.queued && x.lost && !x.sent && tooOld(x))) { dmBack(e, true); any = true; }
+  if (any && S.conn && (S.textChannel != null || S.dmWith != null)) renderMessages();
+}
+/// Yours that haven't gone out yet, under a list of messages.
+function waitingRows(box, dm, thread = null) {
+  const list = dm
+    ? dmSent.filter((e) => e.serverId === S.conn?.serverId && e.to === S.dmWith)
+    : sentBox.filter((e) => !e.refused && e.serverId === S.conn?.serverId && e.msg.channel === (thread ? S.thread.channel : S.textChannel) && (e.msg.thread || null) === thread);
+  // (`queued` goes along when it's sent again, so it stays there until it has arrived.)
+  for (const e of list) if (e.lost || e.queued) {
+    const text = dm ? e.text : e.msg.text;
+    const name = S.settings?.display_name || 'You';
+    box.append(h('div', { class: 'msg waiting' }, avatar(name, S.myId), h('div', {}, h('div', { class: 'meta' }, h('b', {}, name), 'Sending…'), h('div', { class: 'body' }, text ? fmtText(text) : '📷'))));
+  }
+}
 /// How long something sent may still be on its way: a picture on a slow line takes minutes.
 const sentFor = (image) => (image ? LOST_STALE : 90_000);
 /// `after`: what's there up to then is older than it. `first`: when it was first sent, if this
 /// is another try.
-function noteSent(msg, after = 0, first = Date.now()) {
+function noteSent(msg, after = 0, first = Date.now(), queued = false) {
   const now = Date.now();
   while (sentBox.length && !sentBox[0].lost && now - sentBox[0].at > sentFor(sentBox[0].msg.image)) sentBox.shift();
   const arr = S.messages.get(msg.channel) || [];
-  sentBox.push({ serverId: S.conn?.serverId, msg, after: arr.reduce((a, x) => Math.max(a, x.ts), after), at: now, first });
+  sentBox.push({ serverId: S.conn?.serverId, msg, after: arr.reduce((a, x) => Math.max(a, x.ts), after), at: now, first, queued, sent: queued });
 }
 const isSent = (e, x) => x.author_id === S.myId && (x.text || '') === (e.msg.text || '').trim() && x.ts > e.after && (x.thread || null) === (e.msg.thread || null) && !!x.image === !!e.msg.image;
 /// One of yours showed up: it arrived.
 function gotSent(x) {
-  const i = sentBox.findIndex((e) => e.serverId === S.conn?.serverId && e.msg.channel === x.channel && isSent(e, x));
+  const i = sentBox.findIndex((e) => !e.wait && e.serverId === S.conn?.serverId && e.msg.channel === x.channel && isSent(e, x));
   if (i < 0) return;
   const [e] = sentBox.splice(i, 1);
   // (An error about something else had put it back.)
-  if (e.back && e.back.value === e.msg.text) { e.back.value = ''; e.back.dispatchEvent(new Event('input')); }
+  const under = `\n${e.msg.text}`;
+  if (e.back && (e.back.value === e.msg.text || (e.msg.text && e.back.value.endsWith(under)))) { e.back.value = e.back.value === e.msg.text ? '' : e.back.value.slice(0, -under.length); e.back.dispatchEvent(new Event('input')); }
+  // (The same words again, still waiting: this one isn't it.)
+  if (e.turn) for (const w of sentBox) if (w.wait && w.serverId === e.serverId && w.msg.channel === e.msg.channel) w.after = Math.max(w.after, x.ts);
+  if (e.turn) setTimeout(sendNext, 0);
+  if (e.queued && x.channel === S.textChannel && S.dmWith == null) renderMessages(); // (its gray row goes, also when something else is in front)
 }
 /// The server said no right after you sent something: your text isn't lost.
 function sentRefused(why = '') {
   const d = dmSent.findLast((x) => x.serverId === S.conn?.serverId && !x.lost && Date.now() - x.at < 5000);
   if (d && !sentBox.some((x) => x.at > d.at)) { dmBack(d); return; }
-  const e = sentBox.findLast((x) => x.serverId === S.conn?.serverId && !x.refused && Date.now() - x.at < 5000);
+  const e = sentBox.findLast((x) => x.serverId === S.conn?.serverId && !x.refused && !x.lost && Date.now() - x.at < 5000);
   if (!e) return;
   e.refused = true; // yours to send again
   // It wasn't posted, so slow mode doesn't count from it.
-  if (!/slow mode/i.test(why)) slowLast.delete(`${e.serverId}:${e.msg.channel}`);
-  e.back = putBack(`${e.serverId}:${e.msg.channel}`, e.msg);
+  if (!/slow mode/i.test(why)) unslow(e);
+  e.back = putBack(`${e.serverId}:${e.msg.channel}`, e.msg, e.queued);
+  if (e.queued && (S.textChannel != null || S.dmWith != null)) renderMessages(); // (its gray row goes)
+  if (e.turn) sendNext();
 }
 /// What's in a box with a message put back under it. Null (and said so) if it's too much for one.
 function under(was, text) {
@@ -2945,12 +3104,14 @@ function putBack(place, msg, add = false) {
 // The same for private messages here.
 const dmSent = []; // { serverId, to, text, image, after, at, lost }
 /// False: not connected, so it's sent once you're back.
-function sendDm(to, text, image, after = 0, first = Date.now()) {
+/// `again`: one that waited goes out now (dmCheck), so it doesn't wait for the others there.
+function sendDm(to, text, image, after = 0, first = Date.now(), queued = false, again = false) {
   const now = Date.now();
   while (dmSent.length && !dmSent[0].lost && now - dmSent[0].at > sentFor(dmSent[0].image)) dmSent.shift();
-  const e = { serverId: S.conn.serverId, to, text: text.trim(), image, after: (S.dms.get(to) || []).reduce((a, x) => Math.max(a, x.ts), after), at: now, first, lost: !!(S.reconnect || S.connecting) };
+  const e = { serverId: S.conn.serverId, to, text: text.trim(), image, after: (S.dms.get(to) || []).reduce((a, x) => Math.max(a, x.ts), after), at: now, first, lost: !!(S.reconnect || S.connecting) || (!again && dmSent.some((x) => x.lost && x.serverId === S.conn.serverId && x.to === to)), sent: again };
+  e.queued = queued || e.lost;
   dmSent.push(e);
-  if (e.lost) return false;
+  if (e.lost) { if (S.dmWith === to) renderMessages(); return false; }
   invoke('send_dm', { to, text, image }).catch((err) => {
     toast(errText(err), true);
     if (dmSent.includes(e) && !e.lost) dmBack(e);
@@ -2961,11 +3122,12 @@ const isDmSent = (e, x) => x.from_id === S.myId && (x.text || '') === e.text && 
 function dmBack(e, add = false) {
   dmSent.splice(dmSent.indexOf(e), 1);
   if (e.image?.startsWith('data:audio/')) toast("A voice message from a while ago couldn't be sent.", true);
-  else putBack(`${e.serverId}:dm:${e.to}`, { text: e.text, image: e.image }, add);
+  else putBack(`${e.serverId}:dm:${e.to}`, { text: e.text, image: e.image }, add || e.queued);
+  if (e.queued && S.conn && S.dmWith != null) renderMessages();
 }
 function gotDm(m) {
   const i = dmSent.findIndex((e) => e.serverId === S.conn?.serverId && e.to === m.to_id && isDmSent(e, m));
-  if (i >= 0) dmSent.splice(i, 1);
+  if (i >= 0 && dmSent.splice(i, 1)[0].queued && S.dmWith === m.to_id) renderMessages();
 }
 function dmCheck(who, msgs) {
   const have = [...msgs];
@@ -2973,18 +3135,31 @@ function dmCheck(who, msgs) {
   for (const e of dmSent.filter((x) => x.lost && x.serverId === S.conn?.serverId && x.to === who)) {
     const i = have.findIndex((x) => isDmSent(e, x));
     if (i >= 0) { have.splice(i, 1); dmSent.splice(dmSent.indexOf(e), 1); }
-    else if (Date.now() - (e.first || e.at) > LOST_STALE) dmBack(e, true);
-    else { dmSent.splice(dmSent.indexOf(e), 1); sendDm(e.to, e.text, e.image, newest, e.first || e.at); }
+    else if (tooOld(e)) dmBack(e, true);
+    else { dmSent.splice(dmSent.indexOf(e), 1); sendDm(e.to, e.text, e.image, newest, e.first || e.at, e.queued, true); }
   }
 }
 
 /// The connection dropped: what hadn't shown up may not have arrived.
 function sentLost() {
+  for (const e of sentBox) e.wait = e.turn = 0;
   for (const e of dmSent) if (e.serverId === S.conn?.serverId && Date.now() - e.at < sentFor(e.image)) e.lost = true;
   for (const e of sentBox) if (e.serverId === S.conn?.serverId && !e.refused && Date.now() - e.at < sentFor(e.msg.image)) e.lost = true;
 }
 /// Back on: looks at what did arrive (the answers come to `sentCheck`).
 function askLost() {
+  // (No answer at all, from a channel you can't see any more: you get them back.)
+  const c = S.conn;
+  setTimeout(() => {
+    if (S.conn !== c || S.reconnect) return;
+    for (const e of sentBox.filter((x) => x.lost && !x.wait && x.serverId === c.serverId)) {
+      sentBox.splice(sentBox.indexOf(e), 1);
+      unslow(e);
+      putBack(`${e.serverId}:${e.msg.channel}`, e.msg, true);
+      if (S.textChannel != null || S.dmWith != null) renderMessages();
+    }
+    for (const e of dmSent.filter((x) => x.lost && x.serverId === c.serverId)) dmBack(e, true);
+  }, 20_000);
   for (const who of new Set(dmSent.filter((e) => e.lost && e.serverId === S.conn?.serverId).map((e) => e.to))) send({ t: 'dm_history', with: who });
   const lost = sentBox.filter((e) => e.lost && e.serverId === S.conn?.serverId);
   for (const ch of new Set(lost.filter((e) => !e.msg.thread).map((e) => e.msg.channel))) send({ t: 'history', channel: ch });
@@ -2996,23 +3171,24 @@ function sentCheck(channel, thread, msgs) {
   const have = [...msgs];
   const newest = msgs.reduce((a, x) => Math.max(a, x.ts), 0);
   for (const e of mine) {
-    sentBox.splice(sentBox.indexOf(e), 1);
+    if (e.wait) continue;
     const i = have.findIndex((x) => isSent(e, x));
-    if (i >= 0) have.splice(i, 1);
-    else if (Date.now() - (e.first || e.at) > LOST_STALE) {
-      putBack(`${e.serverId}:${channel}`, e.msg, true);
-      if (e.msg.image?.startsWith('data:audio/')) toast("A voice message from a while ago couldn't be sent.", true);
-    }
-    else send(e.msg, newest, e.first || e.at);
+    if (i >= 0) { have.splice(i, 1); sentBox.splice(sentBox.indexOf(e), 1); }
+    else Object.assign(e, { wait: true, after: Math.max(e.after, newest) });
   }
+  sendNext();
 }
 
 /// Resolves to false when it didn't go out.
-function send(msg, after, first) {
+function send(msg, after, first, queued) {
+  const before = wantVoice;
   // Left while it's reconnecting (the phone's notification has Leave then): you stay out.
   if (msg.t === 'leave_voice') {
-    if (lastBack) lastBack.voice = lastBack.was = null;
-    if (S.reconnect) S.reconnect.voice = S.reconnect.was = null;
+    if (lastBack) lastBack.voice = lastBack.was = lastBack.had = null;
+    if (S.reconnect) {
+      S.reconnect.voice = S.reconnect.was = S.reconnect.had = null;
+      if (me()?.voice != null) { me().voice = null; uiSound('leave'); renderAll(); } // (still shown there for these first seconds)
+    }
     wantVoice = null;
   } else if (msg.t === 'join_voice' && S.conn) wantVoice = { server: S.conn.serverId, id: msg.channel, at: Date.now(), answered: false, waits: false, was: voiceAsked() };
   // Picked while it's (re)connecting: that's where you go once it's back.
@@ -3024,8 +3200,15 @@ function send(msg, after, first) {
     }
     return Promise.resolve(false);
   }
-  if (msg.t === 'send_text') { wrBump('messages'); noteSent(msg, after, first); }
+  if (msg.t === 'send_text') { wrBump('messages'); noteSent(msg, after, first, queued); }
   const asked = msg.t === 'join_voice' ? wantVoice : null;
+  // The phone app: opening the microphone swallows what plays then, so the sound comes first.
+  const again = !!(asked && before?.rang && before.server === asked.server && Date.now() - before.at < 5000 && me()?.voice == null);
+  if (again) asked.rang = true;
+  if (asked && me()?.voice == null && joinSoundFirst(msg.channel, again)) {
+    asked.rang = true;
+    window.wfMicAfter(JOIN_SOUND_MS); // (you're in at once, the microphone follows)
+  }
   // (In a browser it goes out once you've allowed the microphone, however long that takes.)
   return invoke('send', { msg }).then(() => { if (asked && !asked.answered) asked.at = Date.now(); return true; }, (e) => { toast(errText(e), true); return false; });
 }
@@ -3506,6 +3689,7 @@ function onServerMsg(m) {
   if (!S.conn) return;
   onServerMsgInner(m);
 }
+const gotTexts = new Set(); // the ids of the last ones
 function onServerMsgInner(m) {
   const c = S.conn;
   switch (m.t) {
@@ -3519,7 +3703,10 @@ function onServerMsgInner(m) {
         if (mine) voiceAnswered(was, m.user);
         const myVoice = mine ? m.user.voice : me()?.voice;
         if (m.t === 'user_updated' || !mine) {
-          if (mine && was && was.voice !== m.user.voice) uiSound(m.user.voice == null ? 'leave' : 'join');
+          if (mine && was && was.voice !== m.user.voice) {
+            if (m.user.voice != null && wantVoice?.rang) wantVoice.rang = false; // (heard already)
+            else uiSound(m.user.voice == null ? 'leave' : 'join');
+          }
           else if (!mine && myVoice != null && !S.call) {
             if (m.user.voice === myVoice && was?.voice !== myVoice) uiSound('join');
             else if (was?.voice === myVoice && m.user.voice !== myVoice) uiSound('leave');
@@ -3648,6 +3835,10 @@ function onServerMsgInner(m) {
       renderMain();
       break;
     case 'text': {
+      // (Back after a drop, the server sends what you may have missed: some of it had come.)
+      if (m.msg.id && gotTexts.has(m.msg.id)) break;
+      if (m.msg.id) gotTexts.add(m.msg.id);
+      if (gotTexts.size > 500) gotTexts.delete(gotTexts.values().next().value);
       saveSnapSoon();
       const arr = S.messages.get(m.msg.channel);
       if (arr) { arr.push(m.msg); trimChat(m.msg.channel, arr); }
@@ -3755,7 +3946,7 @@ function onServerMsgInner(m) {
       if (m.state) S.together.set(m.channel, { ...m.state, at: Date.now() - (m.state.elapsed_ms || 0) });
       else S.together.delete(m.channel);
       if (m.channel === me()?.voice) {
-        if (m.state && !before) {
+        if (m.state && !before && !(lastBack && Date.now() - lastBack.at < 5000)) { // (nor after a short drop)
           // Started in your channel: shown to whoever started it, offered to everyone else.
           if (m.state.by === S.conn?.users.get(c.session)?.name) S.tgOpen = true;
           else if (!S.tgOpen) toast(`▶ ${m.state.by} started a video. Click ▶ in the voice bar to watch together.`, false, 7000);
@@ -3918,7 +4109,7 @@ function onServerMsgInner(m) {
       break;
     }
     case 'kicked':
-      toast(m.reason, true);
+      if (!m.retry) toast(m.reason, true); // (else it's reconnecting: startReconnect)
       break;
   }
 }
@@ -6579,6 +6770,8 @@ async function openSettings() {
       $('#p-join', m).hidden = !join;
       $('#p-buy', m).hidden = join || (!!p.subscribed && on) || noBuying();
       $$('#p-buy button', m).forEach((b) => (b.disabled = !S.settings.account || p.available === false));
+      // (Nothing is being sold right now: no tips either.)
+      for (const id of ['p-tips', 'p-tips-head', 'p-tips-note']) $(`#${id}`, m).hidden = noBuying() || p.available === false;
       $('#p-manage-row', m).hidden = !p.subscribed || noBuying();
       colorOn.disabled = color.disabled = !on;
       colorOn.checked = !!s.name_color;
@@ -9648,7 +9841,7 @@ function restartWouldHurt() {
   const typed = $('#composer-input').value.trim() || $('#cv-input').value.trim() || $('#thread-input').value.trim() || $('.msg textarea') || drafts.size || convDrafts.size || threadDrafts.size;
   // Signing up or in: the recovery code is shown once, and waiting in line goes on by itself.
   const auth = !$('#auth').hidden && ($('#auth .code-box, #auth .waiting') || $$('#auth input').some((i) => i.type !== 'checkbox' && i.value));
-  return !!(authWaits || auth || share || camShare || vmRec || H.dialing || H.callConnecting || H.ring || H.callBack || H.file || convUps.size || [...downloads.values()].some((d) => d.busy) || me()?.voice != null || S.reconnect?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0);
+  return !!(authWaits || auth || share || camShare || vmRec || H.dialing || H.callConnecting || H.ring || H.callBack || H.file || convUps.size || [...downloads.values()].some((d) => d.busy) || me()?.voice != null || S.reconnect?.voice != null || S.call || S.connecting || typed || S.attach || uploads.size || H.attach || !$('#modal-root').hidden || othersHere() > 0 || sentBox.some((e) => e.lost) || dmSent.some((e) => e.lost));
 }
 const othersHere = () => runningHosts().reduce((n, x) => n + Math.max(0, x.status.users - (S.conn?.serverId === x.id ? 1 : 0)), 0);
 /// Installs a waiting update when it bothers nobody: you're away from the PC, or have only
@@ -9737,7 +9930,7 @@ function wire() {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#friends-pop').hidden && $('#modal-root').hidden) toggleFriendsPop(false); });
   $('#rail-home').onclick = () => {
     if (S.view === 'msgs') { S.view = null; renderAll(); return; }
-    if (S.reconnect) cancelReconnect(); else if (S.conn) disconnectPrompt();
+    if (dropShown()) cancelReconnect(); else if (S.conn) disconnectPrompt();
   };
   $('#rail-join').onclick = async () => {
     const v = await prompt2({ title: 'Join a server', label: 'Invite link', ok: 'Join' });
@@ -9857,7 +10050,8 @@ function wire() {
     if (!text && !image && !up) return;
     if (up?.pending) return; // already waiting for the upload
     // Reconnecting: keep what was typed (and attached) for when the server is back.
-    if (S.reconnect || S.connecting) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
+    // (Text and pictures go out by themselves then.)
+    if (S.reconnect ? up : S.connecting) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
     let waiting = false;
     if (S.dmWith != null) sendDm(S.dmWith, text, image);
     else if (S.textChannel != null) {
@@ -9876,7 +10070,7 @@ function wire() {
         paintUpload();
       } else {
         if (up) msg.file = up.id;
-        send(msg);
+        sendText(msg);
       }
       slowSent(S.textChannel);
       lastTyping = 0;
@@ -9904,11 +10098,11 @@ function wire() {
     const ta = $('#thread-input');
     const text = ta.value.trim();
     if (!text || !S.thread) return;
-    if (S.reconnect || S.connecting) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
+    if (S.connecting && !S.reconnect) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
     const msg = { t: 'send_text', channel: S.thread.channel, text, thread: S.thread.id };
     const mentions = findMentions(text);
     if (mentions.length) msg.mentions = mentions;
-    send(msg);
+    sendText(msg);
     ta.value = '';
   });
   $('#me-avatar').onclick = (e) => statusMenu(e);

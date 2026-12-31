@@ -88,7 +88,7 @@
     if (!on()) return;
     e.stopImmediatePropagation();
     if (S.view === 'msgs') { S.view = null; renderAll(); }
-    if (S.reconnect) cancelReconnect();
+    if (dropShown()) cancelReconnect();
     if (S.conn) disconnectPrompt(); else setPane('main');
   }, true);
   const leave = window.disconnect;
@@ -328,13 +328,14 @@
     // (A call still connecting counts: the phone may be locked before it's through.)
     // (So does one being answered in place of the one you're in.)
     const call = S.call?.conv || H.dialing || H.callConnecting || H.callBack?.conv || (told != null && taking);
-    if (call || (S.conn && v != null)) {
-      droppedAt = holdUntil = 0;
+    if (call || (S.conn && v != null && S.reconnect?.voice == null)) {
+      // (Back only just now: a moment without the channel still isn't leaving.)
+      if (droppedAt && lastBack && now - lastBack.at < 10_000) holdUntil = now + 10_000; else droppedAt = holdUntil = 0;
       lastKey = call || `${S.conn.serverId || S.conn.serverName} ${v}`;
       return (lastLabel = call ? convTitle(H.convs.get(call)) || 'Call' : `${chanOf(v)?.name || ''} · ${S.conn.serverName}`);
     }
     if (told == null || !S.conn) return null;
-    if (S.reconnect && S.reconnect.voice == null) holdUntil = 0; // left meanwhile
+    if ((S.reconnect || lastBack) && (S.reconnect || lastBack).voice == null) holdUntil = 0; // left meanwhile
     if (S.reconnect?.voice != null) {
       droppedAt ||= now;
       holdUntil = now - droppedAt < 600_000 ? now + 10_000 : 0;
