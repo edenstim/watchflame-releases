@@ -84,5 +84,5 @@ If we change this policy, we'll update the date at the top. For important change
 
 ## Contact
 
-[Chatrat Studios LLC](https://www.chatratstudios.com), USA
+[Chatrat Studios LLC](https://www.chatratstudios.com), Missouri, USA
 Email: support@watchflame.net

@@ -78,5 +78,5 @@ We may update these terms. We'll change the date at the top, and for important c
 
 ## 13. Contact
 
-[Chatrat Studios LLC](https://www.chatratstudios.com), USA
+[Chatrat Studios LLC](https://www.chatratstudios.com), Missouri, USA
 Email: support@watchflame.net
