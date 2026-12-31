@@ -76,10 +76,10 @@
   // Opening a server (from its picture, the Home screen or an invite) lands on its channel
   // list. A dropped connection coming back leaves you where you were.
   const welcome = window.onWelcome;
-  window.onWelcome = (w, back = null) => {
+  window.onWelcome = (w, back = null, kept = null) => {
     const was = pane;
     tapped = null; // the channel it opens by itself wasn't picked
-    welcome(w, back);
+    welcome(w, back, kept);
     if (on()) setPane(back ? was : 'nav');
   };
   // The flame: one tap to the Home screen (join, open or create a server), after asking

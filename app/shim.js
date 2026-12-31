@@ -8,7 +8,7 @@ import { Mux } from './streams.js';
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
 // (The phone declines a call there when its app is closed.)
 window.WF_DECLINE = GATEWAY.replace(/^ws/, 'http').replace(/\/web$/, '/decline');
-export const VERSION = '0.1.163';
+export const VERSION = '0.1.164';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -16,7 +16,7 @@ const AWAY_MS = 10 * 60_000;
 // What this client understands (not: Steam games).
 const FEATURES = (1 | 4 | 8 | 16 | 32 | 64 | 128 | 256 | 512 | 1024 | 2048 | 4096 | 16384 | 32768 | 65536 | 131072 | 262144 | 524288 | 1048576 | 2097152
   | 4194304 | 8388608 | 16777216 | 33554432 | 67108864 | 134217728 | 268435456 | 536870912 | 1073741824 | 2147483648) >>> 0; // unsigned, as the server expects
-const FEATURES2 = 2 | 4 | 8 | 16 | 64 | 128 | 256 | 2048 | 4096 | 32768;
+const FEATURES2 = 2 | 4 | 8 | 16 | 64 | 128 | 256 | 2048 | 4096 | 32768 | 65536;
 /// What to show each server to get your place back after a lost connection, by server id. Leaving
 /// on purpose forgets it.
 const tickets = new Map();

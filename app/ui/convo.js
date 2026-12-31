@@ -350,6 +350,10 @@ function onHome(ev) {
       for (const id of H.blocked) S.unread.delete(id);
       welcomeRing(hadCalls, new Set(ev.declined || []));
       // Back after a drop: what's loaded may be stale.
+      // (Reading further up: you're still there once they're here again.)
+      { const box = $('#cv-msgs'); if (H.open && H.msgs.get(H.open)?.length && box?.dataset.conv === H.open) H.back = { conv: H.open, held: chatView(box).hold(), mark: H.newSince, seen: H.newSince?.seen }; }
+      // (What came meanwhile is below: the line goes before it.)
+      if (H.back?.conv === H.open && !H.back.held.pinned && H.unread.has(H.open) && !(H.newSince?.conv === H.open && !H.newSince.seen && !H.newSince.noBar)) H.newSince = { conv: H.open, ts: marks[H.open] };
       H.msgs.clear();
       H.more.clear();
       H.loading.clear();
@@ -399,7 +403,12 @@ function onHome(ev) {
       const ids = new Set(have.map((m) => m.id));
       H.msgs.set(ev.conv, [...ev.msgs.filter((m) => !ids.has(m.id)), ...have]);
       H.more.set(ev.conv, ev.more);
-      if (H.open === ev.conv) renderConvMsgs(ev.msgs.length && have.length ? 'keep' : 'bottom');
+      const was = H.back?.conv === ev.conv ? H.back : null;
+      if (was) {
+        H.back = null;
+        if (was.mark && was.mark === H.newSince) was.mark.seen = was.seen;
+      }
+      if (H.open === ev.conv) renderConvMsgs(ev.msgs.length && have.length ? 'keep' : 'bottom', was?.held);
       return;
     }
     case 'msg': {
@@ -430,7 +439,10 @@ function onHome(ev) {
         H.unread.set(m.conv, (H.unread.get(m.conv) || 0) + 1);
         if (!(call.joined || []).some((x) => x !== call.by)) alertUser('Missed call', `${person(call.by).name}${c?.group ? ` in ${convTitle(c)}` : ''}`, m.conv, { missed: true });
       } else if (!m.from && !missed && (looking || !H.unread.has(m.conv))) markRead(m.conv); // "X left", a call's end: nothing new by itself
-      if (H.open === m.conv && S.view === 'msgs') renderConvMsgs('new');
+      if (H.open === m.conv && S.view === 'msgs') {
+        if (m.from && m.from !== S.myId && !H.blocked.has(m.from)) H.newSince = newBelow(H.newSince, $('#cv-msgs'), m.ts, { conv: m.conv });
+        renderConvMsgs('new');
+      }
       renderConvList();
       paintMsgsRail();
       return;
@@ -574,9 +586,10 @@ function paintMsgsRail() {
 function openMessages(conv) {
   S.view = 'msgs';
   // Where you'd read up to, for the "New messages" line.
-  if (conv && conv !== H.newSince?.conv) {
-    const since = (readMarks() || {})[conv];
-    H.newSince = since && H.unread.has(conv) ? { conv, ts: since } : null;
+  const to = conv || H.open, mark = H.newSince;
+  if (to && (to !== mark?.conv || (H.unread.has(to) && (mark.seen || mark.noBar)))) {
+    const since = (readMarks() || {})[to];
+    H.newSince = since && H.unread.has(to) ? { conv: to, ts: since } : null;
   }
   if (conv) H.open = conv;
   if (H.open) { if (conv || convShown()) markRead(H.open); if (!H.msgs.has(H.open)) loadHistory(H.open); }
@@ -1081,7 +1094,7 @@ function paintRequestBar(c) {
 // ---------- the conversation ----------
 function renderConvMain() {
   syncConvDraft();
-  for (const id of ['home', 'chat', 'stage', 'together', 'lobby']) $(`#${id}`).hidden = true;
+  for (const id of ['home', 'chat', 'stage', 'lobby']) $(`#${id}`).hidden = true;
   // Who's on the server you're on stays at the side (on a phone there's no room for it).
   const phone = document.body.classList.contains('phone');
   const members = !!S.conn && S.showMembers && !phone;
@@ -1139,12 +1152,13 @@ function renderConvMain() {
 }
 
 const convDelete = (c, m) => confirmAction('Delete message?', 'It is removed for everyone in the conversation.', () => homeReq({ t: 'delete', conv: c.id, id: m.id }));
-function renderConvMsgs(scroll = 'auto') {
+function renderConvMsgs(scroll = 'auto', back = null) {
   const c = H.convs.get(H.open);
   const box = $('#cv-msgs');
   if (!c || !box) return;
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-  const fromBottom = box.scrollHeight - box.scrollTop;
+  const view = chatView(box);
+  const held = back || view.hold();
+  if (!back && (scroll === 'bottom' || box.dataset.conv !== c.id)) held.pinned = true;
   const list = H.msgs.get(c.id);
   if (!list) loadHistory(c.id);
   keepEdit(box);
@@ -1177,7 +1191,6 @@ function renderConvMsgs(scroll = 'auto') {
     else if (window.safePic(m.image)) {
       const img = h('img', { class: 'img', src: m.image, alt: '' });
       img.onclick = () => window.viewImage(m.image);
-      img.addEventListener('load', () => { if (box.scrollHeight - box.scrollTop - box.clientHeight < 400) box.scrollTop = box.scrollHeight; }, { once: true });
       body.append(img);
     }
     if (m.file) body.append(fileEl({ ...m.file, conv: m.conv }));
@@ -1203,11 +1216,9 @@ function renderConvMsgs(scroll = 'auto') {
     box.append(brokenRow(m, m.from === S.myId || (c.group && c.owner === S.myId) ? () => convDelete(c, m) : null));
     prev = null;
   }
-  if (scroll === 'bottom' || (scroll === 'auto' && (atBottom || box.dataset.conv !== c.id)) || (scroll === 'new' && atBottom)) box.scrollTop = box.scrollHeight;
-  else if (scroll === 'keep' || scroll === 'new' || scroll === 'auto') box.scrollTop = box.scrollHeight - fromBottom;
   const since = H.newSince?.conv === c.id ? H.newSince.ts : null;
-  const fresh = since ? (list || []).filter((m) => m.ts > since && m.from && m.from !== S.myId) : [];
-  newMessagesLine(box, fresh[0]?.id, fresh.length, since, H.newSince);
+  const fresh = since ? (list || []).filter((m) => m.ts > since && m.from && m.from !== S.myId && !H.blocked.has(m.from)) : [];
+  newMessagesLine(box, fresh[0] && box.querySelector(`[data-id="${CSS.escape(fresh[0].id)}"]`), fresh.length, since, H.newSince, () => view.settle(held));
   box.dataset.conv = c.id;
 }
 

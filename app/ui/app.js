@@ -1180,10 +1180,16 @@ function renderMe() {
 }
 
 /// The video your voice channel is watching together, while you have it open.
-const togetherUp = () => (!watch && S.conn && S.tgOpen ? S.together?.get(me()?.voice) : null) || null;
+// (On a phone there's no room for it beside a stream.)
+const togetherUp = () => (S.conn && S.tgOpen && !(watch && document.body.classList.contains('phone')) ? S.together?.get(me()?.voice) : null) || null;
+/// It's a small player in the corner: over your chats or a stream, or because you made it small.
+let tgSmall = localStorage.getItem('wf-tg-small') === '1';
+const tgBig = () => S.view !== 'msgs' && !watch && !tgSmall && !!togetherUp();
+let tgPhoneList = false; // (on a phone the queue takes the chat's place)
+const queueCovers = () => tgPhoneList && document.body.classList.contains('phone') && tgBig() && tgQueued();
 /// Is the server's chat what's on screen? Not while you're in your chats, nor (on a phone)
 /// on the list of channels, nor while a stream or video has the screen to itself.
-const chatShown = () => S.view !== 'msgs' && (stageChat || !(watch || togetherUp())) && !(document.body.classList.contains('phone') && document.body.dataset.pane === 'nav');
+const chatShown = () => S.view !== 'msgs' && !queueCovers() && (stageChat || !(watch || tgBig())) && !(document.body.classList.contains('phone') && document.body.dataset.pane === 'nav');
 /// Back at the channel (or private messages) you had open: what came in meanwhile is read
 /// now, with the "new messages" line before it. True if there was any.
 function seeOpenChat() {
@@ -1201,8 +1207,7 @@ function seeOpenChat() {
 function renderMain() {
   syncDraft();
   if (S.view === 'msgs') {
-    // A video you watch together plays on behind your chats: stopped or paused for everyone, here too.
-    if (TG.player) syncTogether(togetherUp());
+    placeTogether(togetherUp(), true);
     return renderConvMain();
   }
   if (seeOpenChat()) renderSidebar();
@@ -1211,14 +1216,13 @@ function renderMain() {
   const showStage = !!S.conn && !!watch;
   // Watch together: the video your voice channel is watching (unless you hid it).
   const tg = togetherUp();
-  const showTg = !!tg;
+  const showTg = tgBig();
   const showChat = !!S.conn && (!(showStage || showTg) || stageChat) && (S.textChannel != null || S.dmWith != null);
   $('#stage').hidden = !showStage;
-  $('#together').hidden = !showTg;
   $('#main').classList.toggle('split', (showStage || showTg) && showChat);
   $('#stage-chat').classList.toggle('on', showStage && showChat);
   $('#tg-chat').classList.toggle('on', showTg && showChat);
-  syncTogether(tg);
+  placeTogether(tg, !showTg);
   // The member list makes way for the stream while you watch.
   const threadOpen = !!S.thread && showChat && S.dmWith == null && !showStage;
   $('#thread').hidden = !threadOpen;
@@ -1235,6 +1239,76 @@ function renderMain() {
   if (threadOpen) renderThread();
   if (!S.conn) renderHome();
 }
+
+// ---------- where a chat is scrolled to ----------
+const chatViews = new WeakMap();
+const picSizes = new Map(); // how big each picture was drawn: it takes that room at once next time
+const picKey = (img) => { const s = img.dataset.img || img.getAttribute('src') || ''; return s.length < 200 ? s : `${s.length}:${s.slice(s.length >> 1, (s.length >> 1) + 60)}${s.slice(-60)}`; };
+/// Keeps a chat's place. `pinned`: it follows the newest message, also while pictures above it
+/// load, until you scroll up.
+function chatView(box) {
+  let v = chatViews.get(box);
+  if (v) return v;
+  let top = 0;
+  const look = () => {
+    if (!box.clientHeight) return; // (hidden: it keeps its place)
+    if (box.scrollHeight - box.scrollTop - box.clientHeight < 40) v.pinned = true;
+    else if (box.scrollTop < top - 1) v.pinned = false; // (what grows below you never scrolls up by itself)
+    top = box.scrollTop;
+  };
+  const down = () => { box.scrollTop = box.scrollHeight; top = box.scrollTop; v.pinned = true; };
+  v = {
+    pinned: true,
+    down,
+    /// After something in it changed size.
+    stick() { if (v.wait && box.clientHeight) return v.settle(v.wait); look(); if (v.pinned) down(); },
+    /// Before it's drawn again: the first message in sight, and where it is.
+    hold() {
+      if (v.wait) return v.wait;
+      look();
+      if (!box.clientHeight) return { pinned: v.pinned, scroll: top };
+      const at = box.getBoundingClientRect().top;
+      const row = v.pinned ? null : [...box.querySelectorAll('.msg')].find((r) => (r.dataset.id || r.dataset.k) && r.getBoundingClientRect().bottom > at);
+      return { pinned: v.pinned, scroll: box.scrollTop, id: row?.dataset.id, k: row?.dataset.k, off: row ? row.getBoundingClientRect().top - at : 0 };
+    },
+    /// After it's drawn again: back to the newest message, or to that same message.
+    settle(p) {
+      // (Out of sight, nothing in it has a place: once it's back.)
+      v.wait = box.clientHeight ? null : p;
+      if (v.wait) { v.pinned = p.pinned; return; }
+      for (const img of box.querySelectorAll('img')) {
+        const s = !img.complete && !img.style.width && picSizes.get(picKey(img));
+        if (s) { img.style.width = `${s[0]}px`; img.style.height = `${s[1]}px`; img.dataset.sized = '1'; }
+      }
+      if (p.pinned) return down();
+      const row = p.id ? box.querySelector(`.msg[data-id="${CSS.escape(p.id)}"]`) : p.k ? box.querySelector(`.msg[data-k="${CSS.escape(p.k)}"]`) : null;
+      if (row) {
+        const b = box.getBoundingClientRect();
+        box.scrollTop += (row.getBoundingClientRect().top - b.top - p.off) / (b.height / box.offsetHeight || 1); // (the page may be zoomed)
+      } else box.scrollTop = p.scroll;
+      top = box.scrollTop;
+      v.pinned = false;
+    },
+  };
+  chatViews.set(box, v);
+  box.addEventListener('scroll', look, { passive: true });
+  // (Seen on the way down: a picture's own "load" doesn't bubble.)
+  box.addEventListener('load', (e) => {
+    const img = e.target;
+    if (img.tagName !== 'IMG') return;
+    if (img.dataset.sized) { img.style.width = img.style.height = ''; delete img.dataset.sized; }
+    if (img.offsetWidth && img.matches('.img, .lc-img')) {
+      picSizes.set(picKey(img), [img.offsetWidth, img.offsetHeight]);
+      if (picSizes.size > 400) picSizes.delete(picSizes.keys().next().value);
+    }
+    v.stick();
+  }, true);
+  new ResizeObserver(() => { if (!box.clientHeight) return; if (v.wait) v.settle(v.wait); else if (v.pinned) down(); }).observe(box);
+  return v;
+}
+/// Something came in that you can't see, as you're reading further up: the "New messages" line and
+/// bar start at it (or stay where they are, if you haven't been to that line yet).
+const newBelow = (mark, box, ts, place) => (chatView(box).hold().pinned || (mark && !mark.seen && !mark.noBar && Object.keys(place).every((k) => mark[k] === place[k])) ? mark : { ...place, ts: ts - 1, at: ts });
 
 function renderMessages() {
   const dm = S.dmWith != null;
@@ -1253,7 +1327,9 @@ function renderMessages() {
   const slow = !dm && S.conn.channels.find((c) => c.id === S.textChannel)?.slow;
   $('#composer-input').placeholder = dm ? `Message @${title}` : `Message #${title}${slow ? ` · slow mode ${fmtSlow(slow)}${isMod() ? ' (not for you)' : ''}` : ''}`;
   const box = $('#messages');
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const view = chatView(box);
+  const held = view.hold();
+  if (box.dataset.ch !== key) held.pinned = true;
   keepEdit(box);
   box.innerHTML = '';
   if (dm) dmSeen();
@@ -1265,16 +1341,13 @@ function renderMessages() {
   const chat2 = !dm && (S.conn.features & FEAT_CHAT2) !== 0;
   msgRows(dm ? list : list.filter((m) => !m.thread), box, { dm, canEdit, chat2, all: list });
   waitingRows(box, dm);
-  if (atBottom || box.dataset.ch !== key) box.scrollTop = box.scrollHeight;
   box.dataset.ch = key;
-  const since = !dm && S.newSince?.ch === S.textChannel ? S.newSince.ts : null;
-  const fresh = since ? list.filter((m) => !m.thread && m.ts > since && m.author_id !== S.myId) : [];
-  newMessagesLine(box, fresh[0]?.id, fresh.length, since, S.newSince);
+  const since = (dm ? S.newSince?.dm === S.dmWith : S.newSince?.ch === S.textChannel) ? S.newSince.ts : null;
+  const fresh = since ? list.filter((m) => !m.thread && m.ts > since && m.author_id !== S.myId && !H.blocked.has(m.author_id)) : [];
+  newMessagesLine(box, fresh[0] && box.querySelector(`[data-k="${CSS.escape(String(fresh[0].id || fresh[0].ts))}"]`), fresh.length, since, S.newSince, () => view.settle(held));
   if (S.thread && (dm || S.thread.channel !== S.textChannel)) closeThread();
   else if (S.thread) renderThread();
   renderTyping();
-  // keep the view pinned to the bottom while images load
-  for (const img of $$('img.img', box)) img.addEventListener('load', () => { if (box.scrollHeight - box.scrollTop - box.clientHeight < 400) box.scrollTop = box.scrollHeight; }, { once: true });
 }
 
 function dayLine(ts) {
@@ -1318,7 +1391,7 @@ function msgRows(list, box, { dm = false, canEdit = false, chat2 = false, all = 
     if (threads && !inThread && m.replies) body.append(h('button', { class: 'thread-link', onclick: () => openThread(m) }, `💬 ${m.replies} ${m.replies === 1 ? 'reply' : 'replies'}`, m.last_reply ? h('span', { class: 'muted' }, ` · last ${fmtAgo(m.last_reply)}`) : null));
     if (m.reply_to) body.prepend(replyRefEl(m.reply_to, all));
     const pinged = !dm && !mine && mentionsMe(m, all);
-    const row = h('div', { class: `msg${cont ? ' cont' : ''}${pinged ? ' mentioned' : ''}`, 'data-id': m.id || '' }, avatar(m.author_name, m.author_id), body);
+    const row = h('div', { class: `msg${cont ? ' cont' : ''}${pinged ? ' mentioned' : ''}`, 'data-id': m.id || '', 'data-k': m.id || m.ts }, avatar(m.author_name, m.author_id), body);
     const acts = h('div', { class: 'msg-actions' });
     if (chat2 && m.id) {
       acts.append(h('button', { title: 'Add reaction', onclick: (e) => reactionPicker(e, m) }, '☺'));
@@ -1423,7 +1496,9 @@ function renderThread() {
   if (!root) { closeThread(); return; }
   const replies = all.filter((x) => x.thread === t.id).sort((a, b) => a.ts - b.ts);
   const box = $('#thread-msgs');
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const view = chatView(box);
+  const held = view.hold();
+  if (box.dataset.id !== t.id) held.pinned = true;
   keepEdit(box);
   box.innerHTML = '';
   const opts = { canEdit: (S.conn.features & FEAT_EDIT) !== 0, chat2: (S.conn.features & FEAT_CHAT2) !== 0, all, inThread: true };
@@ -1432,7 +1507,7 @@ function renderThread() {
   msgRows(replies, box, opts);
   waitingRows(box, false, t.id);
   $('#thread-title').textContent = `Thread · #${S.conn.channels.find((c) => c.id === t.channel)?.name || ''}`;
-  if (atBottom || box.dataset.id !== t.id) box.scrollTop = box.scrollHeight;
+  view.settle(held);
   box.dataset.id = t.id;
 }
 
@@ -1590,8 +1665,8 @@ function linkPreviewEl(text, mine) {
     ].filter(Boolean));
     if (pv.image) { const img = h('img', { class: 'lc-img', alt: '', onclick: open }); img.src = pv.image; box.append(img); }
     box.hidden = false;
-    const msgs = $('#messages');
-    if (msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 400) msgs.scrollTop = msgs.scrollHeight;
+    const msgs = box.closest('#messages, #thread-msgs, #cv-msgs');
+    if (msgs) chatView(msgs).stick();
   };
   (previews.get(url) || load(!!mine)).then(show);
   return box;
@@ -2605,8 +2680,11 @@ async function tryReconnect() {
     const thread = S.thread;
     lastBack = { serverId: r.serverId, attempt: r.attempt, drops: r.drops || 0, at: Date.now() };
     endReconnect();
-    const scrolls = ['#messages', '#thread-msgs'].map((q) => { const b = $(q); return b && b.scrollHeight - b.scrollTop - b.clientHeight >= 40 ? [b, b.scrollTop, b.dataset.ch] : null; });
-    onWelcome(w, at);
+    const mark = S.newSince, markSeen = mark?.seen; // (drawn empty for a moment, its line isn't seen)
+    const scrolls = ['#messages', '#thread-msgs'].map((q) => { const b = $(q); return [b, chatView(b).hold(), b.dataset.ch, b.dataset.id]; });
+    // (Held: you're still in the channel you were in, so its video goes on too.)
+    const kept = w.back && r.voice != null && !S.call && !H.callConnecting && !H.callBack && w.channels.some((c) => c.id === r.had) ? r.had : null;
+    onWelcome(w, at, kept);
     // To the others you were never gone: so no sounds, and nothing to say.
     const held = !!w.back;
     if (images) for (const [k, v] of images) if (v) S.images.set(k, v);
@@ -2641,7 +2719,8 @@ async function tryReconnect() {
       renderMain();
     }
     // (Reading further up: you stay there.)
-    for (const s of scrolls) if (s && s[0].dataset.ch === s[2]) s[0].scrollTop = s[1];
+    if (mark && mark === S.newSince) mark.seen = markSeen;
+    for (const [b, held, ch, id] of scrolls) if (b.dataset.ch === ch && b.dataset.id === id) chatView(b).settle(held);
     paintVoiceDrop();
     if (r.loud && !justWoke()) toast(`Reconnected to ${S.conn.serverName}.`);
     renderAll();
@@ -2948,7 +3027,7 @@ async function connectInvoke(args) {
 
 /// `back`: reconnected by itself (or after you went to your chats meanwhile). You stay where
 /// you are, on the same channel, with what you were typing.
-function onWelcome(w, back = null) {
+function onWelcome(w, back = null, kept = null) {
   const same = S.conn?.serverId === w.server_id;
   if (!same) wantVoice = null;
   S.conn = {
@@ -2971,7 +3050,11 @@ function onWelcome(w, back = null) {
   S.dmLast = new Map();
   S.images = new Map();
   S.dmWith = null;
-  S.together = new Map();
+  // Back in the channel after a short drop: its video plays on (the server says if it changed).
+  if (kept != null && S.conn.users.has(w.session)) S.conn.users.get(w.session).voice = kept;
+  const tgWas = same && kept != null && (w.features2 || 0) & FEAT2_QUEUE ? S.together?.get(kept) : null;
+  S.together = new Map(tgWas ? [[kept, tgWas]] : []);
+  if (!tgWas) S.queue = null;
   S.typing = new Map();
   if (!same) {
     // Channel ids are each server's own: nothing about another server's carries over.
@@ -3101,7 +3184,7 @@ async function disconnect() {
 }
 
 // What the app asks for by itself: asked again once connected, so no need to say anything.
-const ASKED_AGAIN = new Set(['history', 'typing', 'get_image', 'get_avatar', 'get_sound', 'pins', 'thread', 'list_members', 'list_invites', 'get_audit', 'get_ai', 'get_admin_info', 'get_integrations', 'file_text', 'join_voice', 'leave_voice']);
+const ASKED_AGAIN = new Set(['tg_auto', 'history', 'typing', 'get_image', 'get_avatar', 'get_sound', 'pins', 'thread', 'list_members', 'list_invites', 'get_audit', 'get_ai', 'get_admin_info', 'get_integrations', 'file_text', 'join_voice', 'leave_voice']);
 const OFFLINE = "You're not connected to this server right now, so that didn't go through. Try again once you're back.";
 let offlineSaid = 0;
 // Messages the server hasn't shown back yet. A connection can be dead for a while before
@@ -3350,7 +3433,7 @@ function send(msg, after, first, queued) {
   // Picked while it's (re)connecting: that's where you go once it's back.
   if (msg.t === 'join_voice' && S.reconnect) Object.assign(S.reconnect, { voice: msg.channel, was: null });
   if (S.reconnect) {
-    if (!ASKED_AGAIN.has(msg.t) && Date.now() - offlineSaid > 3000) {
+    if (!ASKED_AGAIN.has(msg.t === 'queue' && ['ended', 'failed', 'title', 'playing'].includes(msg.op) ? 'tg_auto' : msg.t) && Date.now() - offlineSaid > 3000) {
       offlineSaid = Date.now();
       toast(OFFLINE, true);
     }
@@ -3721,7 +3804,8 @@ function dmBase() {
 /// `stay`: only what the server shows changes, not where you are (see onWelcome).
 function openDm(id, stay = false) {
   if (!S.conn || id === S.myId) return;
-  if (!stay) S.view = null;
+  if (!stay) { S.view = null; tgPhoneList = false; }
+  if (S.newSince?.dm && S.newSince.dm !== id) S.newSince = null;
   S.dmWith = id;
   if (chatShown()) { keepUnseen(id, null); S.unread.delete(id); }
   if (!stay) setReply(null);
@@ -3748,37 +3832,44 @@ function markChRead(ch, ts = Date.now()) {
   if (keys.length > 400) for (const k of keys.sort((a, b) => r[a] - r[b]).slice(0, keys.length - 400)) delete r[k];
   try { localStorage.setItem(CH_READ_KEY, JSON.stringify(r)); } catch {}
 }
-/// Puts the "New messages" line before row `id` in `box`, and a "Jump" bar at the top when it's
+/// Puts the "New messages" line before `row` in `box`, and a "Jump" bar at the top when it's
 /// scrolled out of sight. `n`: how many are new; `since`: when you last read; `mark`: the
-/// S.newSince / H.newSince it came from (gets `noBar` once the bar is used or dismissed).
-function newMessagesLine(box, id, n, since, mark) {
+/// S.newSince / H.newSince it came from (gets `noBar` once the bar is used or dismissed, `seen`
+/// once the line was in sight). `settle`: scrolls to where it should be, with the line in place.
+function newMessagesLine(box, row, n, since, mark, settle) {
   const holder = box.parentElement;
   holder.querySelector(':scope > .jump-bar')?.remove();
-  if (!id) return;
-  const row = box.querySelector(`[data-id="${CSS.escape(id)}"]`);
-  if (!row) return;
+  if (!row) return settle();
   const line = h('div', { class: 'new-line' }, h('span', {}, 'New messages'));
   row.before(line);
-  const seen = () => line.getBoundingClientRect().top >= box.getBoundingClientRect().top - 4;
-  if (mark?.noBar || seen()) return;
+  settle();
+  const side = () => { const l = line.getBoundingClientRect(), b = box.getBoundingClientRect(); return !b.height ? 0 : l.top < b.top - 4 ? -1 : l.bottom > b.bottom ? 1 : 0; };
+  const seen = () => { if (side()) return false; if (mark && box.clientHeight) mark.seen = true; return true; };
+  if (seen() || mark?.noBar) return;
+  since = mark?.at || since;
   if (getComputedStyle(holder).position === 'static') holder.style.position = 'relative';
   const at = new Date(since).toLocaleString([], { hour: 'numeric', minute: '2-digit', ...(Date.now() - since > 86400000 ? { weekday: 'short' } : {}) });
+  const go = h('button', { onclick: () => { if (mark) mark.noBar = true; line.scrollIntoView({ block: 'start', behavior: 'smooth' }); bar.remove(); } });
+  const arrow = () => { const s = side() > 0 ? 'Jump ↓' : 'Jump ↑'; if (go.dataset.to !== s) { go.dataset.to = s; go.textContent = s; } };
+  arrow();
   const bar = h('div', { class: 'jump-bar', style: `top:${box.offsetTop + 8}px` },
     h('span', { class: 'grow' }, (n === 1 ? `1 new message since ${at}` : `${n > 99 ? '99+' : n} new messages since ${at}`)),
-    h('button', { onclick: () => { if (mark) mark.noBar = true; line.scrollIntoView({ block: 'start', behavior: 'smooth' }); bar.remove(); } }, 'Jump ↑'),
+    go,
     h('button', { class: 'x', title: 'Dismiss', onclick: () => { if (mark) mark.noBar = true; bar.remove(); } }, '✕'));
   holder.append(bar);
-  const onScroll = () => { if (!bar.isConnected) return box.removeEventListener('scroll', onScroll); if (seen()) { if (mark) mark.noBar = true; bar.remove(); box.removeEventListener('scroll', onScroll); } };
+  const onScroll = () => { if (!bar.isConnected) return box.removeEventListener('scroll', onScroll); if (seen()) { if (mark) mark.noBar = true; bar.remove(); box.removeEventListener('scroll', onScroll); } else arrow(); };
   box.addEventListener('scroll', onScroll);
 }
 
 /// `stay`: see openDm.
 function openText(id, stay = false) {
-  if (!stay) S.view = null;
+  if (!stay) { S.view = null; tgPhoneList = false; }
   const seen = chatShown();
   // Where you'd read up to: the line goes before the first message after that.
   const since = chReadMarks()[chReadKey(id)];
-  S.newSince = since && id !== S.textChannel ? { ch: id, ts: since } : S.newSince?.ch === id ? S.newSince : null;
+  // (Back after a drop, with new ones you hadn't got to: still from there.)
+  const mark = stay && S.newSince?.ch === id && !S.newSince.seen && !S.newSince.noBar;
+  S.newSince = mark ? S.newSince : since && id !== S.textChannel ? { ch: id, ts: since } : S.newSince?.ch === id ? S.newSince : null;
   if (seen) markChRead(id);
   S.dmWith = null;
   S.textChannel = id;
@@ -3903,6 +3994,7 @@ function onServerMsgInner(m) {
       if (m.user.session === c.session || m.user.voice === me()?.voice || was?.voice === me()?.voice) setTimeout(voiceTrack, 0);
       renderSidebar();
       if (moved && S.tgOpen) renderMain(); // the video together makes way for the chat, or comes up
+      if (tgQueue()) paintQueue(); // (invited to speak, or a moderator now)
       paintPresDots();
       if (S.showMembers) membersSoon();
       break;
@@ -3945,6 +4037,7 @@ function onServerMsgInner(m) {
         else if (m.data) { img.src = m.data; img.classList.remove('loading'); }
         else { goneImgs.add(m.id); img.replaceWith(goneImg()); }
       }
+      for (const q of ['#messages', '#thread-msgs']) chatView($(q)).stick();
       break;
     }
     case 'dm': {
@@ -3954,6 +4047,7 @@ function onServerMsgInner(m) {
       if (!S.dms.has(other)) S.dms.set(other, []);
       S.dms.get(other).push(m.msg);
       if (m.msg.from_id === S.myId) { gotDm(m.msg); S.unread.delete(other); unseen.dm.delete(other); } // answered, here or on another device
+      if (S.dmWith === other && chatShown() && m.msg.from_id !== S.myId) S.newSince = newBelow(S.newSince, $('#messages'), m.msg.ts, { dm: other });
       if (S.dmWith === other && chatShown() && (document.hasFocus() || m.msg.from_id === S.myId)) renderMessages();
       else if (m.msg.from_id !== S.myId) {
         const open = S.dmWith === other && chatShown();
@@ -3976,6 +4070,9 @@ function onServerMsgInner(m) {
       S.dmAsked.add(m.with);
       dmCheck(m.with, m.msgs);
       if (H.blocked.has(m.with)) m.msgs = m.msgs.filter((x) => x.from_id === S.myId);
+      // (Back after a drop, reading further up: the line goes before what came meanwhile.)
+      const upTo = (S.dms.get(m.with) || []).reduce((a, x) => Math.max(a, x.ts), 0);
+      if (upTo && S.dmWith === m.with && !(S.newSince?.dm === m.with && !S.newSince.seen && !S.newSince.noBar) && !chatView($('#messages')).hold().pinned && m.msgs.some((x) => x.ts > upTo && x.from_id !== S.myId)) S.newSince = { dm: m.with, ts: upTo };
       const pending = (S.dms.get(m.with) || []).filter((x) => !m.msgs.some((y) => y.ts === x.ts && y.from_id === x.from_id));
       S.dms.set(m.with, [...m.msgs, ...pending]);
       if (S.dmWith === m.with) renderMessages();
@@ -4015,7 +4112,11 @@ function onServerMsgInner(m) {
       }
       S.typing.get(m.msg.channel)?.forEach((_, sess) => { if (c.users.get(sess)?.id === m.msg.author_id) S.typing.get(m.msg.channel).delete(sess); });
       const viewing = m.msg.channel === S.textChannel && S.dmWith == null && chatShown();
-      if (viewing) { markChRead(m.msg.channel, m.msg.ts); renderMessages(); }
+      if (viewing) {
+        markChRead(m.msg.channel, m.msg.ts);
+        if (m.msg.author_id !== S.myId && !H.blocked.has(m.msg.author_id)) S.newSince = newBelow(S.newSince, $('#messages'), m.msg.ts, { ch: m.msg.channel });
+        renderMessages();
+      }
       if (m.msg.author_id !== S.myId) {
         // (Someone you blocked can't make a sound here either.)
         const quiet = H.blocked.has(m.msg.author_id);
@@ -4100,11 +4201,17 @@ function onServerMsgInner(m) {
     case 'cam_key':
       if (camShare) camShare.wantKey = true;
       break;
+    case 'queue':
+      S.queue = { channel: m.channel, ...m.state };
+      tgItem();
+      tgTitles();
+      paintQueue();
+      break;
     case 'together': {
       S.together ||= new Map();
       const before = S.together.get(m.channel);
       if (m.state) S.together.set(m.channel, { ...m.state, at: Date.now() - (m.state.elapsed_ms || 0) });
-      else S.together.delete(m.channel);
+      else { S.together.delete(m.channel); if (S.queue?.channel === m.channel) S.queue = null; }
       if (m.channel === me()?.voice) {
         if (m.state && !before && !(lastBack && Date.now() - lastBack.at < 5000)) { // (nor after a short drop)
           // Started in your channel: shown to whoever started it, offered to everyone else.
@@ -5929,6 +6036,7 @@ const FEAT2_BOTS = 128;
 const FEAT2_GUESTS = 4;
 const FEAT2_MYDATA = 512;
 const FEAT2_REPORT = 2048;
+const FEAT2_QUEUE = 65536;
 const RETAIN_CHOICES = [0, 7, 30, 90, 180, 365, 730, 2555];
 const fmtRetain = (d) => (!d ? 'Forever' : d % 365 === 0 ? (d === 365 ? '1 year' : `${d / 365} years`) : `${d} days`);
 function openRetention() {
@@ -9371,6 +9479,9 @@ function twitchPlayer(el, video, opts) {
     pauseVideo: () => cmd(2),
     playVideo: () => { ended = false; cmd(3); },
     seekTo: (t) => { if (!live) cmd(4, t); },
+    setVolume: (v) => { cmd(10, v === 0); cmd(11, v / 100); },
+    getVolume: () => (st.muted || typeof st.volume !== 'number' ? null : Math.round(st.volume * 100)),
+    getDuration: () => (live ? 0 : Number(st.duration) || 0),
     getVideoData: () => ({ title: st.channelName ? `${st.channelName} on Twitch` : 'Twitch' }),
     destroy: () => { clearTimeout(slow); f.close(); },
   };
@@ -9388,7 +9499,11 @@ function youtubePlayer(el, video, opts) {
     if (!m?.event) return;
     if (m.info && typeof m.info === 'object') {
       st = { ...st, ...m.info };
-      if ('currentTime' in m.info) at = Date.now();
+      if ('currentTime' in m.info) {
+        // (When it looked, if it says so: messages can be late.)
+        const said = Number(m.info.currentTimeLastUpdated_) * 1000;
+        at = said > Date.now() - 5000 && said <= Date.now() ? said : Date.now();
+      }
     }
     if (m.event === 'onReady' && !ready) {
       ready = true;
@@ -9397,7 +9512,11 @@ function youtubePlayer(el, video, opts) {
       cmd('addEventListener', 'onStateChange');
       cmd('addEventListener', 'onError');
       opts.onReady();
-    } else if (m.event === 'onStateChange') { st.playerState = Number(m.info); opts.onState(st.playerState); }
+    } else if (m.event === 'onStateChange') {
+      st.playerState = Number(m.info);
+      if (st.playerState === PS.PLAYING) at = Date.now(); // (it stood still until now)
+      opts.onState(st.playerState);
+    }
     else if (m.event === 'onError') opts.onError(Number(m.info));
   });
   const post = (m) => f.post(JSON.stringify({ ...m, id: 1, channel: 'widget' }));
@@ -9406,18 +9525,23 @@ function youtubePlayer(el, video, opts) {
   const hello = setInterval(() => post({ event: 'listening' }), 250);
   return {
     // It says where it is every so often: count on from there while it plays.
-    getCurrentTime: () => (Number(st.currentTime) || 0) + (st.playerState === PS.PLAYING && at ? Math.min(2, (Date.now() - at) / 1000) : 0),
+    getCurrentTime: () => (Number(st.currentTime) || 0) + (st.playerState === PS.PLAYING && at ? Math.min(2, (Date.now() - at) / 1000) * (Number(st.playbackRate) || 1) : 0),
     getPlayerState: () => st.playerState ?? -1,
     playVideo: () => cmd('playVideo'),
     pauseVideo: () => cmd('pauseVideo'),
     seekTo: (t) => { st.currentTime = t; at = Date.now(); cmd('seekTo', t, true); },
-    loadVideoById: (id, t) => cmd('loadVideoById', id, t),
+    setVolume: (v) => { if (v) cmd('unMute'); cmd('setVolume', v); },
+    getVolume: () => (st.muted || typeof st.volume !== 'number' ? null : st.volume),
+    getDuration: () => Number(st.duration) || 0,
+    getRate: () => Number(st.playbackRate) || 1,
+    setRate: (r) => { st.playbackRate = r; cmd('setPlaybackRate', r); },
+    loadVideoById: (id, t) => { st.playerState = -1; st.duration = 0; st.currentTime = t; at = 0; cmd('loadVideoById', id, t); },
     cueVideoById: (id, t) => cmd('cueVideoById', id, t),
     getVideoData: () => ({ title: st.videoData?.title || '', isLive: !!st.videoData?.isLive, video_id: st.videoData?.video_id }),
     destroy: () => { clearInterval(hello); clearTimeout(slow); f.close(); },
   };
 }
-const TG = { player: null, video: '', ready: false, applying: 0, lastCur: 0, lastAt: 0, timer: null };
+const TG = { player: null, video: '', ready: false, applying: 0, lastCur: 0, lastAt: 0, timer: null, volSet: 0, item: 0, since: 0, played: false, told: 0, toldAt: 0, away: false, hid: 0, seen: null, stuck: 0, agreed: false, pausing: null, cmd: '', cmdAt: 0, tail: 0, over: 0 };
 function youtubeId(text) {
   const t = (text || '').trim();
   if (/^[\w-]{11}$/.test(t)) return { id: t, start: 0 };
@@ -9435,8 +9559,9 @@ function youtubeId(text) {
 }
 async function startTogether() {
   if (!S.conn || me()?.voice == null) return toast('Join a voice channel first.', true);
-  const link = await prompt2({ title: 'Watch together', label: 'YouTube or Twitch link', ok: 'Play for everyone', note: 'Everyone in your voice channel can watch it with you, in sync. Anyone can pause or skip around. A Twitch channel plays live; to share a video file of your own, use "Stream a video file" in the share menu.' });
+  const link = await prompt2({ title: 'Watch together', label: 'YouTube or Twitch link', ok: 'Play for everyone', note: tgQueued() ? 'Videos or music, in sync for everyone in your voice channel. Anyone can add more, and the next one starts by itself.' : 'Everyone in your voice channel can watch it with you, in sync. Anyone can pause or skip around. A Twitch channel plays live; to share a video file of your own, use "Stream a video file" in the share menu.' });
   if (!link) return;
+  if (tgQueued()) return addToQueue(link);
   const v = youtubeId(link) || twitchId(link);
   if (!v) return toast("That doesn't look like a YouTube or Twitch link.", true);
   S.tgOpen = true;
@@ -9445,19 +9570,215 @@ async function startTogether() {
 const tgExpected = (t) => (t.playing ? t.pos + (Date.now() - t.at) / 1000 : t.pos);
 function tgSend(playing, pos) {
   const t = S.together?.get(me()?.voice);
-  if (!t) return;
+  if (!t || S.reconnect) return; // (cut off right now: back in, it goes by the server)
   if (!canSpeak(me())) return applyTogether(); // (in a stage's audience it isn't yours to change)
+  if (!queueMine()) { toast(`Only ${S.queue.only_name} controls the queue right now.`); return applyTogether(); }
   send({ t: 'together_set', video: t.video, playing, pos: Math.max(0, pos) });
+}
+// ---- the queue (FEAT2_QUEUE) ----
+const tgQueued = () => !!((S.conn?.features2 || 0) & FEAT2_QUEUE);
+/// Your channel's queue, once it's known.
+const tgQueue = () => (S.queue && S.queue.channel === me()?.voice && S.together?.has(S.queue.channel) ? S.queue : null);
+/// Is it yours to change what's on?
+const queueMine = () => { const q = tgQueue(); return !q?.only || q.only === S.myId || isMod(); };
+const queueDo = (op, more = {}) => send({ t: 'queue', op, ...more });
+/// Titles your app has looked up for what you added, by video.
+const tgKnown = new Map();
+const tgLink = (v) => (v.startsWith('tw:c:') ? `https://www.twitch.tv/${v.slice(5)}` : isTwitch(v) ? `https://www.twitch.tv/videos/${v.slice(5)}` : `https://www.youtube.com/watch?v=${v}`);
+const tgName = (i) => i.title || tr(isTwitchLive(i.video) ? `${i.video.slice(5)} on Twitch` : isTwitch(i.video) ? 'Twitch video' : 'YouTube video');
+/// One link, or several at once (a line each).
+function addToQueue(text) {
+  const links = [...new Set(text.split(/\s+/).filter(Boolean))];
+  // (A bare video id only on its own: any word of 11 letters looks like one.)
+  let found = links.map((l) => (links.length > 1 && !/[./]/.test(l) ? null : youtubeId(l) || twitchId(l))).filter(Boolean);
+  if (!found.length) { toast("That doesn't look like a YouTube or Twitch link.", true); return false; }
+  if (found.length < links.length) toast('Some of that was left out: only YouTube and Twitch links work here.');
+  const room = 20 - (tgQueue()?.next.filter((i) => i.by_id === S.myId).length || 0);
+  if (found.length > room) { toast('You can have 20 in the queue at a time.', room <= 0); found = found.slice(0, Math.max(0, room)); if (!found.length) return false; }
+  S.tgOpen = true;
+  const c = S.conn;
+  (async () => {
+    for (const v of found) {
+      if (S.conn !== c) return;
+      await queueDo('add', { video: v.id, title: tgKnown.get(v.id) || '', start: v.start });
+      if (!tgKnown.has(v.id) && !isTwitchLive(v.id)) {
+        if (tgKnown.size > 500) tgKnown.clear();
+        tgKnown.set(v.id, '');
+        Promise.resolve(invoke('link_preview', { url: tgLink(v.id), any: true })).then((p) => {
+          if (p?.title) { tgKnown.set(v.id, p.title.replace(/ - YouTube$/, '')); tgTitles(); } else tgKnown.delete(v.id);
+        }).catch(() => tgKnown.delete(v.id));
+      }
+    }
+  })();
+  return true;
+}
+/// Tells the others what something is called, once your app knows.
+const tgTold = new Set();
+function tgTitles() {
+  const q = tgQueue();
+  if (!q || !canSpeak(me())) return;
+  const say = (i, title) => {
+    if (i.title || !title || tgTold.has(i.id)) return;
+    if (tgTold.size > 500) tgTold.clear();
+    tgTold.add(i.id);
+    queueDo('title', { id: i.id, title });
+  };
+  for (const i of [q.now, ...q.next]) if (i.by_id === S.myId) say(i, tgKnown.get(i.video));
+  const d = TG.ready && TG.video === q.now.video ? TG.player?.getVideoData?.() : null;
+  if (d?.title && (isTwitch(q.now.video) ? d.title !== 'Twitch' : d.video_id === q.now.video)) say(q.now, d.title);
+}
+/// The video, in its place: beside the chat, or small in the corner. (Its frame never moves
+/// in the page: it would load anew.)
+function placeTogether(tg, small) {
+  $('#together').hidden = !tg;
+  $('#together').classList.toggle('mini', !!tg && small);
+  $('#main').classList.toggle('has-tg', !!tg);
+  syncTogether(tg);
+  paintQueue();
+}
+/// Another one is on (or the same again): what the player said about the one before is over.
+function tgItem() {
+  const q = tgQueue();
+  if (q && TG.item !== q.now.id) { Object.assign(TG, { item: q.now.id, since: Date.now(), played: false }); $('#tg-msg').hidden = true; }
+}
+/// It's at its end here. Any app that played it to there says so; the server takes the first.
+function tgEnded() {
+  const q = tgQueue();
+  const t = q && S.together.get(q.channel);
+  if (!q || q.done || t.video !== q.now.video || TG.video !== t.video) return;
+  const d = TG.player.getDuration?.() || 0;
+  // (An older app pauses it at its end instead: that counts too.)
+  if (!t.playing && !(d > 5 && t.pos >= d - 1.5)) return;
+  // You moved to the end yourself while it's elsewhere for the others: that's a move like any other.
+  if (d > 5 && !tgLive(t, TG.player) && tgExpected(t) < d - 3) {
+    if (TG.played && Date.now() - TG.applying > 1500) tgSend(t.playing, d - 1);
+    return;
+  }
+  // (Right after a change the player still tells of the one before.)
+  if (!TG.played && Date.now() - TG.since < 8000) return;
+  if (TG.told === q.now.id && Date.now() - TG.toldAt < 5000) return;
+  TG.told = q.now.id;
+  TG.toldAt = Date.now();
+  queueDo('ended', { id: q.now.id });
+}
+function tgFailed(text) {
+  $('#tg-msg').hidden = false;
+  $('#tg-msg').textContent = text;
+  const id = tgQueue()?.now.id;
+  if (id == null) return;
+  // (Said twice: if nobody else has it playing by then, it's passed over.)
+  for (const s of [5, 12]) setTimeout(() => { if (tgQueue()?.now.id === id && TG.item === id && TG.player) queueDo('failed', { id }); }, s * 1000);
+}
+let tgVol = (() => { const v = parseInt(localStorage.getItem('wf-tg-vol'), 10); return v >= 0 && v <= 100 ? v : null; })();
+function setTgVol(v, tell = true) {
+  tgVol = v;
+  localStorage.setItem('wf-tg-vol', String(v));
+  $('#tg-vol').value = v;
+  if (tell && TG.ready) { TG.volSet = Date.now(); TG.player?.setVolume?.(v); }
+}
+let queueDrag = null;
+function paintQueue() {
+  const el = $('#together');
+  const q = tgQueue();
+  const speak = canSpeak(me());
+  const mine = !!q && speak && queueMine();
+  const t = togetherUp();
+  el.classList.toggle('queued', tgQueued());
+  $('#tg-change').hidden = tgQueued();
+  // (With more waiting, stopping clears what others added.)
+  $('#tg-stop').hidden = tgQueued() && !(mine && (!q.next.length || q.need <= 1 || isMod() || q.only === S.myId || q.starter === S.myId));
+  $('#tg-list').hidden = !tgQueued();
+  const phone = document.body.classList.contains('phone');
+  const list = phone ? tgPhoneList : localStorage.getItem('wf-tg-list') !== '0';
+  $('#main').classList.toggle('tg-q', phone && list && !!t && tgQueued() && !el.classList.contains('mini'));
+  $('#tg-list').classList.toggle('on', list);
+  $('#tg-queue').hidden = !tgQueued() || !list;
+  const small = el.classList.contains('mini');
+  $('#tg-small').ariaLabel = $('#tg-small').title = small ? 'Make it bigger' : 'Make it small, in the corner';
+  $('#tg-small').textContent = small ? '⤢' : '⤡';
+  // Nothing to make bigger beside a stream or in your chats.
+  $('#tg-small').hidden = small && (S.view === 'msgs' || !!watch);
+  const skip = $('#tg-skip');
+  skip.hidden = !q || q.done || !speak || (!!q.only && !mine);
+  if (!q || !t) return;
+  const direct = isMod() || (q.only ? q.only === S.myId : q.now.by_id === S.myId) || q.need <= 1;
+  const voted = q.votes.includes(S.myId);
+  skip.textContent = direct ? 'Skip' : `Skip ${q.votes.length}/${q.need}`;
+  skip.title = direct ? 'Play the next one' : voted ? 'You voted to skip it' : 'Vote to skip it';
+  skip.disabled = voted && !direct;
+  if (q.now.title) $('#tg-title').textContent = q.now.title;
+  else if (!$('#tg-title').textContent) $('#tg-title').textContent = tr('Watching together');
+  $('#tg-by').textContent = q.done ? '' : t.playing ? `· added by ${q.now.by}` : `· paused by ${t.by}`;
+  if (queueDrag != null) return; // (not under your finger)
+  const row = (i, now) => {
+    const del = !now && speak && (i.by_id === S.myId || isMod() || q.only === S.myId || (!q.only && q.need <= 1));
+    const r = h('div', { class: `tgq-row${now ? ' now' : ''}`, 'data-id': i.id, draggable: String(!now && mine) },
+      h('div', { class: 'tgq-txt', 'data-no-tr': '' }, h('div', { class: 'tgq-title', title: tgName(i) }, tgName(i)), h('div', { class: 'muted small' }, i.by)),
+      !now && mine && q.next[0]?.id !== i.id ? h('button', { class: 'icon-btn', 'data-do': 'up', title: 'Play this next', 'aria-label': 'Play this next', onclick: () => queueDo('move', { id: i.id, to: 0 }) }, '↑') : '',
+      del ? h('button', { class: 'icon-btn', 'data-do': 'del', title: 'Remove from the queue', 'aria-label': 'Remove from the queue', onclick: () => queueDo('remove', { id: i.id }) }, '✕') : '');
+    if (now || !mine) return r;
+    r.ondragstart = (e) => { queueDrag = i.id; e.dataTransfer.setData('text/wf-queue', String(i.id)); e.dataTransfer.effectAllowed = 'move'; };
+    r.ondragend = () => { queueDrag = null; paintQueue(); };
+    r.ondragover = (e) => { if (queueDrag == null) return; e.preventDefault(); r.classList.add('over'); };
+    r.ondragleave = () => r.classList.remove('over');
+    r.ondrop = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const id = queueDrag;
+      if (id == null || id === i.id) return;
+      // Dropped on one: in its place. (The list may have changed since it was painted.)
+      const next = tgQueue()?.next || [];
+      const to = next.findIndex((x) => x.id === i.id), from = next.findIndex((x) => x.id === id);
+      if (to >= 0 && from >= 0) queueDo('move', { id, to: from < to ? to - 1 : to });
+    };
+    return r;
+  };
+  // (The button you're on with the keyboard stays yours.)
+  const on = document.activeElement?.closest?.('#tgq-list .icon-btn');
+  const onRow = on?.closest('.tgq-row').dataset.id, onWhat = on?.dataset.do;
+  $('#tgq-list').replaceChildren(
+    h('div', { class: 'tgq-head' }, q.done ? 'Just played' : 'Now playing'), row(q.now, true),
+    h('div', { class: 'tgq-head' }, q.next.length ? `Up next (${q.next.length})` : 'Up next'),
+    ...(q.next.length ? q.next.map((i) => row(i, false)) : [h('p', { class: 'muted small tgq-none' }, 'Nothing yet. Paste a link above to add it.')]));
+  if (on) $(`#tgq-list [data-id="${onRow}"] [data-do="${onWhat}"]`)?.focus({ preventScroll: true });
+  $('#tgq-add').hidden = !speak;
+  $('#tgq-shuffle').disabled = !mine || q.next.length < 2;
+  $('#tgq-repeat').disabled = !mine;
+  $('#tgq-repeat').classList.toggle('on', q.repeat);
+  // Whoever started it can keep it to themself; once they've left, anyone in the channel.
+  const here = [...(S.conn?.users.values() || [])].some((u) => u.voice === q.channel && u.id === q.starter);
+  const can = mine && (q.only ? true : isMod() || q.starter === S.myId || !here);
+  const only = $('#tgq-only');
+  only.checked = q.only === S.myId;
+  only.parentElement.hidden = !can || (!!q.only && q.only !== S.myId);
+  $('#tgq-whose').textContent = q.only && q.only !== S.myId ? `Only ${q.only_name} controls the queue. You can still add to it.` : '';
+}
+/// Out of sight on a phone (another app, or the screen locked) it waits: YouTube doesn't allow
+/// playing where nobody can see it. Back here, it goes on where the others are.
+document.addEventListener('visibilitychange', () => {
+  const away = document.hidden && document.body.classList.contains('phone');
+  TG.hid = Date.now();
+  if (!away && !TG.away) { if (!document.hidden && TG.player && TG.ready) applyTogether(); return; }
+  if (away === TG.away) return;
+  TG.away = away;
+  if (!TG.player || !TG.ready) return;
+  if (TG.away) { tgGone(); TG.tail = 0; tgTell(false); } else applyTogether();
+});
+/// It isn't on here any more: if it plays for nobody else, the server needs to know.
+function tgGone() {
+  const q = tgQueue();
+  if (q && TG.played && TG.item === q.now.id && !S.reconnect) queueDo('gone', { id: q.now.id });
+  TG.played = false;
 }
 /// Matches the player to the channel's video (or takes it down).
 async function syncTogether(t) {
   if (!t) {
-    if (TG.player) { try { TG.player.destroy(); } catch {} TG.player = null; TG.ready = false; TG.video = ''; TG.edge = ''; $('#tg-body').replaceChildren(h('div', { id: 'tg-player' }), h('div', { id: 'tg-msg', hidden: true })); }
+    if (TG.player) { tgGone(); try { TG.player.destroy(); } catch {} TG.player = null; TG.ready = false; TG.video = ''; TG.edge = ''; $('#tg-body').replaceChildren(h('div', { id: 'tg-player' }), h('div', { id: 'tg-msg', hidden: true })); }
     clearInterval(TG.timer);
     TG.timer = null;
     return;
   }
-  $('#tg-by').textContent = t.by ? `· ${t.playing ? 'played' : 'paused'} by ${t.by}` : '';
+  if (!tgQueued()) $('#tg-by').textContent = t.by ? `· ${t.playing ? 'played' : 'paused'} by ${t.by}` : '';
   if (TG.player && isTwitch(TG.video) !== isTwitch(t.video)) {
     try { TG.player.destroy(); } catch {}
     TG.player = null;
@@ -9469,8 +9790,8 @@ async function syncTogether(t) {
     TG.video = t.video;
     TG.ready = false;
     if (!S.tgOpen) return;
-    TG.applying = Date.now();
-    TG.player = twitchPlayer($('#tg-player'), t.video, { autoplay: t.playing, start: tgExpected(t), onReady: () => { TG.ready = true; applyTogether(); }, onState: (s) => onTgState(s) });
+    Object.assign(TG, { applying: Date.now(), played: false, agreed: false, tail: 0, cmd: t.playing && !TG.away ? 'play' : '', cmdAt: Date.now() });
+    TG.player = twitchPlayer($('#tg-player'), t.video, { autoplay: t.playing && !TG.away, start: tgExpected(t), onReady: () => tgReady(), onState: (s) => onTgState(s) });
     clearInterval(TG.timer);
     TG.timer = setInterval(tgTick, 500);
     return;
@@ -9479,18 +9800,27 @@ async function syncTogether(t) {
     TG.video = t.video;
     TG.ready = false;
     if (!S.tgOpen) return;
-    TG.applying = Date.now();
+    Object.assign(TG, { applying: Date.now(), played: false, agreed: false, tail: 0, cmd: t.playing && !TG.away ? 'play' : '', cmdAt: Date.now() });
     TG.player = youtubePlayer($('#tg-player'), t.video, {
-      autoplay: t.playing, start: tgExpected(t),
-      onReady: () => { TG.ready = true; applyTogether(); },
+      autoplay: t.playing && !TG.away, start: tgExpected(t),
+      onReady: () => tgReady(),
       onState: (s) => onTgState(s),
-      onError: (code) => { $('#tg-msg').hidden = false; $('#tg-msg').textContent = code === 101 || code === 150 || code === 153 ? "This video's owner doesn't allow it to be played outside YouTube. Try another one." : "YouTube couldn't play this video."; },
+      onError: (code) => tgFailed(code === 101 || code === 150 || code === 153 ? "This video's owner doesn't allow it to be played outside YouTube. Try another one." : "YouTube couldn't play this video."),
     });
     clearInterval(TG.timer);
     TG.timer = setInterval(tgTick, 500);
     return;
   }
-  if (TG.ready) applyTogether();
+  // (Only when the room changed. Painted anew for something else, it would undo a pause or
+  // move you've just made.)
+  if (TG.ready && (TG.seen !== t || TG.video !== t.video)) applyTogether();
+}
+function tgReady() {
+  TG.ready = true;
+  if (tgVol != null) { TG.volSet = Date.now(); TG.player.setVolume?.(tgVol); }
+  $('#tg-msg').hidden = true;
+  if (TG.away) tgTell(false);
+  applyTogether();
 }
 /// Something live: everyone sees it as it happens, so there's no place in it to line up.
 // (Until YouTube has told of a new video, the player still knows the one before.)
@@ -9499,13 +9829,26 @@ const tgLive = (t, p) => {
   const d = p.getVideoData?.();
   return !!d?.isLive && (!d.video_id || d.video_id === t.video);
 };
+/// Tells the player to play or pause. What it says about itself lags behind that, so it's kept
+/// until the player says it did.
+function tgTell(play) {
+  Object.assign(TG, { cmd: play ? 'play' : 'pause', cmdAt: Date.now(), applying: Date.now(), agreed: false });
+  if (play) TG.player.playVideo(); else TG.player.pauseVideo();
+}
+const tgPending = (what) => TG.cmd === what && Date.now() - TG.cmdAt < (what === 'pause' ? 2500 : 5000);
 function applyTogether() {
   const t = S.together?.get(me()?.voice);
   const p = TG.player;
   if (!t || !p || !TG.ready) return;
-  $('#tg-msg').hidden = true;
-  TG.applying = Date.now();
+  const q = tgQueue();
+  tgItem();
+  if (TG.away) return;
+  TG.seen = t;
+  TG.agreed = tgAgrees(t, p.getPlayerState?.());
+  TG.stuck = 0;
   if (TG.video !== t.video) {
+    $('#tg-msg').hidden = true;
+    TG.applying = Date.now();
     if (isTwitch(t.video)) {
       try { p.destroy(); } catch {}
       TG.player = null;
@@ -9514,14 +9857,17 @@ function applyTogether() {
       return;
     }
     TG.video = t.video;
+    Object.assign(TG, { cmd: t.playing ? 'play' : '', cmdAt: Date.now(), agreed: false });
     if (t.playing) p.loadVideoById(t.video, tgExpected(t)); else p.cueVideoById(t.video, tgExpected(t));
+    TG.lastCur = tgExpected(t);
+    TG.lastAt = Date.now();
     return;
   }
   // Live: nothing to line up but playing or paused.
   if (tgLive(t, p)) {
     const st = p.getPlayerState();
-    if (t.playing && st !== PS.PLAYING) p.playVideo();
-    if (!t.playing && st === PS.PLAYING) p.pauseVideo();
+    if (t.playing && (st !== PS.PLAYING || tgPending('pause'))) tgTell(true);
+    if (!t.playing && (st === PS.PLAYING || st === PS.BUFFERING || tgPending('play'))) tgTell(false);
     TG.lastAt = Date.now();
     // (A YouTube one can start anywhere in what's been so far: once to where it is now.)
     if (!isTwitch(t.video) && t.playing && TG.edge !== t.video) { TG.edge = t.video; p.seekTo(1e9, true); }
@@ -9530,32 +9876,127 @@ function applyTogether() {
   }
   const want = tgExpected(t);
   const cur = p.getCurrentTime?.() || 0;
-  if (Math.abs(cur - want) > 1.5) p.seekTo(want, true);
+  // Ended for everyone: the rest of it plays out, and it's left at its end (moving in it
+  // would start it again).
+  if (q?.done && !t.playing) {
+    const st = p.getPlayerState?.();
+    // (Only as it ends: starting it again after that is you.)
+    if (TG.over !== q.now.id) {
+      TG.over = q.now.id;
+      TG.tail = 0;
+      const on = st === PS.PLAYING || st === PS.BUFFERING || tgPending('play');
+      // (Skipped, not at its end: it stops.)
+      if (on && want < (p.getDuration?.() || 0) - 10) tgTell(false);
+      else if (on) TG.tail = q.now.id;
+    }
+    TG.lastCur = cur;
+    TG.lastAt = Date.now();
+    return;
+  }
+  TG.over = 0;
+  const moving = Math.abs(cur - want) > 1.5;
+  if (moving) { TG.applying = Date.now(); p.seekTo(want, true); }
   const state = p.getPlayerState?.();
-  if (t.playing && state !== PS.PLAYING && state !== PS.BUFFERING) p.playVideo();
-  if (!t.playing && state === PS.PLAYING) p.pauseVideo();
+  // (Come to its end while it's as good as over for the others too: playing would start it anew.)
+  const over = state === PS.ENDED && want > (p.getDuration?.() || 0) - 2.5;
+  if (t.playing && !over && ((state !== PS.PLAYING && state !== PS.BUFFERING) || tgPending('pause'))) tgTell(true);
+  // (Moving one that hasn't started yet starts it.)
+  // (Or it's still loading: it would play once it has.)
+  if (!t.playing && (state === PS.PLAYING || state === PS.BUFFERING || tgPending('play') || (moving && state !== PS.PAUSED))) tgTell(false);
   TG.lastCur = want;
   TG.lastAt = Date.now();
-  try { $('#tg-title').textContent = p.getVideoData?.().title || 'Watching together'; } catch {}
+  try { $('#tg-title').textContent = p.getVideoData?.().title || tr('Watching together'); } catch {}
+}
+/// (Just before it says it ended, YouTube says it's paused.)
+const atEnd = () => { const t = togetherUp(); if (!t || !TG.player || tgLive(t, TG.player)) return false; const d = TG.player?.getDuration?.() || 0; return d > 5 && TG.player.getCurrentTime() > d - 1; };
+/// Did you drag it somewhere else just now, away from where it is for the others?
+function tgMoved(t, cur, state) {
+  const since = (Date.now() - TG.lastAt) / 1000;
+  const guess = state === PS.PLAYING ? TG.lastCur + since : TG.lastCur;
+  // (Until it has played, where it is isn't your doing. Nor when this window was held up, and
+  // it only looks like a jump.)
+  return TG.played && since < 2 && Math.abs(cur - guess) > 2.5 && Date.now() - TG.applying > 1500 && Math.abs(cur - tgExpected(t)) > 2.5;
+}
+const tgAgrees = (t, state) => state === (t.playing ? PS.PLAYING : PS.PAUSED);
+/// It has really started here.
+function tgPlayed() {
+  const q = tgQueue();
+  if (q && !TG.played && TG.item === q.now.id) queueDo('playing', { id: q.now.id });
+  TG.played = true;
+  tgTitles();
 }
 /// Someone here pressed play or pause on the player: that goes for everyone.
 function onTgState(state) {
+  if (TG.away) { if (state === PS.PAUSED && TG.cmd === 'pause') TG.cmd = ''; return; }
+  const first = !TG.played;
+  { const now = togetherUp(); if (now && TG.ready && tgAgrees(now, state)) TG.agreed = true; }
+  if (state === PS.PLAYING && TG.ready) { tgPlayed(); $('#tg-msg').hidden = true; }
+  const told = tgPending('pause') ? 'pause' : TG.cmd === 'play' ? 'play' : '';
+  if (state === PS.ENDED || (state === PS.PLAYING && told === 'play') || (state === PS.PAUSED && told === 'pause')) TG.cmd = '';
+  // The rest of the last one plays out here: it's over for the others.
+  if (state === PS.ENDED || state === PS.PAUSED) TG.tail = 0;
+  else if (state === PS.PLAYING && TG.tail && TG.tail === tgQueue()?.now.id && tgQueue().done) return;
+  if (tgQueue() && (state === PS.ENDED || (state === PS.PAUSED && atEnd()))) return tgEnded();
   if (Date.now() - TG.applying < 1500) return;
   const t = S.together?.get(me()?.voice);
   if (!t || !TG.player) return;
-  try { $('#tg-title').textContent = TG.player.getVideoData?.().title || 'Watching together'; } catch {}
+  try { $('#tg-title').textContent = TG.player.getVideoData?.().title || tr('Watching together'); } catch {}
   const cur = TG.player.getCurrentTime?.() || 0;
-  if (state === PS.PAUSED && t.playing) tgSend(false, cur);
-  else if (state === PS.PLAYING && !t.playing) tgSend(true, cur);
-  else if (state === PS.PLAYING && t.playing && Math.abs(cur - tgExpected(t)) > 3) applyTogether(); // just joined, or behind
+  // (Browsers pause a silent video themselves while its page is out of sight: that's not you.
+  // Back here, it goes on where the others are.)
+  // Dragging says "paused" for a moment too: only if it stays so. And until it has played
+  // here, it's the browser not letting it start.
+  clearTimeout(TG.pausing);
+  if (state === PS.PAUSED && t.playing) {
+    if (!first) TG.pausing = setTimeout(() => {
+      const p = TG.player, now = togetherUp();
+      if (!p || now !== t || TG.away || p.getPlayerState() !== PS.PAUSED || atEnd()) return;
+      if (!document.hidden && Date.now() - TG.hid > 1000) tgSend(false, p.getCurrentTime());
+    }, 300);
+  }
+  // (Paused while it was still loading here: it isn't you who starts it.)
+  else if (state === PS.PLAYING && !t.playing) { if (told === 'pause') applyTogether(); else tgSend(true, cur); }
+  else if (state === PS.PLAYING && t.playing && Math.abs(cur - tgExpected(t)) > 2.5) {
+    // Moved by you (it can be there before the next look at it), or just joined, or behind.
+    if (!first && !tgLive(t, TG.player) && tgMoved(t, cur, state)) { TG.lastCur = cur; TG.lastAt = Date.now(); tgSend(true, cur); } else applyTogether();
+  }
   else if (state === PS.ENDED && t.playing && canSpeak(me())) tgSend(false, cur);
+}
+/// Small differences are made up by playing a touch faster or slower: nobody hears that,
+/// unlike a jump. (Only YouTube's player can.) It also undoes a speed picked in the player,
+/// which would take you away from the others.
+function tgPace(t, p, state, off) {
+  if (!p.setRate) return;
+  const rate = p.getRate();
+  let to = 1;
+  if (t.playing && state === PS.PLAYING && TG.played) {
+    const d = Math.abs(off);
+    if (d > 0.25 || (d > 0.06 && rate !== 1)) to = 1 - Math.sign(off) * (d > 0.8 ? 0.1 : 0.05);
+  }
+  if (Math.abs(to - rate) > 0.001) p.setRate(to);
 }
 /// Twice a second: a jump in the position you made (dragging the bar) goes to everyone;
 /// otherwise drifting more than a moment from the others is corrected.
 function tgTick() {
   const t = S.together?.get(me()?.voice);
   const p = TG.player;
-  if (!t || !p || !TG.ready || !p.getCurrentTime) return;
+  if (!t || !p || !TG.ready || !p.getCurrentTime || TG.away) return;
+  const state = p.getPlayerState();
+  // Changed with the player's own slider: remembered like ours.
+  const vol = p.getVolume?.();
+  if (vol != null && Date.now() - TG.volSet > 2000 && Math.abs(vol - (tgVol ?? -9)) > 1) setTgVol(Math.round(vol), false);
+  if (state === PS.PLAYING && !TG.played && Date.now() - TG.applying > 1500) tgPlayed(); // (it didn't say so)
+  // Playing here while it's paused for the others, or the other way around, for longer than a
+  // moment. It did as they do and then stopped: that was you. If it never did: once more.
+  if ((TG.cmd === 'play' && (state === PS.BUFFERING || state === -1)) || (tgPending('pause') && state === PS.BUFFERING)) TG.cmdAt = Date.now(); // (it does so once it has loaded)
+  const agrees = tgAgrees(t, state);
+  if (agrees && !tgPending(t.playing ? 'pause' : 'play')) TG.agreed = true;
+  const differs = !agrees && $('#tg-msg').hidden && (state === PS.PLAYING || state === PS.PAUSED) && !document.hidden && !tgQueue()?.done && !atEnd();
+  TG.stuck = differs ? TG.stuck + 1 : 0;
+  if (TG.stuck >= 3) {
+    TG.stuck = 0;
+    return TG.agreed && TG.played && !tgPending(t.playing ? 'play' : 'pause') ? tgSend(!t.playing, p.getCurrentTime()) : applyTogether();
+  }
   if (tgLive(t, p)) {
     if (!t.playing) TG.edge = ''; // (goes on where it is by then)
     else if (!isTwitch(t.video) && TG.edge !== t.video) applyTogether();
@@ -9565,16 +10006,21 @@ function tgTick() {
   }
   if (TG.edge && TG.edge !== t.video) TG.edge = '';
   const cur = p.getCurrentTime();
-  const state = p.getPlayerState();
-  const since = (Date.now() - TG.lastAt) / 1000;
-  const guess = state === PS.PLAYING ? TG.lastCur + since : TG.lastCur;
-  const jumped = Math.abs(cur - guess) > 2.5 && Date.now() - TG.applying > 1500;
+  const moved = tgMoved(t, cur, state);
   TG.lastCur = cur;
   TG.lastAt = Date.now();
   // (At the end it stays there: a stage's audience can't stop it for everyone.)
-  if (state === PS.ENDED && !canSpeak(me())) return;
-  if (jumped && Math.abs(cur - tgExpected(t)) > 2.5) return tgSend(t.playing, cur);
-  if (t.playing && state === PS.PLAYING && Math.abs(cur - tgExpected(t)) > 2 && Date.now() - TG.applying > 3000) applyTogether();
+  if (state === PS.ENDED && !tgQueue() && !canSpeak(me())) return;
+  if (tgQueue()) {
+    // (Moved to the end while it's paused: that's a move, not the end of it.)
+    const d = p.getDuration?.() || 0;
+    if (moved && !t.playing && d > 5) return tgSend(false, Math.min(cur, d - 2));
+    if (state === PS.ENDED || (!t.playing && atEnd())) return tgEnded();
+    if (tgQueue().now.title === '') tgTitles();
+  }
+  if (moved) return tgSend(t.playing, cur);
+  if (t.playing && state === PS.PLAYING && Math.abs(cur - tgExpected(t)) > 2 && Date.now() - TG.applying > 3000) return applyTogether();
+  tgPace(t, p, state, cur - tgExpected(t));
 }
 
 // ---------- instant replay: the last seconds of your screen share, saved as an MP4 ----------
@@ -9912,7 +10358,7 @@ function highlight(el, words) {
 // Opens a channel and scrolls to a message (once its history has arrived).
 // One in a thread is shown there (the channel leaves those out).
 function jumpTo(channel, id, thread = null) {
-  if (!stageChat && (watch || togetherUp())) toggleStageChat(); // (hidden beside the stream)
+  if (!stageChat && (watch || tgBig())) toggleStageChat(); // (hidden beside the stream)
   if (S.textChannel !== channel || S.dmWith != null || !chatShown()) openText(channel);
   let tries = 30;
   let opened = false;
@@ -10316,7 +10762,18 @@ function wire() {
   wireDrawing();
   $('#tg-close').onclick = () => { S.tgOpen = false; renderMain(); paintVoiceBar(); };
   $('#tg-chat').onclick = toggleStageChat;
-  $('#tg-stop').onclick = () => confirmAction('Stop the video for everyone?', 'It stops for everyone in your voice channel.', () => send({ t: 'together_set', video: null, playing: false, pos: 0 }));
+  $('#tg-small').onclick = () => { tgSmall = !$('#together').classList.contains('mini'); localStorage.setItem('wf-tg-small', tgSmall ? '1' : '0'); renderMain(); };
+  $('#tg-list').onclick = () => { if (document.body.classList.contains('phone')) tgPhoneList = !tgPhoneList; else localStorage.setItem('wf-tg-list', localStorage.getItem('wf-tg-list') === '0' ? '1' : '0'); renderMain(); };
+  $('#tg-skip').onclick = () => { const q = tgQueue(); if (q) queueDo('skip', { id: q.now.id }); };
+  $('#tg-vol').value = tgVol ?? 100;
+  $('#tg-vol').oninput = (e) => setTgVol(Number(e.target.value));
+  $('#tgq-add').onsubmit = (e) => { e.preventDefault(); const i = $('#tgq-link'); if (i.value.trim() && addToQueue(i.value)) i.value = ''; };
+  // (Several lines at once: a plain box would join them.)
+  $('#tgq-link').onpaste = (e) => { const x = e.clipboardData?.getData('text') || ''; if (!/\S\s+\S/.test(x.trim())) return; e.preventDefault(); $('#tgq-link').value = x.trim().replace(/\s+/g, ' '); };
+  $('#tgq-shuffle').onclick = () => queueDo('shuffle');
+  $('#tgq-repeat').onclick = () => queueDo('repeat', { on: !tgQueue()?.repeat });
+  $('#tgq-only').onchange = (e) => queueDo('only', { on: e.target.checked });
+  $('#tg-stop').onclick = () => confirmAction('Stop the video for everyone?', tgQueue()?.next.length ? 'It stops for everyone in your voice channel, and the queue is cleared.' : 'It stops for everyone in your voice channel.', () => send({ t: 'together_set', video: null, playing: false, pos: 0 }));
   $('#tg-change').onclick = () => startTogether();
   $('#stage-chat').onclick = toggleStageChat;
   $('.vb-status').onclick = openNetDetails;

@@ -244,16 +244,34 @@
 
       <!-- Watching a screen share -->
       <section id="together" class="view" hidden>
-        <header class="chat-header"><span class="live-tag tg">▶ TOGETHER</span><span id="tg-title">Watching together</span>
+        <header class="chat-header"><span class="live-tag tg">▶ TOGETHER</span><span id="tg-title" data-no-tr></span>
           <span class="muted small" id="tg-by"></span>
+          <label class="stage-vol" title="How loud it is for you">
+            <svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM16 8a5 5 0 0 1 0 8M18.5 5.5a8.5 8.5 0 0 1 0 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <input type="range" id="tg-vol" aria-label="How loud it is for you" min="0" max="100" value="100" />
+          </label>
+          <button id="tg-skip" hidden>Skip</button>
           <button id="tg-change" title="Play a different video for everyone">Change</button>
           <button id="tg-stop" class="danger" title="Stop the video for everyone">Stop</button>
           <button class="icon-btn" id="tg-chat" title="Show chat beside the video">
             <svg viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
           </button>
-          <button class="icon-btn" id="tg-close" title="Hide it (it keeps playing for the others)">✕</button>
+          <button class="icon-btn" id="tg-list" title="Show the queue" aria-label="Show the queue" hidden>☰</button>
+          <button class="icon-btn" id="tg-small">⤡</button>
+          <button class="icon-btn" id="tg-close" title="Hide it (it keeps playing for the others)" aria-label="Hide it (it keeps playing for the others)">✕</button>
         </header>
-        <div id="tg-body"><div id="tg-player"></div><div id="tg-msg" hidden></div></div>
+        <div id="tg-row">
+          <div id="tg-body"><div id="tg-player"></div><div id="tg-msg" hidden></div></div>
+          <aside id="tg-queue" hidden>
+            <form id="tgq-add"><input id="tgq-link" autocomplete="off" placeholder="Paste a YouTube or Twitch link" /><button class="primary">Add</button></form>
+            <div id="tgq-list"></div>
+            <div id="tgq-foot">
+              <button id="tgq-shuffle">Shuffle</button><button id="tgq-repeat" title="Start over when the last one ends">Repeat</button>
+              <label class="check-row"><input type="checkbox" id="tgq-only" /> Only I control it</label>
+              <p class="muted small" id="tgq-whose"></p>
+            </div>
+          </aside>
+        </div>
       </section>
       <section id="stage" class="view" hidden>
         <header class="chat-header"><span class="live-tag">LIVE</span><span id="stage-title"></span><span id="stage-stats" class="muted small"></span>
