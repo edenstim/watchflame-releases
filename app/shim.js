@@ -8,7 +8,7 @@ import { Mux } from './streams.js';
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
 // (The phone declines a call there when its app is closed.)
 window.WF_DECLINE = GATEWAY.replace(/^ws/, 'http').replace(/\/web$/, '/decline');
-export const VERSION = '0.1.167';
+export const VERSION = '0.1.168';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -1820,6 +1820,7 @@ function onHotkey(e) {
 function applyScale(v) {
   // The app's sizes are made for 110%: that's this page's 100%.
   document.documentElement.style.zoom = String(v / 1.1);
+  document.documentElement.style.setProperty('--zoom', String(v / 1.1)); // (100vh doesn't shrink with it)
 }
 
 // ---------- commands ----------

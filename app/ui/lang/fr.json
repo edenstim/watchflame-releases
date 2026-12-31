@@ -2437,5 +2437,16 @@
  "Your saved favorites can't be opened here.": "Tes favoris enregistrés ne peuvent pas être ouverts ici.",
  "Only you see these. The latest changes aren't saved to your account yet.": "Il n'y a que toi qui les vois. Les dernières modifications ne sont pas encore enregistrées dans ton compte.",
  "Saved messages, reminders, muted channels, pinned chats and your ringtone aren't part of a backup: each PC keeps its own. Favorite videos come back with your account, if you have one.": "Les messages enregistrés, les rappels, les salons en sourdine, les discussions épinglées et ta sonnerie ne font pas partie d'une sauvegarde : chaque PC garde les siens. Les vidéos favorites reviennent avec ton compte, si tu en as un.",
- "Saving your favorites…": "Enregistrement de tes favoris…"
+ "Saving your favorites…": "Enregistrement de tes favoris…",
+ "Activities": "Activités",
+ "Animals and nature": "Animaux et nature",
+ "Food and drink": "Nourriture et boissons",
+ "No emoji found.": "Aucun emoji trouvé.",
+ "Objects": "Objets",
+ "Often used": "Souvent utilisés",
+ "Search emoji": "Chercher un emoji",
+ "Smileys": "Smileys",
+ "Symbols": "Symboles",
+ "Travel and places": "Voyages et lieux",
+ "Turn typed smileys into emoji when I send, like :) into 🙂": "Transformer les smileys tapés en emoji à l'envoi, comme :) en 🙂"
 }

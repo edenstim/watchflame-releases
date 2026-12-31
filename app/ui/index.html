@@ -242,7 +242,7 @@
           <input type="file" id="attach-file" hidden />
           <textarea id="composer-input" rows="1" autocomplete="off" placeholder="Message" maxlength="4000"></textarea>
           <button type="button" class="icon-btn mic-btn" id="vm-btn" title="Hold to record a voice message"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
-          <button type="button" class="icon-btn" id="emoji-btn" title="Emoji">☺</button>
+          <button type="button" class="icon-btn emoji-open" id="emoji-btn" title="Emoji">☺</button>
         </form>
         <div id="typing"></div>
       </section>
@@ -322,6 +322,7 @@
             </button>
             <textarea id="cv-input" rows="1" maxlength="4000"></textarea>
             <button type="button" class="icon-btn mic-btn" id="cv-vm-btn" title="Hold to record a voice message"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+            <button type="button" class="icon-btn emoji-open" id="cv-emoji" title="Emoji">☺</button>
           </form>
         </div>
       </section>
@@ -342,7 +343,7 @@
     <aside id="thread" hidden>
       <div class="thread-head"><b id="thread-title">Thread</b><button class="icon-btn" id="thread-close" title="Close thread">✕</button></div>
       <div id="thread-msgs"></div>
-      <form id="thread-form"><textarea id="thread-input" rows="1" maxlength="4000" placeholder="Reply in thread"></textarea></form>
+      <form id="thread-form"><textarea id="thread-input" rows="1" maxlength="4000" placeholder="Reply in thread"></textarea><button type="button" class="icon-btn emoji-open" id="thread-emoji" title="Emoji">☺</button></form>
     </aside>
   </div>
 
@@ -499,6 +500,8 @@
         <div id="s-badge"></div>
         <p class="muted small">Red is for chats, blue for channels. Muted channels never count.</p>
       </div>
+      <h4>Emoji</h4>
+      <label class="check"><input type="checkbox" id="s-smileys" /> Turn typed smileys into emoji when I send, like :) into 🙂</label>
       <h4>Language</h4>
       <select id="s-lang"></select>
       <p class="muted small">Messages and names stay as people wrote them.</p>

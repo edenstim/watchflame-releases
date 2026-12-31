@@ -1719,17 +1719,140 @@ function reactionsEl(m) {
 }
 function reactionPicker(e, m) {
   e.stopPropagation();
-  showCtx(e, emojiPickerItems((x) => react(m, x)));
+  openEmoji(e, (x) => react(m, x));
 }
-// The standard emoji, then this server's own.
-function emojiPickerItems(pick) {
-  const choose = (x) => () => { ctxClose(); pick(x); };
-  const custom = S.emojis || [];
-  return [
-    h('div', { class: 'emoji-grid' }, ...EMOJI.map((x) => h('button', { onclick: choose(x) }, x))),
-    custom.length ? h('div', { class: 'menu-label' }, 'This server') : null,
-    custom.length ? h('div', { class: 'emoji-grid' }, ...custom.map((x) => h('button', { title: `:${x.name}:`, onclick: choose(`:${x.name}:`) }, emojiImg(x)))) : null,
-  ].filter(Boolean);
+
+// ---------- the emoji picker ----------
+// ui/emoji.json: groups of "emoji|English|German|Spanish|French|Portuguese" search words,
+// without accents (ä is ae in German). Only ones Windows can draw: no country flags.
+const EMOJI_TABS = [['😀', 'Smileys'], ['👋', 'People'], ['🐶', 'Animals and nature'], ['🍔', 'Food and drink'], ['⚽', 'Activities'], ['🚗', 'Travel and places'], ['💡', 'Objects'], ['❤️', 'Symbols']];
+let emojiAll = null; // the promise, once asked for
+function emojiList() {
+  return emojiAll ||= (async () => {
+    const at = document.querySelector('script[src*="app.js"]')?.src || location.href;
+    const r = await fetch(new URL(`emoji.json${new URL(at).search}`, at));
+    if (!r.ok) throw r.status;
+    return (await r.json()).map((g) => g.list.map((x) => { const [e, ...words] = x.split('|'); return { e, words }; }));
+  })().catch(() => { emojiAll = null; return null; }); // (asked again the next time)
+}
+function emojiRecent() {
+  try { const v = JSON.parse(localStorage.getItem('wf-emoji') || '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.length <= 26) : []; } catch { return []; }
+}
+function emojiUsed(x) { localStorage.setItem('wf-emoji', JSON.stringify([x, ...emojiRecent().filter((y) => y !== x)].slice(0, 24))); }
+const plainWord = (s) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/œ/g, 'oe').replace(/æ/g, 'ae').replace(/[’‘]/g, "'");
+/// Opens it at a button. `custom`: this server's own emoji too. `back`: where the cursor goes when it closes.
+function openEmoji(e, pick, { custom = true, back = null } = {}) {
+  const from = back || e.currentTarget;
+  const own = custom ? S.emojis || [] : [];
+  const lang = Math.max(0, ['en', 'de', 'es', 'fr', 'pt'].indexOf(I18N.lang)); // which of the words
+  const find = h('input', { type: 'text', placeholder: 'Search emoji', 'aria-label': 'Search emoji', autocomplete: 'off', spellcheck: 'false', maxlength: 40 });
+  const tabs = h('div', { class: 'emoji-tabs' });
+  const box = h('div', { class: 'emoji-box' });
+  const panel = h('div', { class: 'emoji-panel' }, find, tabs, box);
+  const face = (x) => h('button', { type: 'button', tabindex: '-1', 'data-e': x }, x);
+  const ownFace = (x) => h('button', { type: 'button', tabindex: '-1', title: `:${x.name}:`, 'data-e': `:${x.name}:` }, emojiImg(x));
+  const grid = (...faces) => h('div', { class: 'emoji-grid', 'data-no-tr': '' }, ...faces);
+  const known = (x) => { if (!x.startsWith(':')) return face(x); const o = own.find((c) => `:${c.name}:` === x); return o && ownFace(o); };
+  let list = null;
+  const all = () => {
+    // What you used last, then the usual ones: 👍 is always one click away.
+    const often = [...new Set([...emojiRecent(), ...EMOJI])].map(known).filter(Boolean).slice(0, 24);
+    const parts = [['🕘', 'Often used', often]];
+    if (own.length) parts.push([own[0], 'This server', own.map(ownFace)]);
+    if (list) EMOJI_TABS.forEach(([icon, name], i) => parts.push([icon, name, (list[i] || []).map((o) => face(o.e))]));
+    const heads = parts.map(([, name]) => h('div', { class: 'menu-label' }, name));
+    tabs.replaceChildren(...parts.map(([icon, name], i) => h('button', { type: 'button', title: name, onclick: () => { if (find.value) { find.value = ''; all(); } const now = $$('.menu-label', box)[i]; box.scrollTop = now.offsetTop - box.offsetTop; } }, typeof icon === 'string' ? icon : (() => { const i = emojiImg(icon); i.removeAttribute('title'); return i; })())));
+    box.replaceChildren(...parts.flatMap(([, , faces], i) => [heads[i], grid(...faces)]));
+    box.scrollTop = 0;
+  };
+  const show = () => {
+    const raw = find.value.trim();
+    if (!raw) return all();
+    // (ü as people type it and as the list has it.)
+    const qs = [plainWord(raw), plainWord(raw.toLowerCase().replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/ß/g, 'ss'))];
+    // Every word typed has to fit, in any order: the worst one counts.
+    const one = (words, q) => Math.min(...words.map((w) => (w.split(' ').includes(q) ? 0 : ` ${w}`.includes(` ${q}`) ? 1 : q.length > 2 && w.includes(q) ? 2 : 9)));
+    const rank = (words) => Math.min(...qs.map((q) => Math.max(...q.split(/\s+/).map((x) => one(words, x)))));
+    const hits = own.filter((x) => x.name.includes(qs[0].replace(/^:|:$/g, ''))).map(ownFace);
+    const found = (list || []).flat().map((o) => [rank([o.words[0], o.words[lang]]), o]).filter(([r, o]) => r < 9 || o.e === raw).sort((a, b) => a[0] - b[0]);
+    hits.push(...found.map(([, o]) => face(o.e)));
+    box.replaceChildren(hits.length ? grid(...hits) : h('div', { class: 'muted small emoji-none' }, 'No emoji found.'));
+    box.scrollTop = 0;
+  };
+  const take = (b, more) => {
+    const x = b.dataset.e;
+    emojiUsed(x);
+    if (!more) ctxClose();
+    pick(x, more);
+  };
+  // (Shift: it stays open for another one.)
+  box.onclick = (ev) => { const b = ev.target.closest('[data-e]'); if (b) { ev.stopPropagation(); take(b, ev.shiftKey && !!back); } };
+  find.oninput = show;
+  panel.onkeydown = (ev) => {
+    if (ev.isComposing) return;
+    const faces = $$('[data-e]', box), at = faces.indexOf(document.activeElement);
+    if (ev.key === 'Enter' && ev.target === find) { ev.preventDefault(); if (find.value.trim() && faces[0]) take(faces[0]); return; }
+    let to = null;
+    if (ev.target === find) { if (ev.key === 'ArrowDown') to = faces[0]; } else if (at >= 0) {
+      const top = faces[at].getBoundingClientRect(), mid = top.left + top.width / 2;
+      const row = (list2) => { let y = null; for (const f of list2) { const r = f.getBoundingClientRect(); if (Math.abs(r.top - top.top) < 4) continue; if (y == null) y = r.top; if (Math.abs(r.top - y) > 4) break; if (!to || Math.abs(r.left + r.width / 2 - mid) < Math.abs(to.getBoundingClientRect().left + r.width / 2 - mid)) to = f; } };
+      if (ev.key === 'ArrowRight') to = faces[at + 1];
+      else if (ev.key === 'ArrowLeft') to = faces[at - 1];
+      else if (ev.key === 'ArrowDown') row(faces.slice(at + 1));
+      else if (ev.key === 'ArrowUp') { row(faces.slice(0, at).reverse()); to ||= find; }
+      else return;
+    }
+    if (!to) return;
+    ev.preventDefault();
+    to.focus();
+  };
+  all();
+  showCtx(e, [panel]);
+  // (On a phone the keyboard would cover it: you tap the search box for that.)
+  ctxFrom = from;
+  if (!document.body.classList.contains('phone')) find.focus({ preventScroll: true });
+  emojiList().then((l) => { list = l; if (l && panel.isConnected) show(); });
+}
+/// The emoji button of a message box: puts it where the cursor is.
+function emojiInto(e, ta, custom) {
+  const by = e.currentTarget.getBoundingClientRect(), form = ta.form.getBoundingClientRect();
+  e.stopPropagation();
+  if (!$('#ctx').hidden && $('#ctx .emoji-panel') && ctxFrom === ta) return ctxClose();
+  openEmoji(e, (x, more) => {
+    const ins = x.startsWith(':') ? `${x} ` : x;
+    if (ta.disabled || ta.value.length + ins.length > ta.maxLength) return;
+    ta.setRangeText(ins, ta.selectionStart, ta.selectionEnd, 'end');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    if (!more) ta.focus();
+  }, { custom, back: ta });
+  // Above the message box, so you see what you're writing.
+  if (document.body.classList.contains('phone')) return;
+  const ctx = $('#ctx'), z = pageZoom(), room = Math.min(form.top, by.top) / z - 34;
+  if (room > 180 && room < 380) $('.emoji-panel', ctx).style.height = `${room}px`;
+  const r = ctx.getBoundingClientRect();
+  ctx.style.left = `${Math.max(8, Math.min(by.right, innerWidth - 8) - r.width) / z}px`;
+  ctx.style.top = `${Math.max(8, Math.min(form.top, by.top) - r.height - 6) / z}px`;
+}
+
+// ---------- typed smileys ----------
+const SMILEYS = {
+  ':)': '🙂', ':-)': '🙂', '=)': '🙂', ':(': '🙁', ':-(': '🙁', '=(': '🙁', ';)': '😉', ';-)': '😉', ':D': '😄', ':-D': '😄', '=D': '😄', XD: '😆', xD: '😆',
+  ':P': '😛', ':p': '😛', ':-P': '😛', ':-p': '😛', ';P': '😜', ';p': '😜', ':O': '😮', ':o': '😮', ':-O': '😮', ':-o': '😮', ":'(": '😢', ":')": '🥹', ':/': '😕', ':-/': '😕',
+  '>:(': '😠', 'O:)': '😇', 'B-)': '😎', '-_-': '😑', '<3': '❤️', '</3': '💔',
+};
+// Only one that stands by itself (or next to an emoji, in quotes, in bold): not in links, times or words.
+// Not next to brackets: ":))" and "(;)" would lose one. No ":|" or ":-*": they'd take the end of a ||spoiler :|| or *bold*.
+const SMILEY = new RegExp(`(?<![^\\s"“*~|\\p{Extended_Pictographic}\\p{Emoji_Modifier}\\ufe0f])(?:${Object.keys(SMILEYS).sort((a, b) => b.length - a.length).map((x) => x.replace(/[.*+?^$()|[\]\\/{}]/g, '\\$&')).join('|')})(?=[\\s.,!?…"”*~|\\p{Extended_Pictographic}]|$)`, 'gu');
+const smileysOn = () => localStorage.getItem('wf-smileys') !== '0';
+/// ":)" to 🙂 in a message about to go. Code stays, and so does a mention of someone called "Bo :)".
+function smileys(text) {
+  if (!smileysOn()) return text;
+  const swap = (s) => {
+    const keep = [];
+    for (let m = nextMention(s); m; m = nextMention(s, m.i + m.name.length + 1)) keep.push([m.i, m.i + m.name.length + 1]);
+    return s.replace(SMILEY, (x, at) => (keep.some(([a, b]) => at >= a && at < b) ? x : SMILEYS[x]));
+  };
+  return text.split(/(```[\s\S]*?```|`[^`\n]+`)/).map((p, i) => (i % 2 ? p : swap(p))).join('');
 }
 
 // Typing
@@ -4393,6 +4516,8 @@ function onServerMsgInner(m) {
 
 // ---------- context menus ----------
 let ctxFrom = null; // the button it was opened from with the keyboard
+/// The browser version makes everything bigger or smaller by zooming the page (the app zooms its window).
+const pageZoom = () => parseFloat(document.documentElement.style.zoom) || 1;
 function showCtx(e, items) {
   e.preventDefault();
   // Opened by a click (a ⋯ button): that click mustn't reach the page and close it again.
@@ -4405,8 +4530,9 @@ function showCtx(e, items) {
   const r = ctx.getBoundingClientRect();
   // (Opened with the keyboard: below its button, and you're in it.)
   const key = e.type === 'click' && !e.detail && e.isTrusted ? e.currentTarget?.getBoundingClientRect?.() : null;
-  ctx.style.left = `${Math.max(8, Math.min(key ? key.left : e.clientX, innerWidth - r.width - 8))}px`;
-  ctx.style.top = `${Math.max(8, Math.min(key ? key.bottom : e.clientY, innerHeight - r.height - 8))}px`;
+  const z = pageZoom();
+  ctx.style.left = `${Math.max(8, Math.min(key ? key.left : e.clientX, innerWidth - r.width - 8)) / z}px`;
+  ctx.style.top = `${Math.max(8, Math.min(key ? key.bottom : e.clientY, innerHeight - r.height - 8)) / z}px`;
   ctxFrom = key ? e.currentTarget : null;
   if (key) $('button', ctx)?.focus({ preventScroll: true });
 }
@@ -6843,6 +6969,8 @@ async function openSettings() {
     $('#s-overlay-corner', m).onchange = (e) => { s.overlay_corner = e.target.value; save(); };
     $('#s-lan', m).checked = localStorage.getItem('wf-lan') !== '0';
     $('#s-lan', m).onchange = (e) => { localStorage.setItem('wf-lan', e.target.checked ? '1' : '0'); invoke('lan_announce', { on: e.target.checked }).catch(() => {}); };
+    $('#s-smileys', m).checked = smileysOn();
+    $('#s-smileys', m).onchange = (e) => localStorage.setItem('wf-smileys', e.target.checked ? '1' : '0');
     $('#s-squad', m).checked = localStorage.getItem('wf-squad') !== '0';
     $('#s-squad', m).onchange = (e) => localStorage.setItem('wf-squad', e.target.checked ? '1' : '0');
     $('#s-squad-back', m).checked = squadBackOn();
@@ -11150,17 +11278,9 @@ function wire() {
     send({ t: 'set_no_record', on: noRecord() });
     syncVoiceExtras();
   };
-  $('#emoji-btn').onclick = (e) => {
-    e.stopPropagation();
-    const ta = $('#composer-input');
-    const at = [ta.selectionStart, ta.selectionEnd];
-    showCtx(e, emojiPickerItems((x) => {
-      const ins = x.startsWith(':') ? `${x} ` : x;
-      ta.value = ta.value.slice(0, at[0]) + ins + ta.value.slice(at[1]);
-      ta.setSelectionRange(at[0] + ins.length, at[0] + ins.length);
-      ta.focus();
-    }));
-  };
+  $('#emoji-btn').onclick = (e) => emojiInto(e, $('#composer-input'), S.dmWith == null);
+  $('#thread-emoji').onclick = (e) => emojiInto(e, $('#thread-input'), true);
+  $('#cv-emoji').onclick = (e) => emojiInto(e, $('#cv-input'), false);
   setInterval(() => { checkEventReminders(); if (S.conn && S.events?.length) renderSidebar(); }, 30000);
 
   const closeSubs = () => $$('#server-menu .submenu.open').forEach((g) => { g.classList.remove('open'); $('.sub-head', g).setAttribute('aria-expanded', 'false'); });
@@ -11233,7 +11353,7 @@ function wire() {
     e.preventDefault();
     if (syncDraft()) return; // the box was for somewhere else
     const input = $('#composer-input');
-    const text = input.value.trim();
+    const text = smileys(input.value.trim());
     const image = S.attach;
     const up = S.dmWith == null ? S.upload : null;
     if (!text && !image && !up) return;
@@ -11274,7 +11394,8 @@ function wire() {
   composer.addEventListener('input', () => { fitComposer(); if (composer.value.trim()) typingTick(); mentionPopup(); });
   composer.addEventListener('keydown', (e) => {
     if (!$('#mention-pop').hidden && ['ArrowDown', 'ArrowUp', 'Tab', 'Enter', 'Escape'].includes(e.key)) { mentionKey(e); return; }
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#composer').requestSubmit(); }
+    // (Still held from picking an emoji or a name: that doesn't send.)
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.repeat) $('#composer').requestSubmit(); }
     if (e.key === 'Escape' && S.replyTo) setReply(null);
   });
   composer.addEventListener('blur', () => setTimeout(() => ($('#mention-pop').hidden = true), 150));
@@ -11284,8 +11405,9 @@ function wire() {
     if (e.key === 'Escape') closeThread();
     if (e.key !== 'Enter' || e.shiftKey) return;
     e.preventDefault();
+    if (e.repeat) return;
     const ta = $('#thread-input');
-    const text = ta.value.trim();
+    const text = smileys(ta.value.trim());
     if (!text || !S.thread) return;
     if (S.connecting && !S.reconnect) return toast("You're not connected to this server right now. Your message is still here: send it once you're back.", true);
     const msg = { t: 'send_text', channel: S.thread.channel, text, thread: S.thread.id };

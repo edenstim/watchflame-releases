@@ -754,8 +754,8 @@ function toggleFriendsPop(force) {
   pop.hidden = !open;
   if (open) {
     const r = $('#rail-friends').getBoundingClientRect();
-    pop.style.top = `${Math.max(8, Math.min(r.top, innerHeight - 460))}px`;
-    pop.style.left = `${r.right + 10}px`;
+    pop.style.top = `${Math.max(8, Math.min(r.top, innerHeight - 460 * pageZoom())) / pageZoom()}px`;
+    pop.style.left = `${(r.right + 10) / pageZoom()}px`;
     renderFriendsPop();
   }
   paintFriendsRail();
@@ -1145,6 +1145,7 @@ function renderConvMain() {
   renderConvMsgs('auto');
   const blocked = !c.group && H.blocked.has(other);
   $('#cv-input').disabled = blocked;
+  $('#cv-emoji').disabled = blocked;
   $('#cv-input').placeholder = blocked ? "You've blocked them. Unblock to send messages." : `Message ${c.group ? convTitle(c) : `@${convTitle(c)}`}`;
   paintConvTyping();
   paintConvReply();
@@ -1199,7 +1200,7 @@ function renderConvMsgs(scroll = 'auto', back = null) {
     if (m.reply_to) body.prepend(convReplyRef(m.reply_to, list, m.conv));
     const row = h('div', { class: `msg${cont ? ' cont' : ''}`, 'data-id': m.id }, h('div', { class: 'cv-av msg-av' }, personAv(m.from), presDot(m.from)), body);
     const acts = h('div', { class: 'msg-actions' },
-      h('button', { title: 'Add reaction', onclick: (e) => { e.stopPropagation(); showCtx(e, emojiPickerItems((x) => convReact(m, x))); } }, '☺'),
+      h('button', { title: 'Add reaction', onclick: (e) => { e.stopPropagation(); openEmoji(e, (x) => convReact(m, x)); } }, '☺'),
       h('button', { title: 'Reply', onclick: () => { H.reply = m; paintConvReply(); $('#cv-input').focus(); } }, '↩'),
     );
     if (!m.bad) {
@@ -1300,7 +1301,7 @@ function convReactionsEl(m) {
   for (const [emoji, who] of Object.entries(m.reactions)) {
     row.append(h('button', { class: `react${who.includes(S.myId) ? ' mine' : ''}`, title: who.map((id) => person(id).name).join(', '), onclick: () => convReact(m, emoji) }, reactionFace(emoji), ` ${who.length}`));
   }
-  row.append(h('button', { class: 'react add', title: 'Add reaction', onclick: (e) => { e.stopPropagation(); showCtx(e, emojiPickerItems((x) => convReact(m, x))); } }, '+'));
+  row.append(h('button', { class: 'react add', title: 'Add reaction', onclick: (e) => { e.stopPropagation(); openEmoji(e, (x) => convReact(m, x)); } }, '+'));
   return row;
 }
 
@@ -1426,7 +1427,7 @@ function convSend() {
   if (syncConvDraft()) return; // the box was for another chat
   const c = H.convs.get(H.open);
   const input = $('#cv-input');
-  const text = input.value.trim();
+  const text = smileys(input.value.trim());
   if (!H.on) return toast('Your chats are reconnecting. Your message is still here: send it in a moment.', true);
   // (While a file is on its way, what you write goes by itself.)
   const busy = !!H.upload;
@@ -1547,7 +1548,7 @@ function clearConvAttach() {
 function wireConvo() {
   const input = $('#cv-input');
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); convSend(); }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.repeat) convSend(); }
     if (e.key === 'Escape' && H.reply) { H.reply = null; paintConvReply(); }
   });
   input.addEventListener('input', () => {
