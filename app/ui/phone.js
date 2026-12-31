@@ -135,7 +135,7 @@
   }
 
   // ---------- touch ----------
-  const sideways = (el) => el.closest('input, textarea, pre, #stage-body, #tg-body, .doc-sheet-wrap, .tabs, #share-preview, .seat-strip, .vm-wave');
+  const sideways = (el) => el.closest('input, textarea, pre, #stage-body, #tg-body, .fav-grip, .doc-sheet-wrap, .tabs, #share-preview, .seat-strip, .vm-wave');
   let start = null;
   let swallow = 0;
   // A narrow window on a computer: a click opens things as a tap does.

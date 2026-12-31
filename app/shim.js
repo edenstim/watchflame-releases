@@ -8,7 +8,7 @@ import { Mux } from './streams.js';
 const GATEWAY = localStorage.getItem('wf-gateway') || 'wss://149-28-115-107.sslip.io:8443/web';
 // (The phone declines a call there when its app is closed.)
 window.WF_DECLINE = GATEWAY.replace(/^ws/, 'http').replace(/\/web$/, '/decline');
-export const VERSION = '0.1.166';
+export const VERSION = '0.1.167';
 // Raise for a browser-app-only update between releases, so browsers fetch the new files.
 export const WEB_BUILD = 0;
 const PROTOCOL_VERSION = 1;
@@ -1964,6 +1964,12 @@ const commands = {
     location.reload();
   },
   account_sync: accountSync,
+  // Sealed as in the app (account_favs in main.rs): the host can't read them.
+  account_favs: async ({ host, base, data }) => {
+    const r = await mgr(host, { op: 'favs', base, data: data == null ? null : wf.sealStore(key, data) });
+    if (r.t !== 'favs') throw 'Unexpected answer from the server.';
+    return { at: r.at, saved: !!r.saved, data: r.data == null ? null : wf.openStore(key, r.data) };
+  },
   set_server_thumb: ({ id, thumb }) => {
     const t = store.get('wf-thumbs', {});
     if (thumb) t[id] = thumb; else delete t[id];

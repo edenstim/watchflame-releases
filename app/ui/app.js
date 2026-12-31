@@ -699,7 +699,7 @@ function ask(text, ok = 'Confirm') {
     no.focus();
   });
 }
-function prompt2({ title, label, value = '', type = 'text', ok = 'Save', note = '' }) {
+function prompt2({ title, label, value = '', type = 'text', ok = 'Save', note = '', more = null }) {
   return new Promise((resolve) => {
     let done = false;
     openModal((m, close) => {
@@ -711,6 +711,7 @@ function prompt2({ title, label, value = '', type = 'text', ok = 'Save', note = 
         note ? h('p', { class: 'muted' }, note) : null,
         h('label', {}, label, input),
         h('div', { class: 'modal-actions' }, h('button', { 'data-close': true }, 'Cancel'), h('button', { class: 'primary', onclick: submit }, ok)),
+        more?.(close),
       );
       input.addEventListener('keydown', (e) => e.key === 'Enter' && submit());
       setTimeout(() => input.focus(), 0);
@@ -1722,7 +1723,7 @@ function reactionPicker(e, m) {
 }
 // The standard emoji, then this server's own.
 function emojiPickerItems(pick) {
-  const choose = (x) => () => { pick(x); $('#ctx').hidden = true; };
+  const choose = (x) => () => { ctxClose(); pick(x); };
   const custom = S.emojis || [];
   return [
     h('div', { class: 'emoji-grid' }, ...EMOJI.map((x) => h('button', { onclick: choose(x) }, x))),
@@ -4391,6 +4392,7 @@ function onServerMsgInner(m) {
 }
 
 // ---------- context menus ----------
+let ctxFrom = null; // the button it was opened from with the keyboard
 function showCtx(e, items) {
   e.preventDefault();
   // Opened by a click (a ⋯ button): that click mustn't reach the page and close it again.
@@ -4399,11 +4401,23 @@ function showCtx(e, items) {
   ctx.innerHTML = '';
   for (const it of items) ctx.append(it);
   ctx.hidden = false;
+  ctx.scrollTop = 0;
   const r = ctx.getBoundingClientRect();
-  ctx.style.left = `${Math.min(e.clientX, innerWidth - r.width - 8)}px`;
-  ctx.style.top = `${Math.min(e.clientY, innerHeight - r.height - 8)}px`;
+  // (Opened with the keyboard: below its button, and you're in it.)
+  const key = e.type === 'click' && !e.detail && e.isTrusted ? e.currentTarget?.getBoundingClientRect?.() : null;
+  ctx.style.left = `${Math.max(8, Math.min(key ? key.left : e.clientX, innerWidth - r.width - 8))}px`;
+  ctx.style.top = `${Math.max(8, Math.min(key ? key.bottom : e.clientY, innerHeight - r.height - 8))}px`;
+  ctxFrom = key ? e.currentTarget : null;
+  if (key) $('button', ctx)?.focus({ preventScroll: true });
 }
-const ctxBtn = (label, fn, cls = '') => h('button', { class: cls, onclick: () => { $('#ctx').hidden = true; fn(); } }, label);
+const ctxBtn = (label, fn, cls = '') => h('button', { class: cls, onclick: () => { ctxClose(); fn(); } }, label);
+/// Closes it, and you're back where you were.
+function ctxClose() {
+  const was = !$('#ctx').hidden && ctxFrom;
+  $('#ctx').hidden = true;
+  ctxFrom = null;
+  if (was) was.focus({ preventScroll: true });
+}
 
 // ---------- events ----------
 // "Game night Friday 8pm": anyone can make one, everyone answers Going / Maybe / Can't,
@@ -6307,7 +6321,7 @@ async function restoreFlow() {
         choice('Use my account on this PC too', `Brings over your account, settings and saved servers. Your other PC keeps working, and you can be on both at the same time.${srv ? ` "${srv}" stays hosted on the other PC.` : ''}`, 'device', ''),
         choice('Replace this PC with the backup', `Everything comes back${srv ? `, including hosting "${srv}" with its history` : ''}. Use this after reinstalling Windows or moving to a new PC.${srv ? ' If the old PC is still running the server, close Watchflame there first.' : ''}`, 'replace', 'warn'),
       ),
-      h('p', { class: 'muted small' }, "Saved messages, reminders, muted channels, pinned chats and your ringtone aren't part of a backup: each PC keeps its own."),
+      h('p', { class: 'muted small' }, "Saved messages, reminders, muted channels, pinned chats and your ringtone aren't part of a backup: each PC keeps its own. Favorite videos come back with your account, if you have one."),
       h('p', { class: 'muted small' }, "This PC's current data is kept in a folder next to it, in case you need it back."),
     );
   });
@@ -7047,7 +7061,7 @@ async function openSettings() {
     }
     $('#s-delete-row', m).hidden = !S.settings.account;
     $('#s-delete', m).onclick = openDeleteAccount;
-    $('#s-signout', m).onclick = () => confirmAction('Sign out of this PC?', 'This PC forgets your account and the servers you joined. Servers hosted on this PC stay here. Watchflame restarts.', () => signOut());
+    $('#s-signout', m).onclick = () => confirmAction('Sign out of this PC?', 'This PC forgets your account and the servers you joined. Servers hosted on this PC stay here. Watchflame restarts.', async () => { if (await favsSafe()) signOut(); });
     // Plus
     const colorOn = $('#p-color-on', m);
     const color = $('#p-color', m);
@@ -7764,7 +7778,7 @@ async function checkTerms() {
     h('p', { class: 'muted small' }, 'Please agree to the terms to keep using Watchflame. In short: be 13 or older, treat people decently, and nothing illegal.'),
     h('p', { class: 'muted small' }, "By agreeing you confirm that you're 13 or older, and that you agree to the terms and the privacy policy."),
     legalLinks(), err, btn,
-    h('button', { class: 'wide', onclick: () => confirmAction('Sign out of this PC?', 'This PC forgets your account and the servers you joined. Servers hosted on this PC stay here. Watchflame restarts.', () => signOut()) }, 'Sign out'),
+    h('button', { class: 'wide', onclick: () => confirmAction('Sign out of this PC?', 'This PC forgets your account and the servers you joined. Servers hosted on this PC stay here. Watchflame restarts.', async () => { if (await favsSafe()) signOut(); }) }, 'Sign out'),
   ));
   box.hidden = false;
 }
@@ -8072,6 +8086,7 @@ function syncAccount(delay = 0) {
   clearTimeout(syncTimer);
   syncTimer = setTimeout(async () => {
     try { await invoke('account_sync', { host: (await getCloudHost()).id }); } catch { /* offline: next time */ }
+    if (Date.now() - favAt > 10 * 60000 || !favsSaved()) syncFavs();
   }, delay);
 }
 
@@ -9612,14 +9627,25 @@ function tgInvite() {
 }
 async function startTogether() {
   if (!S.conn || me()?.voice == null) return toast('Join a voice channel first.', true);
-  const link = await prompt2({ title: 'Watch together', label: 'YouTube or Twitch link', ok: 'Play for everyone', note: tgQueued() ? 'Videos or music, in sync for everyone in your voice channel. Anyone can add more, and the next one starts by itself.' : 'Everyone in your voice channel can watch it with you, in sync. Anyone can pause or skip around. A Twitch channel plays live; to share a video file of your own, use "Stream a video file" in the share menu.' });
-  if (!link) return;
-  if (tgQueued()) return addToQueue(link);
-  const v = youtubeId(link) || twitchId(link);
-  if (!v) return toast("That doesn't look like a YouTube or Twitch link.", true);
-  if (!togetherUp()) tgSmall = localStorage.getItem('wf-tg-small') === '1';
-  S.tgOpen = true;
-  send({ t: 'together_set', video: v.id, playing: true, pos: v.start });
+  if (!canSpeak(me())) return toast('On a stage, only people invited to speak can change the video.', true);
+  const play = (link) => {
+    favTab = false; // (you see what you started)
+    if (tgQueued()) return addToQueue(link);
+    const v = youtubeId(link) || twitchId(link);
+    if (!v) return toast("That doesn't look like a YouTube or Twitch link.", true);
+    if (!togetherUp()) tgSmall = localStorage.getItem('wf-tg-small') === '1';
+    S.tgOpen = true;
+    send({ t: 'together_set', video: v.id, playing: true, pos: v.start });
+  };
+  const list = favs();
+  const more = !list.length ? null : (close) => h('div', {}, h('div', { class: 'tgq-head' }, 'Or one of your favorites'),
+    h('div', { class: 'fav-pick' },
+      ...(tgQueued() ? favFolders() : []).map((f) => [f, favsIn(f.v, list).length]).filter(([, n]) => n).map(([f, n]) => h('div', { class: 'tgq-row' }, h('button', { class: 'tgq-go', title: 'Play this folder', onclick: () => { close(); favTab = false; queueFolder(f.v); } },
+        h('div', { class: 'tgq-pic fav-folder', 'aria-hidden': 'true' }, '📁'), h('div', { class: 'tgq-txt' }, h('div', { class: 'tgq-title', 'data-no-tr': '' }, f.title), h('div', { class: 'muted small' }, n === 1 ? '1 video' : `${n} videos`))))),
+      ...list.map((f) => h('div', { class: 'tgq-row' }, h('button', { class: 'tgq-go', 'data-no-tr': '', title: tgName(favItem(f)), onclick: () => { close(); favTab = false; if (tgQueued()) addFav(f); else play(tgLink(f.v)); } },
+      tgPic(f.v), h('div', { class: 'tgq-txt' }, h('div', { class: 'tgq-title' }, tgName(favItem(f)))))))));
+  const link = await prompt2({ more, title: 'Watch together', label: 'YouTube or Twitch link', ok: 'Play for everyone', note: tgQueued() ? 'Videos or music, in sync for everyone in your voice channel. Anyone can add more, and the next one starts by itself.' : 'Everyone in your voice channel can watch it with you, in sync. Anyone can pause or skip around. A Twitch channel plays live; to share a video file of your own, use "Stream a video file" in the share menu.' });
+  if (link) play(link);
 }
 const tgExpected = (t) => (t.playing ? t.pos + (Date.now() - t.at) / 1000 : t.pos);
 function tgSend(playing, pos) {
@@ -9641,20 +9667,51 @@ const tgKnown = new Map();
 const tgLink = (v) => (v.startsWith('tw:c:') ? `https://www.twitch.tv/${v.slice(5)}` : isTwitch(v) ? `https://www.twitch.tv/videos/${v.slice(5)}` : `https://www.youtube.com/watch?v=${v}`);
 const tgName = (i) => i.title || tr(isTwitchLive(i.video) ? `${i.video.slice(5)} on Twitch` : isTwitch(i.video) ? 'Twitch video' : 'YouTube video');
 /// One link, or several at once (a line each).
+/// 'all' or 'some' of them, or false: none.
 function addToQueue(text) {
+  if (S.reconnect) { toast(OFFLINE, true); return false; } // (what you pasted stays in the box)
+  if (!canSpeak(me())) { toast('On a stage, only people invited to speak can change the video.', true); return false; }
   const links = [...new Set(text.split(/\s+/).filter(Boolean))];
   // (A bare video id only on its own: any word of 11 letters looks like one.)
-  let found = links.map((l) => (links.length > 1 && !/[./]/.test(l) ? null : youtubeId(l) || twitchId(l))).filter(Boolean);
+  const found = links.map((l) => (links.length > 1 && !/[./]/.test(l) ? null : youtubeId(l) || twitchId(l))).filter(Boolean);
   if (!found.length) { toast("That doesn't look like a YouTube or Twitch link.", true); return false; }
   if (found.length < links.length) toast('Some of that was left out: only YouTube and Twitch links work here.');
-  const room = 20 - (tgQueue()?.next.filter((i) => i.by_id === S.myId).length || 0);
-  if (found.length > room) { toast('You can have 20 in the queue at a time.', room <= 0); found = found.slice(0, Math.max(0, room)); if (!found.length) return false; }
+  let batch = found.map((v) => ({ ...v, sent: 0 })), all = true;
+  const fit = (list, first = 0) => {
+    // (What you added after these waits its turn: it doesn't take their places.)
+    const i = tgComing.indexOf(batch[0]);
+    const [room, why] = tgRoom(i < 0 ? batch : tgComing.slice(i));
+    if (list.length <= room) return list;
+    all = false;
+    toast(why, room <= 0 && !first);
+    return list.slice(0, Math.max(0, room));
+  };
+  let starts = !tgQueue();
+  if (!starts) { batch = fit(batch); if (!batch.length) return false; }
   if (!togetherUp()) tgSmall = localStorage.getItem('wf-tg-small') === '1';
   S.tgOpen = true;
-  const c = S.conn;
-  (async () => {
-    for (const v of found) {
-      if (S.conn !== c) return;
+  const c = S.conn, ch = me()?.voice;
+  tgComing.push(...batch);
+  const mine = batch.slice();
+  // (One after the other, also when you add more meanwhile: they stay in order.)
+  tgAdding = tgAdding.then(async () => {
+    // Somewhere else by now, or someone stopped it: the rest isn't wanted there.
+    const over = (n) => S.conn !== c || S.reconnect || me()?.voice !== ch || (!tgQueue() && !(starts && !n));
+    // (What you added just before these started it.)
+    if (starts && tgQueue()) { starts = false; batch = fit(batch); }
+    for (let n = 0; n < batch.length; n++) {
+      if (starts && n === 1) {
+        // The first one started it: now the server says how many you can have.
+        for (let i = 0; i < 50 && !tgQueue() && S.conn === c; i++) await new Promise((ok) => setTimeout(ok, 100));
+        if (over(n)) return;
+        batch = [batch[0], ...fit(batch.slice(1), 1)];
+        tgComing = tgComing.filter((v) => !mine.includes(v) || batch.includes(v));
+        if (n >= batch.length) return;
+      }
+      await tgTurn();
+      if (over(n)) return;
+      const v = batch[n];
+      v.sent = Date.now();
       await queueDo('add', { video: v.id, title: tgKnown.get(v.id) || '', start: v.start });
       if (!tgKnown.has(v.id) && !isTwitchLive(v.id)) {
         if (tgKnown.size > 500) tgKnown.clear();
@@ -9664,8 +9721,33 @@ function addToQueue(text) {
         }).catch(() => tgKnown.delete(v.id));
       }
     }
-  })();
-  return true;
+  }).catch(() => { /* the connection's gone */ }).then(() => {
+    // (What was just sent counts until the list shows it.)
+    const left = mine.filter((v) => !v.sent);
+    tgComing = tgComing.filter((v) => !left.includes(v) && (!v.sent || Date.now() - v.sent < 2000));
+  });
+  return all ? 'all' : 'some';
+}
+let tgAdding = Promise.resolve(), tgComing = [];
+/// Servers take 40 requests at once, then five a second. (The rest is for what else you do.)
+let tgTokens = 25, tgTokensAt = 0;
+async function tgTurn() {
+  for (;;) {
+    const now = performance.now();
+    tgTokens = Math.min(25, tgTokens + (now - tgTokensAt) / 260);
+    tgTokensAt = now;
+    if (tgTokens >= 1) { tgTokens--; return; }
+    await new Promise((ok) => setTimeout(ok, (1 - tgTokens) * 260 + 5));
+  }
+}
+/// How many more you can add, and what to say when that's not enough. (`but`: not counting these.)
+function tgRoom(but = []) {
+  const q = tgQueue(), each = q?.each || 20;
+  if (!q) return [each, ''];
+  const mine = [q.now, ...q.next].filter((i) => i.by_id === S.myId);
+  const coming = tgComing.filter((v) => !but.includes(v) && (!v.sent || (Date.now() - v.sent < 2000 && !mine.some((i) => i.video === v.id)))).length;
+  const own = each - mine.filter((i) => i !== q.now).length - coming, any = 100 - q.next.length - coming;
+  return any < own ? [any, 'The queue is full.'] : [own, each === 50 ? 'You can have 50 in the queue at a time.' : 'You can have 20 in the queue at a time.'];
 }
 /// Tells the others what something is called, once your app knows.
 const tgTold = new Set();
@@ -9731,6 +9813,376 @@ function setTgVol(v, tell = true) {
   $('#tg-vol').value = v;
   if (tell && TG.ready) { TG.volSet = Date.now(); TG.player?.setVolume?.(v); }
 }
+// ---- favorite videos ----
+// Kept on this device and, once you're signed in, sealed with your account: they come back after
+// signing out, on a new PC, and on your phone. Each device merges what it has with the account's,
+// one by one, so none of them undoes another's.
+// One is { v: video, title, at: its place (the highest on top; when you starred it, until you
+// move it), m: when it last changed, gone: removed, in: the folder it's in }. A folder is one too:
+// its v starts with "f:", and its title is its name. (One whose folder is gone is in none.)
+const FAVS_MAX = 500, FOLDERS_MAX = 50;
+const isFolder = (v) => v.startsWith('f:');
+const folderOk = (v) => typeof v === 'string' && /^f:[a-z0-9]{8,16}$/.test(v);
+const favOk = (x) => !!x && typeof x.v === 'string' && (folderOk(x.v) || /^(tw:[cv]:\w{3,25}|[\w-]{11})$/.test(x.v));
+/// The list as it's stored, removed ones included (so other devices hear of that).
+function favRead(text) {
+  let v = null;
+  try { v = JSON.parse(text || '[]'); } catch { /* damaged */ }
+  // (As they are, also from a device whose clock is off: changing them here would mix up the order.)
+  const when = (n) => (Number.isFinite(n) && n > 0 && n < 1e14 ? n : 0);
+  return (Array.isArray(v) ? v : []).filter(favOk).map((x) => (x.gone ? { v: x.v, title: '', at: 0, m: when(x.m), gone: 1 } : { v: x.v, title: typeof x.title === 'string' ? x.title.slice(0, 120) : '', at: when(x.at), m: when(x.m), ...(folderOk(x.in) && !isFolder(x.v) ? { in: x.in } : {}) }));
+}
+/// Two lists as one: per video the latest change counts. The newest first, always in the same order.
+function favMerge(a, b) {
+  const all = new Map();
+  for (const x of [...a, ...b]) {
+    const y = all.get(x.v);
+    const win = !y ? x : x.m !== y.m ? (x.m > y.m ? x : y) : !!x.gone !== !!y.gone ? (x.gone ? y : x) : x.at !== y.at ? (x.at > y.at ? x : y) : x.title + (x.in || '') > y.title + (y.in || '') ? x : y;
+    all.set(x.v, win.gone ? win : { ...win, title: win.title || (y && (x.title || y.title)) || '' });
+  }
+  const order = [...all.values()].sort((x, y) => y.at - x.at || (x.v < y.v ? -1 : 1));
+  const gone = order.filter((x) => x.gone).sort((x, y) => y.m - x.m || (x.v < y.v ? -1 : 1)).slice(0, 2000);
+  return [...order.filter((x) => !x.gone), ...gone];
+}
+const favAll = () => favRead(localStorage.getItem('wf-favs'));
+const favs = () => favAll().filter((x) => !x.gone && !isFolder(x.v));
+const favFolders = () => favAll().filter((x) => !x.gone && isFolder(x.v));
+/// What's in a folder (''; in none).
+function favsIn(id, all = favs(), folders = favFolders()) {
+  const have = new Set(folders.map((x) => x.v));
+  return all.filter((x) => (have.has(x.in) ? x.in : '') === id);
+}
+/// Whether your account has them all.
+const favsSaved = () => !!S.settings?.account && localStorage.getItem('wf-favs-of') === S.myId && !localStorage.getItem('wf-favs-new');
+function favWrite(list, isNew) {
+  try {
+    if (isNew) localStorage.setItem('wf-favs-new', '1');
+    localStorage.setItem('wf-favs', JSON.stringify(favMerge(list, [])));
+    return true;
+  } catch { return false; }
+}
+/// Changes one of them: `f` gets it as it was (or undefined).
+function favChange(video, f) {
+  const list = favAll();
+  const was = list.find((x) => x.v === video);
+  const now = { v: video, title: '', at: Date.now(), ...was, ...f(was), m: Math.max(Date.now(), (was?.m || 0) + 1) };
+  if (!favWrite([now, ...list.filter((x) => x !== was)], true)) return toast("Couldn't save that: there's no room left on this device.", true);
+  paintQueue();
+  syncFavs(1000);
+}
+function toggleFav(video, title) {
+  const list = favs();
+  if (list.some((x) => x.v === video)) {
+    const was = list.find((x) => x.v === video);
+    favChange(video, () => ({ gone: 1 }));
+    toastAction('Removed from your favorites.', 'Undo', () => favChange(video, () => ({ gone: undefined, title: was.title, at: was.at, in: was.in })), 5000);
+    return;
+  }
+  if (list.length >= FAVS_MAX) return toast(`You can keep ${FAVS_MAX} favorites. Remove one first.`, true);
+  favChange(video, (was) => ({ title: title || was?.title || '', at: Math.max(Date.now(), (list[0]?.at || 0) + 1), gone: undefined, in: undefined }));
+}
+/// Into a folder, at its end; or out of it (''), on top.
+function favPut(video, id) {
+  const there = favsIn(id).filter((x) => x.v !== video);
+  const at = id ? (there.length ? there.at(-1).at - 1000 : Date.now()) : Math.max(Date.now(), (there[0]?.at || 0) + 1);
+  favChange(video, () => ({ in: id || undefined, at: Math.max(1, at) }));
+}
+/// Makes a folder (with a video in it).
+async function favNewFolder(video) {
+  if (favFolders().length >= FOLDERS_MAX) return toast(`You can have ${FOLDERS_MAX} folders. Delete one first.`, true);
+  const name = (await prompt2({ title: 'New folder', label: 'Name', ok: 'Create' }))?.trim();
+  if (!name) return;
+  const id = `f:${Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => (b % 36).toString(36)).join('')}`;
+  const last = favFolders().at(-1);
+  favChange(id, () => ({ title: name.slice(0, 40), at: last ? Math.max(1, last.at - 1000) : Date.now() }));
+  if (video) favPut(video, id);
+}
+function favFolderMenu(e, f) {
+  showCtx(e, [h('div', { class: 'menu-label', 'data-no-tr': '' }, f.title),
+    ctxBtn('Rename…', async () => {
+      const name = (await prompt2({ title: 'Rename folder', label: 'Name', value: f.title }))?.trim();
+      if (name) favChange(f.v, () => ({ title: name.slice(0, 40) }));
+    }),
+    ctxBtn('Delete folder', () => {
+      favChange(f.v, () => ({ gone: 1 }));
+      toastAction('Folder deleted. Its videos are still in your favorites.', 'Undo', () => favChange(f.v, () => ({ gone: undefined, title: f.title, at: f.at })), 6000);
+    }, 'danger')]);
+}
+function favMenu(e, f) {
+  const folders = favFolders(), here = folders.some((x) => x.v === f.in) ? f.in : '';
+  const to = folders.filter((x) => x.v !== here);
+  showCtx(e, [h('div', { class: 'menu-label' }, 'Move to a folder'),
+    ...to.map((x) => { const b = ctxBtn(x.title, () => favPut(f.v, x.v)); b.dataset.noTr = ''; return b; }),
+    ctxBtn('New folder…', () => favNewFolder(f.v)),
+    ...(here ? [ctxBtn('Take it out of this folder', () => favPut(f.v, ''))] : [])]);
+}
+/// Adds all of a folder to the queue, in its order.
+function queueFolder(id) {
+  const list = favsIn(id);
+  if (!list.length) return toast('This folder is empty.');
+  for (const f of list) if (f.title && !tgKnown.get(f.v)) tgKnown.set(f.v, f.title); // (no need to look them up)
+  // (A second click on the way isn't for a second time.)
+  if (favAdding.has(id)) return;
+  const did = addToQueue(list.map((f) => tgLink(f.v)).join('\n'));
+  if (!did) return;
+  if (did === 'all') toast('Added to the queue.');
+  favAdding.add(id);
+  tgAdding.then(() => setTimeout(() => favAdding.delete(id), 1500));
+}
+const favAdding = new Set();
+/// The ones it's listed with: the folders, or what's in the same folder.
+function favBeside(v) {
+  const folders = favFolders();
+  if (isFolder(v)) return folders;
+  const id = favs().find((x) => x.v === v)?.in;
+  return favsIn(folders.some((x) => x.v === id) ? id : '');
+}
+/// Moves one before another (null: to the end). Only the one you move changes, so moves on two
+/// devices go together.
+function favMove(video, before) {
+  const list = favBeside(video);
+  const from = list.findIndex((x) => x.v === video);
+  const rest = list.filter((x) => x.v !== video);
+  const to = before == null ? rest.length : rest.findIndex((x) => x.v === before);
+  if (from < 0 || to < 0 || from === to) return;
+  const up = rest[to - 1]?.at, down = rest[to]?.at;
+  const at = up == null ? Math.max(Date.now(), down + 1) : down == null ? up - 1000 : (up + down) / 2;
+  if (at > 0 && at < Date.now() + 8e7 && (up == null || at < up) && (down == null || at > down)) return favChange(video, () => ({ at }));
+  // No room between those two: all of them get new places.
+  const now = Date.now();
+  rest.splice(to, 0, list[from]);
+  const moved = rest.map((x, i) => ({ ...x, at: now - i * 1000, m: Math.max(now, x.m + 1) }));
+  if (!favWrite([...moved, ...favAll().filter((x) => !moved.some((y) => y.v === x.v))], true)) return toast("Couldn't save that: there's no room left on this device.", true);
+  paintQueue();
+  syncFavs(1000);
+}
+let favDrag = false;
+/// Drags a row up or down: anywhere on it with a mouse, by its handle with a finger.
+function favGrab(e, row, box) {
+  if (favDrag || e.button || e.target.closest('button:not(.fav-grip, .tgq-go)') || (e.pointerType !== 'mouse' && !e.target.closest('.fav-grip'))) return;
+  const folder = isFolder(row.dataset.id);
+  const rows = $$('.tgq-row', box).filter((r) => isFolder(r.dataset.id) === folder);
+  const intos = folder ? [] : $$('[data-into]', box);
+  const y0 = e.clientY;
+  let y = y0, on = false, before = null, into = null;
+  const gone = () => !row.isConnected || !row.getClientRects().length;
+  const mark = () => {
+    // (Only what you can see: past an edge counts as at it.)
+    const b = box.getBoundingClientRect();
+    const at = Math.max(b.top, Math.min(y, b.bottom - 1));
+    for (const r of [...rows, ...intos]) r.classList.remove('over', 'over-end', 'into');
+    // On a folder: into it.
+    const f = intos.find((x) => { const b = x.getBoundingClientRect(); return at >= b.top && at < b.bottom; });
+    into = f ? f.dataset.into : null;
+    if (f) return f.classList.add('into');
+    const r = rows.find((x) => { const b = x.getBoundingClientRect(); return at < b.top + b.height / 2; });
+    before = r ? r.dataset.id : null;
+    if (r) r.classList.add('over'); else rows.at(-1).classList.add('over-end');
+  };
+  // (Held at an edge, a long list scrolls along.)
+  const roll = setInterval(() => {
+    if (!on) return;
+    const b = box.getBoundingClientRect();
+    const by = y < b.top + 24 ? -10 : y > b.bottom - 24 ? 10 : 0;
+    if (by) { box.scrollTop += by; mark(); }
+  }, 30);
+  const move = (ev) => {
+    if (ev.pointerId !== e.pointerId) return;
+    // The list was painted anew or closed meanwhile, or the button let go outside the window.
+    if (gone() || (ev.pointerType === 'mouse' && !(ev.buttons & 1))) return end(false);
+    y = ev.clientY;
+    if (!on) {
+      if (Math.abs(y - y0) < 5) return;
+      on = favDrag = true;
+      row.classList.add('drag');
+      try { row.setPointerCapture(e.pointerId); } catch { /* let go already */ }
+    }
+    mark();
+  };
+  const end = (drop) => {
+    clearInterval(roll);
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', off);
+    window.removeEventListener('keydown', esc, true);
+    if (!on) return;
+    favDrag = false;
+    favSig = '';
+    // (Dropped where it was: before itself or the one after it.)
+    if (drop && into != null) favPut(row.dataset.id, into);
+    else if (drop && before !== row.dataset.id) favMove(row.dataset.id, before);
+    paintQueue();
+  };
+  const up = (ev) => { if (ev.pointerId === e.pointerId) end(!gone()); };
+  const off = (ev) => { if (ev.pointerId === e.pointerId) end(false); };
+  const esc = (ev) => { if (on && ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); end(false); } };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', off);
+  window.addEventListener('keydown', esc, true);
+}
+function favKey(e, video) {
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+  e.preventDefault();
+  const list = favBeside(video), i = list.findIndex((x) => x.v === video);
+  if (e.key === 'ArrowUp' ? i > 0 : i >= 0 && i < list.length - 1) favMove(video, e.key === 'ArrowUp' ? list[i - 1].v : list[i + 2]?.v ?? null);
+  document.activeElement?.closest('#tgq-favs .tgq-row')?.scrollIntoView({ block: 'nearest' });
+}
+/// One you starred before its title was known gets it once it is.
+function favTitles(items) {
+  const list = favAll();
+  let any = false;
+  for (const i of items) {
+    const f = i.title && list.find((x) => x.v === i.video && !x.title && !x.gone);
+    if (f) { f.title = i.title.slice(0, 200); any = true; }
+  }
+  if (any && favWrite(list, true)) syncFavs(5000);
+}
+let favTimer = null, favBusy = null, favAt = 0, favFail = '';
+function syncFavs(delay = 0) {
+  if (!S.settings?.account) return;
+  clearTimeout(favTimer);
+  favTimer = setTimeout(() => favsNow().catch((e) => {
+    // (Offline: with the next one. What waiting doesn't help with is said, once.)
+    const why = errText(e);
+    if (why !== favFail && /too many favorites|can't be opened here/.test(why)) toast(why, true);
+    favFail = why;
+    paintQueue();
+  }), delay);
+}
+/// Brings this device's and the account's together. One at a time.
+function favsNow() {
+  if (favBusy) return favBusy.catch(() => {}).then(() => (favsSaved() ? null : favsNow()));
+  favBusy = favsRound().finally(() => { favBusy = null; });
+  return favBusy;
+}
+async function favsRound() {
+  const host = (await getCloudHost()).id;
+  let r = await invoke('account_favs', { host, base: 0, data: null });
+  for (let i = 0; i < 6; i++) {
+    if (signingOut) return; // (nothing of theirs is written here again)
+    // Someone else's, left here (a backup put this PC on another account): theirs has them.
+    const of = localStorage.getItem('wf-favs-of');
+    const theirs = favMerge(favRead(r.data), []);
+    const all = favMerge(of && of !== S.myId ? [] : favAll(), theirs);
+    const text = JSON.stringify(all);
+    if (localStorage.getItem('wf-favs') !== text && (all.length || favAll().length)) {
+      if (!favWrite(all, false)) throw new Error('no room');
+      paintQueue();
+    }
+    localStorage.setItem('wf-favs-of', S.myId);
+    if (text === JSON.stringify(theirs)) { localStorage.removeItem('wf-favs-new'); break; }
+    localStorage.setItem('wf-favs-new', '1'); // (until the account has them)
+    r = await invoke('account_favs', { host, base: r.at, data: text });
+    if (r.saved) r = { at: r.at, data: text }; // (once more: you may have changed one meanwhile)
+  }
+  favAt = Date.now();
+  favFail = '';
+  paintQueue();
+}
+/// Before signing out here: true once your account has them all, or you don't mind.
+let favLeaving = false;
+async function favsSafe() {
+  if (!favs().length && !localStorage.getItem('wf-favs-new')) return true;
+  if (favLeaving) return false;
+  favLeaving = true;
+  const slow = setTimeout(() => toast('Saving your favorites…', false, 8000), 500);
+  try { await Promise.race([favsNow(), new Promise((done) => setTimeout(done, 8000))]); } catch { /* asked below */ }
+  clearTimeout(slow);
+  favLeaving = false;
+  return favsSaved() || ask("Some changes to your favorite videos couldn't be saved to your account. They're lost if you sign out now.", 'Sign out');
+}
+// (Starred in another tab of the browser version.)
+window.addEventListener('storage', (e) => { if (!e.key || e.key === 'wf-favs') paintQueue(); });
+const favItem = (f) => ({ video: f.v, title: String(f.title || '') });
+function addFav(f) {
+  if (f.title && !tgKnown.get(f.v)) tgKnown.set(f.v, String(f.title)); // (no need to look it up)
+  return addToQueue(tgLink(f.v));
+}
+/// The little picture beside a video in a list.
+function tgPic(v) {
+  const p = h('div', { class: 'tgq-pic', 'data-v': v, 'aria-hidden': 'true' }, '▶');
+  if (!isTwitch(v)) {
+    const img = h('img', { src: `https://i.ytimg.com/vi/${encodeURIComponent(v)}/mqdefault.jpg`, alt: '', loading: 'lazy', draggable: 'false', referrerpolicy: 'no-referrer' });
+    img.onerror = () => img.remove();
+    p.append(img);
+  }
+  return p;
+}
+function starBtn(video, title, on) {
+  const what = on ? 'Remove from favorites' : 'Add to favorites';
+  return h('button', { class: `icon-btn${on ? ' on' : ''}`, 'data-do': 'fav', title: what, 'aria-label': what, onclick: () => toggleFav(video, title) }, on ? '★' : '☆');
+}
+let favTab = false, favSig = '';
+/// Your favorites in the queue's place: + puts one in the queue.
+let favOpen = ''; // the folder you're in
+function paintFavs(speak) {
+  if (favDrag) return; // (not under your finger)
+  const box = $('#tgq-favs');
+  const all = favs(), folders = favFolders();
+  const open = folders.find((x) => x.v === favOpen);
+  if (!open) favOpen = '';
+  const where = !S.settings?.account || localStorage.getItem('wf-favs-of') !== S.myId ? "Only you see these. They're kept on this device."
+    : favFail && !favsSaved() ? "Only you see these. The latest changes aren't saved to your account yet." : "Only you see these. They're saved with your account.";
+  const sig = JSON.stringify([all, folders, favOpen, speak, where]);
+  if (sig === favSig && box.firstChild) return;
+  favSig = sig;
+  const was = box.dataset.open === favOpen; // (the same view as before)
+  box.dataset.open = favOpen;
+  const old = was ? $('.fav-find', box) : null;
+  const typed = old?.value || '', focused = !!old && document.activeElement === old, caret = focused ? [old.selectionStart, old.selectionEnd] : null, top = was ? box.scrollTop : 0;
+  const on = document.activeElement?.closest?.('#tgq-favs [data-do]'), onRow = on ? $$('.tgq-row', box).indexOf(on.closest('.tgq-row')) : -1, onId = on?.closest('.tgq-row')?.dataset.id;
+  const rows = h('div', {});
+  const grip = 'Drag to reorder, or use the up and down arrow keys';
+  const row = (f, move, ...kids) => h('div', { class: `tgq-row${move ? ' can-move' : ''}`, 'data-id': f.v, onpointerdown: move ? (e) => favGrab(e, e.currentTarget, box) : null },
+    move ? h('button', { class: 'icon-btn fav-grip', 'data-do': 'grip', title: grip, 'aria-label': grip, onkeydown: (e) => favKey(e, f.v) }, '⠿') : '', ...kids);
+  const btn = (what, label, sign, onclick) => h('button', { class: 'icon-btn', 'data-do': what, title: label, 'aria-label': label, onclick }, sign);
+  const go = (id) => { favOpen = id; paintQueue(); ($('.fav-back', box) || $('#tgq-tab-favs')).focus({ preventScroll: true }); };
+  const paint = () => {
+    const want = find.value.trim().toLowerCase();
+    // (A search looks in the folders too.)
+    const show = want ? all.filter((f) => tgName(favItem(f)).toLowerCase().includes(want)) : favsIn(favOpen, all, folders);
+    const some = want || open ? [] : folders;
+    // (All of them in view, or "before that one" says too little.)
+    const move = !want && (show.length > 1 || some.length > 0 || !!open);
+    rows.replaceChildren(
+      ...some.map((f) => {
+        const n = favsIn(f.v, all, folders).length;
+        const r = row(f, some.length > 1,
+          h('button', { class: 'tgq-go', 'data-do': 'open', title: 'Open this folder', onclick: () => go(f.v) },
+            h('div', { class: 'tgq-pic fav-folder', 'aria-hidden': 'true' }, '📁'),
+            h('div', { class: 'tgq-txt' }, h('div', { class: 'tgq-title', 'data-no-tr': '' }, f.title), h('div', { class: 'muted small' }, n === 1 ? '1 video' : `${n} videos`))),
+          btn('more', 'Folder options', '⋯', (e) => favFolderMenu(e, f)),
+          speak ? btn('add', 'Add all to the queue', '＋', () => queueFolder(f.v)) : '');
+        r.dataset.into = f.v;
+        return r;
+      }),
+      ...show.map((f) => row(f, move,
+        tgPic(f.v),
+        h('div', { class: 'tgq-txt', 'data-no-tr': '' }, h('div', { class: 'tgq-title', title: tgName(favItem(f)) }, tgName(favItem(f)))),
+        btn('more', 'Move to a folder', '⋯', (e) => favMenu(e, f)),
+        starBtn(f.v, f.title, true),
+        speak ? btn('add', 'Add to the queue', '＋', () => { if (addFav(f)) toast('Added to the queue.'); }) : '')),
+      ...(show.length ? [] : some.length ? [] : [h('p', { class: 'muted small tgq-none' }, want ? 'No favorite matches that.' : open ? 'This folder is empty. Go back and drag videos onto it, or use ⋯ next to one.' : 'No favorites yet. Click the star next to a video in the queue to keep it here.')]));
+  };
+  const find = h('input', { type: 'search', class: 'fav-find', placeholder: 'Search your favorites', 'aria-label': 'Search your favorites', value: typed, oninput: paint });
+  find.hidden = !!open || (all.length < 6 && !typed);
+  paint();
+  // In a folder: the way back (drag one here to take it out), and all of it at once.
+  const head = open
+    ? h('div', { class: 'fav-head', 'data-into': '' },
+      h('button', { class: 'fav-back', 'data-do': 'back', title: 'Back to all favorites', 'aria-label': 'Back to all favorites', onclick: () => go('') }, '‹'),
+      h('div', { class: 'tgq-title', 'data-no-tr': '' }, open.title),
+      speak && favsIn(favOpen, all, folders).length ? h('button', { class: 'small primary', 'data-do': 'all', onclick: () => queueFolder(favOpen) }, 'Add all to the queue') : '',
+      h('button', { class: 'icon-btn', 'data-do': 'more', title: 'Folder options', 'aria-label': 'Folder options', onclick: (e) => favFolderMenu(e, open) }, '⋯'))
+    : all.length || folders.length ? h('div', { class: 'fav-head' }, find, h('button', { class: 'small', 'data-do': 'new', onclick: () => favNewFolder() }, 'New folder')) : '';
+  box.replaceChildren(head, rows, all.length ? h('p', { class: 'muted small tgq-none' }, where) : '');
+  box.scrollTop = top;
+  if (focused) { find.focus({ preventScroll: true }); find.setSelectionRange(...caret); }
+  // The one you were on with the keyboard, or what took its place.
+  else if (on && onRow < 0) $(`.fav-head [data-do="${on.dataset.do}"]`, box)?.focus({ preventScroll: true });
+  else if (on) (($$('.tgq-row', box).find((r) => r.dataset.id === onId) || $$('.tgq-row', box)[Math.min(onRow, $$('.tgq-row', box).length - 1)])?.querySelector(`[data-do="${on.dataset.do}"]`) || $('#tgq-tab-favs')).focus({ preventScroll: true });
+}
 let queueDrag = null;
 function paintQueue() {
   const el = $('#together');
@@ -9764,25 +10216,28 @@ function paintQueue() {
   if (q.now.title) $('#tg-title').textContent = q.now.title;
   else if (!$('#tg-title').textContent) $('#tg-title').textContent = tr('Watching together');
   $('#tg-by').textContent = q.done ? '' : t.playing ? `· added by ${q.now.by}` : `· paused by ${t.by}`;
+  favTitles([q.now, ...q.next]);
+  const starred = favs();
+  for (const [b, on] of [[$('#tgq-tab-queue'), !favTab], [$('#tgq-tab-favs'), favTab]]) { b.classList.toggle('on', on); b.ariaSelected = String(on); }
+  $('#tgq-tab-favs').textContent = starred.length ? `Favorites (${starred.length})` : 'Favorites';
+  $('#tgq-list').hidden = $('#tgq-foot').hidden = favTab;
+  $('#tgq-favs').hidden = !favTab;
+  $('#tgq-add').hidden = !speak || favTab;
+  if (favTab) return paintFavs(speak);
   if (queueDrag != null) return; // (not under your finger)
   // (Kept from one painting to the next, so they don't blink.)
   const had = new Map([...$('#tgq-list').querySelectorAll('.tgq-pic')].map((p) => [p.dataset.v, p]));
   const pic = (v) => {
     const old = had.get(v);
     if (old) { had.delete(v); return old; }
-    const p = h('div', { class: 'tgq-pic', 'data-v': v, 'aria-hidden': 'true' }, '▶');
-    if (!isTwitch(v)) {
-      const img = h('img', { src: `https://i.ytimg.com/vi/${encodeURIComponent(v)}/mqdefault.jpg`, alt: '', loading: 'lazy', draggable: 'false', referrerpolicy: 'no-referrer' });
-      img.onerror = () => img.remove();
-      p.append(img);
-    }
-    return p;
+    return tgPic(v);
   };
   const row = (i, now) => {
     const del = !now && speak && (i.by_id === S.myId || isMod() || q.only === S.myId || (!q.only && q.need <= 1));
     const r = h('div', { class: `tgq-row${now ? ' now' : ''}`, 'data-id': i.id, draggable: String(!now && mine) },
       pic(i.video),
       h('div', { class: 'tgq-txt', 'data-no-tr': '' }, h('div', { class: 'tgq-title', title: tgName(i) }, tgName(i)), h('div', { class: 'muted small' }, i.by)),
+      starBtn(i.video, i.title, starred.some((f) => f.v === i.video)),
       !now && mine && q.next[0]?.id !== i.id ? h('button', { class: 'icon-btn', 'data-do': 'up', title: 'Play this next', 'aria-label': 'Play this next', onclick: () => queueDo('move', { id: i.id, to: 0 }) }, '↑') : '',
       del ? h('button', { class: 'icon-btn', 'data-do': 'del', title: 'Remove from the queue', 'aria-label': 'Remove from the queue', onclick: () => queueDo('remove', { id: i.id }) }, '✕') : '');
     if (now || !mine) return r;
@@ -9810,7 +10265,6 @@ function paintQueue() {
     h('div', { class: 'tgq-head' }, q.next.length ? `Up next (${q.next.length})` : 'Up next'),
     ...(q.next.length ? q.next.map((i) => row(i, false)) : [h('p', { class: 'muted small tgq-none' }, 'Nothing yet. Paste a link above to add it.')]));
   if (on) $(`#tgq-list [data-id="${onRow}"] [data-do="${onWhat}"]`)?.focus({ preventScroll: true });
-  $('#tgq-add').hidden = !speak;
   $('#tgq-shuffle').disabled = !mine || q.next.length < 2;
   $('#tgq-repeat').disabled = !mine;
   $('#tgq-repeat').classList.toggle('on', q.repeat);
@@ -10764,7 +11218,9 @@ function wire() {
     if (!e.target.closest('#ctx')) $('#ctx').hidden = true;
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { $('#ctx').hidden = true; $('#server-menu').hidden = true; }
+    // (Enter still held from opening a menu doesn't pick from it.)
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest?.('#ctx button')) e.preventDefault();
+    if (e.key === 'Escape') { ctxClose(); $('#server-menu').hidden = true; }
     if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f' && S.conn && $('#modal-root').hidden) { e.preventDefault(); openSearch(); }
     if (e.ctrlKey && !e.altKey) {
       const cur = S.settings?.ui_scale ?? DEFAULT_SCALE;
@@ -10864,6 +11320,8 @@ function wire() {
   $('#tgq-add').onsubmit = (e) => { e.preventDefault(); const i = $('#tgq-link'); if (i.value.trim() && addToQueue(i.value)) i.value = ''; };
   // (Several lines at once: a plain box would join them.)
   $('#tgq-link').onpaste = (e) => { const x = e.clipboardData?.getData('text') || ''; if (!/\S\s+\S/.test(x.trim())) return; e.preventDefault(); $('#tgq-link').value = x.trim().replace(/\s+/g, ' '); };
+  $('#tgq-tab-queue').onclick = () => { favTab = false; paintQueue(); };
+  $('#tgq-tab-favs').onclick = () => { favTab = true; paintQueue(); if (Date.now() - favAt > 60000) syncFavs(); };
   $('#tgq-shuffle').onclick = () => queueDo('shuffle');
   $('#tgq-repeat').onclick = () => queueDo('repeat', { on: !tgQueue()?.repeat });
   $('#tgq-only').onchange = (e) => queueDo('only', { on: e.target.checked });
