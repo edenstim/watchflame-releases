@@ -9552,7 +9552,7 @@ function youtubePlayer(el, video, opts) {
     destroy: () => { clearInterval(hello); clearTimeout(slow); f.close(); },
   };
 }
-const TG = { player: null, video: '', ready: false, applying: 0, lastCur: 0, lastAt: 0, timer: null, volSet: 0, item: 0, since: 0, played: false, told: 0, toldAt: 0, away: false, hid: 0, seen: null, stuck: 0, agreed: false, pausing: null, cmd: '', cmdAt: 0, tail: 0, over: 0 };
+const TG = { player: null, video: '', ready: false, applying: 0, lastCur: 0, lastAt: 0, timer: null, volSet: 0, item: 0, since: 0, played: false, told: 0, toldAt: 0, away: false, hid: 0, seen: null, stuck: 0, agreed: false, pausing: null, cmd: '', cmdAt: 0, tail: 0, over: 0, lead: 0, aim: null, fixFor: null, fixAt: 0, tries: 0 };
 function youtubeId(text) {
   const t = (text || '').trim();
   if (/^[\w-]{11}$/.test(t)) return { id: t, start: 0 };
@@ -9905,6 +9905,16 @@ function tgTell(play) {
   if (play) TG.player.playVideo(); else TG.player.pauseVideo();
 }
 const tgPending = (what) => TG.cmd === what && Date.now() - TG.cmdAt < (what === 'pause' ? 2500 : 5000);
+/// Where loading takes seconds, it's behind again as soon as it plays: jumping after the others
+/// each time would never end. So what loading takes is learned and allowed for, and while nothing
+/// has changed for the others, each further jump waits longer than the last.
+const tgMayFix = (t) => TG.fixFor !== t || Date.now() - TG.fixAt > Math.min(60, 4 * 2 ** TG.tries) * 1000;
+/// It plays again after a jump of ours: how long did that take?
+function tgLanded(t, cur) {
+  if (!TG.aim || TG.aim.done) return;
+  TG.aim.done = true;
+  if (t.playing && TG.fixFor === t) TG.lead = Math.max(0, Math.min(8, TG.aim.lead + tgExpected(t) - cur));
+}
 function applyTogether() {
   const t = S.together?.get(me()?.voice);
   const p = TG.player;
@@ -9963,8 +9973,17 @@ function applyTogether() {
     return;
   }
   TG.over = 0;
-  const moving = Math.abs(cur - want) > 1.5;
-  if (moving) { TG.applying = Date.now(); p.seekTo(want, true); }
+  const moving = Math.abs(cur - want) > 1.5 && tgMayFix(t);
+  let to = cur;
+  if (moving) {
+    // As far ahead as loading takes here, so it's in step once it plays.
+    const d = p.getDuration?.() || 0;
+    const lead = t.playing && !(d && want + TG.lead > d - 3) ? TG.lead : 0;
+    to = want + lead;
+    TG.tries = TG.fixFor === t ? TG.tries + 1 : 0;
+    Object.assign(TG, { applying: Date.now(), fixFor: t, fixAt: Date.now(), aim: { to, lead, at: Date.now() } });
+    p.seekTo(to, true);
+  }
   const state = p.getPlayerState?.();
   // (Come to its end while it's as good as over for the others too: playing would start it anew.)
   const over = state === PS.ENDED && want > (p.getDuration?.() || 0) - 2.5;
@@ -9972,7 +9991,7 @@ function applyTogether() {
   // (Moving one that hasn't started yet starts it.)
   // (Or it's still loading: it would play once it has.)
   if (!t.playing && (state === PS.PLAYING || state === PS.BUFFERING || tgPending('play') || (moving && state !== PS.PAUSED))) tgTell(false);
-  TG.lastCur = want;
+  TG.lastCur = to;
   TG.lastAt = Date.now();
   try { $('#tg-title').textContent = p.getVideoData?.().title || tr('Watching together'); } catch {}
 }
@@ -9983,7 +10002,8 @@ function tgMoved(t, cur, state) {
   const since = (Date.now() - TG.lastAt) / 1000;
   const guess = state === PS.PLAYING ? TG.lastCur + since : TG.lastCur;
   // (Until it has played, where it is isn't your doing. Nor when this window was held up, and
-  // it only looks like a jump.)
+  // it only looks like a jump. Nor is a jump of ours that shows late.)
+  if (TG.aim && Date.now() - TG.aim.at < 15000 && Math.abs(cur - TG.aim.to) < 1.5) return false;
   return TG.played && since < 2 && Math.abs(cur - guess) > 2.5 && Date.now() - TG.applying > 1500 && Math.abs(cur - tgExpected(t)) > 2.5;
 }
 const tgAgrees = (t, state) => state === (t.playing ? PS.PLAYING : PS.PAUSED);
@@ -9998,6 +10018,7 @@ function tgPlayed() {
 function onTgState(state) {
   if (TG.away) { if (state === PS.PAUSED && TG.cmd === 'pause') TG.cmd = ''; return; }
   const first = !TG.played;
+  { const now = togetherUp(); if (now && TG.ready && state === PS.PLAYING && Date.now() - (TG.aim?.at || 0) > 300) tgLanded(now, TG.player.getCurrentTime()); }
   { const now = togetherUp(); if (now && TG.ready && tgAgrees(now, state)) TG.agreed = true; }
   if (state === PS.PLAYING && TG.ready) { tgPlayed(); $('#tg-msg').hidden = true; }
   const told = tgPending('pause') ? 'pause' : TG.cmd === 'play' ? 'play' : '';
@@ -10088,7 +10109,9 @@ function tgTick() {
     if (tgQueue().now.title === '') tgTitles();
   }
   if (moved) return tgSend(t.playing, cur);
-  if (t.playing && state === PS.PLAYING && Math.abs(cur - tgExpected(t)) > 2 && Date.now() - TG.applying > 3000) return applyTogether();
+  if (t.playing && state === PS.PLAYING && Math.abs(cur - tgExpected(t)) > 2 && Date.now() - TG.applying > 3000 && tgMayFix(t)) return applyTogether();
+  // In step again: a hiccup after this is a new one.
+  if (state === PS.PLAYING && TG.aim?.done && Math.abs(cur - tgExpected(t)) < 1) TG.fixFor = null;
   tgPace(t, p, state, cur - tgExpected(t));
 }
 
