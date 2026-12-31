@@ -2491,8 +2491,8 @@ const RECONNECT_WAITS = [1, 2, 4, 8, 15, 30];
 const QUICK_MS = 12_000;
 const quick = (r) => r.drops < 3 && Date.now() - r.at < QUICK_MS;
 /// Most drops are over within seconds (an update of the server, say), and the server holds your
-/// place meanwhile. Only from here on the screen says anything...
-const QUIET_MS = 5000;
+/// place for 10 seconds. Only after that the screen says anything...
+const QUIET_MS = 10_000;
 /// ...except in voice: nobody hears you, so that shows sooner.
 const QUIET_VOICE_MS = 2000;
 /// Shown as gone? (Not for the first seconds.)
