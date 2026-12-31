@@ -51,7 +51,7 @@ Stripe's privacy policy explains how it handles your information: https://stripe
 
 ## Other services the app uses
 
-- **YouTube and Twitch:** if you use Watch together with a YouTube or Twitch video, their players load inside the app, and those companies' own privacy policies apply.
+- **YouTube and Twitch:** if you use Watch together with a YouTube or Twitch video, their players load inside the app, and those companies' own privacy policies apply (for YouTube, that's [Google's privacy policy](https://policies.google.com/privacy)).
 - **Link previews:** when someone posts a link, the app may load that web page to show a preview.
 - **Updates:** the app checks GitHub for new versions and downloads updates from there.
 - **Our website:** www.watchflame.net uses GoatCounter to count visits and download clicks. It records the page, where you came from, your browser and screen size, and your country, but no cookies, no IP addresses kept, and nothing that identifies you or follows you to other sites.

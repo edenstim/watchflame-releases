@@ -54,6 +54,8 @@ What Plus includes may change over time. If we remove something important from P
 
 We give you a personal, non-transferable right to install and use Watchflame. Watchflame updates itself to keep it working and secure. We may change, add or remove features.
 
+**YouTube and Twitch:** Watch together plays videos through YouTube's and Twitch's own players. By using it with YouTube videos, you also agree to the [YouTube Terms of Service](https://www.youtube.com/t/terms). With Twitch, [Twitch's terms](https://www.twitch.tv/p/legal/terms-of-service/) apply.
+
 ## 8. Ending
 
 You can stop using Watchflame at any time. We may suspend or end your access if you break these terms or if we have to for legal reasons. If we ever shut Watchflame down, we'll give reasonable notice when we can, and the app lets server owners export their servers.
