@@ -312,6 +312,24 @@
         <div id="cv-body" hidden>
           <header class="chat-header" id="cv-head"></header>
           <div id="cv-call" hidden></div>
+          <!-- A shared screen over the whole app (renderShareView) -->
+          <div id="sv-bar" hidden>
+            <b id="sv-name" data-no-tr></b><span id="sv-time" class="muted"></span><span class="sv-direct" title="It comes straight from their PC" hidden>Direct</span>
+            <span class="grow"></span>
+            <div id="sv-ctls"></div>
+            <button class="call-ctl" id="sv-hide" title="Hide the people and the chat">💬</button>
+            <button id="sv-small" title="Back to the normal view. The call goes on.">Small view</button>
+            <button id="sv-leave">Leave</button>
+          </div>
+          <div id="sv-stage" hidden>
+            <div id="sv-pic"></div>
+            <div class="sv-over sv-tl"><span id="sv-who"></span><span class="sv-direct" hidden>Direct</span></div>
+            <button class="sv-over" id="sv-open">People and chat <span class="badge" id="sv-new" hidden></span></button>
+            <div class="sv-over" id="sv-float"></div>
+            <div class="sv-over" id="sv-tools"><label title="How loud the shared screen is for you">🔊 <input type="range" id="sv-vol" min="0" max="200" step="5" /></label><button id="sv-full">Full screen</button></div>
+            <div id="sv-grip" title="Drag to resize. Double-click to reset."></div>
+          </div>
+          <div id="sv-people" hidden><div class="sv-sec" id="sv-count"></div><div id="sv-list"></div><div class="sv-sec sv-chat">Chat</div></div>
           <div id="cv-msgs"></div>
           <div id="cv-typing" class="typing-line"></div>
           <div id="cv-reply" hidden><span id="cv-reply-text"></span><button class="icon-btn" id="cv-reply-x" title="Cancel reply">✕</button></div>

@@ -46,7 +46,9 @@ function saveReadMarks(r) { try { localStorage.setItem(READ_KEY, JSON.stringify(
 /// Read up to now. Your other devices are told (`elsewhere`: they told us), so a message
 /// read on the phone isn't still new on the PC.
 /// The open chat is on the screen (on a phone it can be open behind the list).
-const convShown = () => S.view === 'msgs' && !(document.body.classList.contains('phone') && document.body.dataset.pane === 'nav');
+/// Is the open chat in sight? (Not when a shared screen covers it, nor in the moment a dropped
+/// call takes to come back to that.)
+const convShown = () => S.view === 'msgs' && !(SV.on ? !SV.side || document.fullscreenElement?.id === 'sv-stage' : SV.late && SV.late === H.open) && !(document.body.classList.contains('phone') && document.body.dataset.pane === 'nav');
 function markRead(conv, elsewhere) {
   // By the host's time of the newest message (the PCs' clocks may not agree with it).
   const last = (H.msgs.get(conv) || []).reduce((a, m) => Math.max(a, m.ts), H.convs.get(conv)?.last || 0);
@@ -586,7 +588,12 @@ function paintMsgsRail() {
 }
 
 // ---------- opening things ----------
-function openMessages(conv) {
+function openMessages(conv, show = false) {
+  // (The call's chat is hidden beside a shared screen: what you came to read is shown.)
+  if (!SV.side && S.call && S.call.conv === (conv || H.open) && svWanted() && svFits() && (show || (conv && SV.on) || H.unread.has(S.call.conv))) {
+    SV.side = true;
+    localStorage.setItem('wf-sv-side', '1');
+  }
   S.view = 'msgs';
   // Where you'd read up to, for the "New messages" line.
   const to = conv || H.open, mark = H.newSince;
@@ -600,12 +607,13 @@ function openMessages(conv) {
   renderAll();
   setTimeout(() => $('#cv-input')?.focus(), 0);
 }
-function openConv(id) {
+/// `show`: for something in it, so also when it's hidden beside a shared screen.
+function openConv(id, show = false) {
   H.open = id;
   H.reply = null;
   H.editing = null;
   syncConvDraft();
-  openMessages(id);
+  openMessages(id, show);
 }
 /// Each chat keeps its own unsent text, picture and file, like channels do (see syncDraft).
 const convDrafts = new Map(); // conversation -> { text, image, file }
@@ -665,7 +673,7 @@ function messageUser(id) {
   if (!id || id === S.myId) return;
   if (!H.on) { if (S.conn) openDm(id); return; }
   const existing = [...H.convs.values()].find((c) => !c.group && c.members.includes(id));
-  if (existing) return openConv(existing.id);
+  if (existing) return openConv(existing.id, true);
   H.pendingDm = { id, fallback: S.conn ? () => { S.view = null; openDm(id); } : () => toast("They don't have a Watchflame account yet, so you can only message them on a server you share.", true, 6000) };
   homeReq({ t: 'open_dm', with: id });
 }
@@ -1113,6 +1121,7 @@ function renderConvMain() {
   $('#cv-none').hidden = !!c;
   body.hidden = !c;
   if (!c) {
+    svOff();
     $('#cv-none-text').textContent = !S.settings?.account ? 'Sign in to a Watchflame account to message people.' : 'Pick a conversation on the left, or start a new one.';
     return;
   }
@@ -1474,6 +1483,7 @@ async function setConvAttach(blob) {
 const CONV_MAX_FILE = 100 << 20;
 /// Picks what to do with a file: small pictures go inline, anything else as a file.
 function attachToConv(file) {
+  if (SV.on && !convShown()) $('#sv-open').click(); // (dropped on the shared screen: you see it in the chat)
   if (file.type.startsWith('image/') && !/gif$/i.test(file.type) && file.size < 15 << 20) return setConvAttach(file);
   if (file.size > CONV_MAX_FILE) return toast(`Files can be up to 100 MB (that one is ${fmtSize(file.size)}).`, true);
   H.attach = null;
@@ -1810,7 +1820,7 @@ async function joinCall(ev) {
     // You've gone on with it on another device meanwhile: not both.
     if (back && w.users.some((u) => u.id === S.myId && u.voice != null && u.session !== w.session && !back.mine.has(u.session))) return void hangUp(false);
     if (back) { back.at = Date.now(); H.callBack = null; }
-    S.call = { conv: ev.conv, back, by: ev.by, session: w.session, features: w.features || 0, features2: w.features2 || 0, met: !!back?.met, users: new Map(w.users.map((u) => [u.session, u])) };
+    S.call = { conv: ev.conv, back, by: ev.by, session: w.session, features: w.features || 0, features2: w.features2 || 0, met: !!back?.met, since: back?.since || Date.now(), users: new Map(w.users.map((u) => [u.session, u])) };
     const early = S.callPre || [];
     S.callPre = null;
     H.callConnecting = false;
@@ -1858,11 +1868,14 @@ function onCallMsg(m) {
     case 'user_updated':
       // A share is over: the next one is watched anew, also if you're reading another chat meanwhile.
       { const was = c.users.get(m.user.session); const over = was?.screen && !m.user.screen; if (m.user.session !== c.session && (over || (was?.cam && !m.user.cam))) V.set = ''; if (over) directTried.delete(m.user.session); }
+      { const was = c.users.get(m.user.session); if (was && !was.screen && m.user.screen && !m.user.camera && m.user.session !== c.session) svTell(m.user); }
+      if (!m.user.screen) c.direct?.delete(m.user.session);
       c.users.set(m.user.session, m.user);
       if (m.user.session === c.session && (share || camShare) && m.user.voice == null) stopShare();
       break;
     case 'user_left':
       c.users.delete(m.session);
+      c.direct?.delete(m.session);
       break;
     case 'screen_key':
       if (share) share.wantKey = true;
@@ -1874,6 +1887,12 @@ function onCallMsg(m) {
     case 'share_feed':
       // Everyone watching gets it straight from this PC (or not any more): then nothing holds it back.
       if (share) { share.direct = !m.on; share.srvCap = 100; capShares(); paintSharePreview(); renderCallNow(); }
+      return;
+    case 'direct_on':
+      // This PC gets that share straight from theirs (or not any more).
+      c.direct ||= new Set();
+      if (m.on) c.direct.add(m.session); else c.direct.delete(m.session);
+      renderCallNow();
       return;
     case 'direct_note': {
       const u = c.users.get(m.from);
@@ -1980,7 +1999,7 @@ function callDropped(reason, lost = false) {
   const until = last?.until ?? Date.now() + 60_000;
   const slept = Date.now() - wokeAt < 60_000 || Date.now() - lastTick > 150_000;
   if (lost && on && !slept && Date.now() < until) {
-    const b = H.callBack = { conv, started: on.started, until, met: was.met, mine: (last?.mine || new Set()).add(was.session) };
+    const b = H.callBack = { conv, started: on.started, since: was.since, until, met: was.met, mine: (last?.mine || new Set()).add(was.session) };
     b.at0 = Date.now();
     // (Mostly it's over sooner than that.)
     setTimeout(() => {
@@ -2119,12 +2138,263 @@ function renderCallNow() {
   if (c && H.open === c.id && S.view === 'msgs') renderCallPanel(c);
 }
 
+// ---------- a shared screen over the whole app: the screen, who's in the call, the chat ----------
+/// On its own (`on`), when someone else shares a screen in the call whose chat is open.
+/// `side`: the people and the chat beside it. Both are remembered.
+const SV = { on: false, side: localStorage.getItem('wf-sv-side') !== '0', id: null, noCams: false, conv: null, late: null, dropped: false, wait: null, tick: null, idle: null };
+const svWanted = () => localStorage.getItem('wf-sv') !== '0';
+/// The screens others share in your call that you haven't hidden.
+const callScreens = () => (S.call ? [...S.call.users.values()].filter((u) => u.voice != null && u.session !== S.call.session && u.screen && !u.camera && !videoHidden(u)) : []);
+/// Can it be shown? (Not on a phone or in a narrow window, nor while you share your own screen.)
+function svFits() {
+  if (document.body.classList.contains('phone') || (share && !share.camera && !share.replayOnly) || !S.call || !callScreens().length) return false;
+  return S.call.users.get(S.call.session)?.voice != null && $('#app').clientWidth >= 760;
+}
+function svOff() {
+  if (!SV.on) return;
+  SV.on = SV.noCams = false;
+  clearInterval(SV.tick);
+  clearTimeout(SV.idle);
+  if (document.fullscreenElement === $('#sv-stage')) document.exitFullscreen().catch(() => {});
+  $('#app').classList.remove('sv');
+  $('#cv-body').classList.remove('sv', 'noside');
+  for (const id of ['sv-bar', 'sv-stage', 'sv-people']) $(`#${id}`).hidden = true;
+  $('#sv-pic').replaceChildren();
+  $('#sv-list').replaceChildren();
+  SV.late = SV.side ? null : SV.conv; // (with the chat beside it, that was in sight all along)
+  SV.dropped = false;
+  if (SV.side) svSeen();
+}
+/// That chat is in sight again, once it stays so: a dropped call that's back takes a moment to
+/// show its screen over it.
+function svUncovered() {
+  if (!SV.late || SV.on) return;
+  if (SV.late !== H.open) { SV.late = null; return; }
+  if (H.callBack) { SV.dropped = true; return; }
+  if (SV.dropped && S.call) {
+    SV.wait ||= setTimeout(() => { SV.wait = null; SV.dropped = false; svUncovered(); }, 2500);
+    return;
+  }
+  SV.late = null;
+  svSeen();
+}
+/// What was written while the chat was covered is new to you.
+const svSeen = () => setTimeout(() => { if (convShown() && document.hasFocus() && H.unread.has(H.open)) openMessages(H.open); }, 0);
+function svSet(on) {
+  localStorage.setItem('wf-sv', on ? '1' : '0');
+  renderCallNow();
+}
+function svSide(on) {
+  SV.side = on;
+  localStorage.setItem('wf-sv-side', on ? '1' : '0');
+  // (What was written meanwhile is new to you: it opens like any chat.)
+  if (on) openMessages(H.open);
+  else renderCallNow();
+}
+/// The call's buttons. (`short`: without the ones the small view has.)
+function callCtls(short = false) {
+  const cam = video2() ? !!camShare : !!share?.camera;
+  const scr = !!share && !share.camera && !share.replayOnly;
+  const btn = (cls, title, label, fn) => h('button', { class: `call-ctl ${cls}`, title, onclick: fn }, label);
+  return [
+    btn(S.muted ? 'off' : '', S.muted ? 'Unmute' : 'Mute', S.muted ? '🔇' : '🎙', () => toggleMute()),
+    btn(S.deafened ? 'off' : '', S.deafened ? 'Undeafen' : 'Deafen', S.deafened ? '🔕' : '🎧', () => toggleDeafen()),
+    btn(cam ? 'on' : '', cam ? 'Turn camera off' : 'Turn camera on', '📷', () => toggleCamera()),
+    btn(scr ? 'on' : '', scr ? 'Stop sharing your screen' : 'Share your screen', '🖥', (e) => shareMenu(e)),
+    short ? null : btn(VIDOFF.all ? 'off' : '', VIDOFF.all ? "Show everyone's video" : "Turn off everyone's video for you (saves data)", '📺', () => setAllVideoOff(!VIDOFF.all)),
+    !short && svFits() ? btn('', 'Show the shared screen over the whole app', '⤢', () => svSet(true)) : null,
+  ].filter(Boolean);
+}
+/// How loud shared screens are for you in calls (a server's streams have their own).
+const callVolNow = () => localStorage.getItem('wf-call-vol') || '100';
+function callVol(v = callVolNow()) {
+  localStorage.setItem('wf-call-vol', v);
+  $('#sv-vol').value = v;
+  invoke('set_stream_volume', { volume: v / 100 }).catch(() => {});
+}
+/// The sharing menu. Full screen ends first: the menu couldn't be seen there.
+async function shareMenu(e) {
+  if (share?.camera) stopShare(share);
+  if (!document.fullscreenElement) return screenButton(e);
+  e.stopPropagation();
+  const sized = new Promise((r) => { addEventListener('resize', r, { once: true }); setTimeout(r, 700); });
+  await document.exitFullscreen().catch(() => {});
+  await sized;
+  await new Promise((r) => setTimeout(r, 120));
+  if (S.call) screenButton({ type: '', clientX: innerWidth / 2, clientY: innerHeight - 110, stopPropagation() {}, preventDefault() {} });
+}
+/// The call's panel stays as it is while its volume is being dragged.
+function volDrag() {
+  SV.drag = true;
+  const done = () => {
+    for (const k of ['pointerup', 'pointercancel', 'blur']) removeEventListener(k, done);
+    SV.drag = false;
+    setTimeout(renderCallNow, 0);
+  };
+  for (const k of ['pointerup', 'pointercancel', 'blur']) addEventListener(k, done);
+}
+const hangBtn = () => h('button', { class: 'call-ctl hang', title: 'Leave the call', onclick: () => hangUp() }, '📞');
+function svTime() {
+  const s = Math.max(0, Math.round((Date.now() - (S.call?.since ?? Date.now())) / 1000)), two = (n) => String(n).padStart(2, '0');
+  $('#sv-time').textContent = `${s >= 3600 ? `${Math.floor(s / 3600)}:${two(Math.floor(s / 60) % 60)}` : Math.floor(s / 60)}:${two(s % 60)}`;
+  const n = H.unread.get(H.open) || 0; // (0: new, but not known how many)
+  $('#sv-new').hidden = !H.unread.has(H.open);
+  $('#sv-new').textContent = !n ? '•' : n > 99 ? '99+' : String(n);
+}
+/// The buttons over the picture go away while the mouse is still.
+function svMoved() {
+  const st = $('#sv-stage');
+  st.classList.remove('idle');
+  clearTimeout(SV.idle);
+  SV.idle = setTimeout(() => { if (!st.querySelector('.sv-over:hover, .sv-over:focus-visible, .sv-over :focus-visible')) st.classList.add('idle'); }, 2500);
+}
+function renderShareView(c) {
+  const screens = callScreens();
+  const u = screens.find((x) => x.session === SV.id) || screens[0];
+  SV.id = u.session;
+  if (!SV.on) {
+    SV.on = true;
+    SV.conv = c.id;
+    SV.late = null;
+    SV.tick = setInterval(svTime, 1000);
+    svSeen();
+    svMoved();
+  }
+  $('#app').classList.add('sv');
+  $('#cv-body').classList.add('sv');
+  $('#cv-body').classList.toggle('noside', !SV.side);
+  $('#cv-call').hidden = true;
+  for (const id of ['sv-bar', 'sv-stage', 'sv-people']) $(`#${id}`).hidden = false;
+  // The screen. (Left alone when it's the same: this runs at every little change in the call.)
+  const w = vidState(u.session), pic = $('#sv-pic');
+  if (w.canvas.parentElement !== pic) pic.replaceChildren(w.canvas);
+  if (w.frames) pic.querySelector('.tile-msg')?.remove();
+  else if (!pic.querySelector('.tile-msg')) pic.append(h('div', { class: 'tile-msg' }, 'Connecting…'));
+  $('#sv-who').replaceChildren(avatar(u.name, u.id), h('span', {}, `${u.name} is sharing`));
+  for (const el of $$('.sv-direct')) el.hidden = !S.call.direct?.has(u.session);
+  // The bar.
+  $('#sv-name').textContent = convTitle(c);
+  $('#sv-ctls').replaceChildren(...callCtls(true));
+  $('#sv-float').replaceChildren(...callCtls(true), hangBtn());
+  svTime();
+  // Who's there: tiles for up to four, else a list. Another screen can be clicked to show it.
+  const people = [...S.call.users.values()].filter((x) => x.voice != null);
+  const more = screens.filter((x) => x !== u);
+  const tiles = people.length + more.length <= 4;
+  SV.noCams = !tiles || !SV.side; // (nobody sees them: not sent either)
+  $('#sv-count').textContent = `In the call · ${people.length}`;
+  const box = $('#sv-list');
+  box.className = tiles ? 'sv-tiles' : 'sv-rows';
+  const show = (x) => { SV.id = x.session; renderCallNow(); };
+  if (tiles) {
+    box.replaceChildren(...more.map((x) => callTile(x, { id: x.session, camera: false }, () => show(x))), ...people.map((x) => {
+      const cam = x.cam ? { id: x.session | CAM_BIT, camera: true } : x.screen && x.camera ? { id: x.session, camera: true } : null;
+      return callTile(x, cam, null);
+    }));
+  } else {
+    box.replaceChildren(...people.map((x) => {
+      const isMe = x.session === S.call.session, scr = screens.includes(x), speaking = isMe ? S.transmitting : S.speaking.has(x.session);
+      const row = h('div', { class: scr && x !== u ? 'sv-row vu pick' : 'sv-row vu', 'data-session': x.session, title: scr && x !== u ? 'Click to see their screen' : '' }, avatar(x.name, x.id, speaking ? 'speaking' : ''), h('span', { class: 'sv-nm', 'data-no-tr': '' }, x.name), h('span', { class: 'sv-tag' }, scr ? 'Sharing' : isMe ? 'You' : ''));
+      if (x.muted || x.deafened) { const st = h('span', { class: 'sv-st' }); st.innerHTML = x.deafened ? ICON.deaf : ICON.muted; row.append(st); }
+      else if (!isMe && x.trouble) row.append(troubleTag('sv-st'));
+      else if (!isMe && mutedForMe(x.id)) row.append(h('span', { class: 'sv-st', title: 'Muted for you' }, '🔇'));
+      if (scr && x !== u) row.onclick = () => show(x);
+      row.oncontextmenu = (e) => callUserMenu(e, x, isMe);
+      return row;
+    }));
+  }
+  syncCallVideo();
+}
+/// Someone started sharing while you're elsewhere in the app: a button to get there.
+function svTell(u) {
+  const conv = S.call?.conv;
+  if (!conv || (H.open === conv && S.view === 'msgs') || videoHidden(u) || document.body.classList.contains('phone')) return;
+  toastAction(`${u.name} is sharing their screen.`, 'Open', () => { if (S.call?.conv === conv) { S.view = 'msgs'; openConv(conv); } }, 12000);
+}
+function initShareView() {
+  const stage = $('#sv-stage'), full = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else stage.requestFullscreen().catch(() => {}); };
+  for (const k of ['pointermove', 'pointerdown', 'focusin']) stage.addEventListener(k, svMoved);
+  $('#sv-pic').oncontextmenu = (e) => {
+    const u = S.call?.users.get(SV.id);
+    if (document.fullscreenElement || !u) e.preventDefault(); // (menus can't be seen in full screen)
+    else callUserMenu(e, u, false);
+  };
+  $('#sv-pic').ondblclick = $('#sv-full').onclick = full;
+  $('#sv-small').onclick = () => svSet(false);
+  $('#sv-leave').onclick = () => hangUp();
+  $('#sv-hide').onclick = () => svSide(false);
+  $('#sv-open').onclick = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); svSide(true); };
+  document.addEventListener('fullscreenchange', () => { if (SV.on && !document.fullscreenElement) svSeen(); });
+  $('#sv-vol').oninput = (e) => callVol(e.target.value);
+  const width = (w) => { w = Math.round(Math.max(260, Math.min(620, innerWidth / pageZoom() / 2, w))); document.documentElement.style.setProperty('--sv-w', `${w}px`); return w; };
+  if (localStorage.getItem('wf-sv-w')) width(Number(localStorage.getItem('wf-sv-w')) || 340);
+  const grip = $('#sv-grip');
+  grip.onpointerdown = (e) => {
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    grip.classList.add('drag');
+    const from = e.clientX, was = $('#sv-people').offsetWidth;
+    grip.onpointermove = (ev) => localStorage.setItem('wf-sv-w', width(was + (from - ev.clientX) / pageZoom()));
+    grip.onpointerup = grip.onpointercancel = grip.onlostpointercapture = () => { grip.onpointermove = null; grip.classList.remove('drag'); };
+  };
+  grip.ondblclick = () => { localStorage.removeItem('wf-sv-w'); document.documentElement.style.removeProperty('--sv-w'); };
+  // A window made too narrow for it, or wide enough again.
+  window.addEventListener('resize', () => { if (S.call && SV.on !== (svWanted() && svFits())) renderCallNow(); });
+}
+
+/// Someone's tile in a call: their camera or screen (`v`), or their picture. `pick`: a click on the video.
+function callTile(u, v, pick, big = false) {
+  H.selfVids ||= new Map();
+  const isMe = u.session === S.call.session;
+  const speaking = isMe ? S.transmitting : S.speaking.has(u.session);
+  const tile = h('div', { class: `call-tile vu${big ? ' big' : ''}`, 'data-session': u.session, title: v && pick ? 'Click to make it bigger' : u.name });
+  if (v) {
+    const mine = isMe && (v.id & CAM_BIT ? camShare : share);
+    if (mine?.preview) {
+      let el = H.selfVids.get(v.id);
+      if (!el) { el = h('video', { autoplay: true, muted: true, playsinline: true }); H.selfVids.set(v.id, el); }
+      if (el.srcObject?.getVideoTracks()[0] !== mine.preview) el.srcObject = new MediaStream([mine.preview]);
+      el.classList.toggle('mirror', !!mine.camera);
+      tile.append(el);
+    } else if (!isMe && videoHidden(u)) {
+      tile.classList.add('vid-off');
+      tile.title = 'Video off. Click to show it.';
+      tile.append(h('div', { class: 'tile-center' }, avatar(u.name, u.id, `big-av${speaking ? ' speaking' : ''}`)), h('div', { class: 'tile-msg' }, v.camera ? 'Camera hidden' : 'Screen hidden'));
+    } else if (!isMe) {
+      const w = vidState(v.id);
+      tile.append(w.canvas);
+      if (!w.frames) tile.append(h('div', { class: 'tile-msg' }, 'Connecting…'));
+    }
+    tile.append(h('div', { class: 'tile-name' }, avatar(u.name, u.id, speaking ? 'speaking' : ''), u.name, v.camera ? '' : ' · screen', isMe && !v.camera && share?.direct ? ' · Direct' : ''));
+  } else {
+    tile.append(h('div', { class: 'tile-center' }, avatar(u.name, u.id, `big-av${speaking ? ' speaking' : ''}`)), h('div', { class: 'tile-name' }, u.name));
+  }
+  if (u.muted || u.deafened) { const st = h('span', { class: 'tile-st' }); st.innerHTML = u.deafened ? ICON.deaf : ICON.muted; tile.append(st); }
+  else if (!isMe && u.trouble) tile.append(troubleTag('tile-st'));
+  else if (!isMe && mutedForMe(u.id)) tile.append(h('span', { class: 'tile-st', title: 'Muted for you' }, '🔇'));
+  tile.onclick = () => {
+    if (!v) return;
+    // A hidden video: a click shows it (this person's, or everyone's if all were off).
+    if (!isMe && videoHidden(u)) {
+      if (VIDOFF.ids.has(u.id)) setVideoHidden(u.id, false);
+      else setAllVideoOff(false);
+      return;
+    }
+    pick?.();
+  };
+  tile.oncontextmenu = (e) => callUserMenu(e, u, isMe);
+  return tile;
+}
+
 // The call panel: everyone's tile (camera or screen when they share one), and the buttons.
 function renderCallPanel(c) {
   const panel = $('#cv-call');
   const call = H.calls.get(c.id);
+  if (SV.drag && inCall(c.id) && callScreens().length && !SV.on) return; // (its volume's being dragged: drawn again when that's let go)
   panel.innerHTML = '';
   if (!inCall(c.id)) {
+    svOff();
+    svUncovered();
     const back = H.callBack?.conv === c.id;
     const getting = back || H.callConnecting === c.id || H.dialing === c.id;
     panel.hidden = !call && !getting;
@@ -2136,6 +2406,12 @@ function renderCallPanel(c) {
     }
     return;
   }
+  const shared = callScreens().length > 0;
+  if (shared && !S.call.volSet) callVol();
+  S.call.volSet = shared;
+  if (svWanted() && svFits()) return renderShareView(c);
+  svOff();
+  svUncovered();
   panel.hidden = false;
   panel.classList.add('live');
   const users = S.call ? [...S.call.users.values()].filter((u) => u.voice != null) : [];
@@ -2153,58 +2429,9 @@ function renderCallPanel(c) {
   grid.className = `call-grid n${Math.min(tiles.length, 9)}${H.spot != null ? ' spot' : ''}`;
   H.selfVids ||= new Map();
   for (const { u, v } of tiles) {
-    const isMe = u.session === S.call.session;
-    const speaking = isMe ? S.transmitting : S.speaking.has(u.session);
-    const tile = h('div', { class: `call-tile vu${v && H.spot === v.id ? ' big' : ''}`, 'data-session': u.session, title: v ? 'Click to make it bigger' : u.name });
-    if (v) {
-      const mine = isMe && (v.id & CAM_BIT ? camShare : share);
-      if (mine?.preview) {
-        let el = H.selfVids.get(v.id);
-        if (!el) { el = h('video', { autoplay: true, muted: true, playsinline: true }); H.selfVids.set(v.id, el); }
-        if (el.srcObject?.getVideoTracks()[0] !== mine.preview) el.srcObject = new MediaStream([mine.preview]);
-        el.classList.toggle('mirror', !!mine.camera);
-        tile.append(el);
-      } else if (!isMe && videoHidden(u)) {
-        tile.classList.add('vid-off');
-        tile.title = 'Video off. Click to show it.';
-        tile.append(h('div', { class: 'tile-center' }, avatar(u.name, u.id, `big-av${speaking ? ' speaking' : ''}`)), h('div', { class: 'tile-msg' }, v.camera ? 'Camera hidden' : 'Screen hidden'));
-      } else if (!isMe) {
-        const w = vidState(v.id);
-        tile.append(w.canvas);
-        if (!w.frames) tile.append(h('div', { class: 'tile-msg' }, 'Connecting…'));
-      }
-      tile.append(h('div', { class: 'tile-name' }, avatar(u.name, u.id, speaking ? 'speaking' : ''), u.name, v.camera ? '' : ' · screen', isMe && !v.camera && share?.direct ? ' · Direct' : ''));
-    } else {
-      tile.append(h('div', { class: 'tile-center' }, avatar(u.name, u.id, `big-av${speaking ? ' speaking' : ''}`)), h('div', { class: 'tile-name' }, u.name));
-    }
-    if (u.muted || u.deafened) { const st = h('span', { class: 'tile-st' }); st.innerHTML = u.deafened ? ICON.deaf : ICON.muted; tile.append(st); }
-    else if (!isMe && u.trouble) tile.append(troubleTag('tile-st'));
-    else if (!isMe && mutedForMe(u.id)) tile.append(h('span', { class: 'tile-st', title: 'Muted for you' }, '🔇'));
-    tile.onclick = () => {
-      if (!v) return;
-      // A hidden video: a click shows it (this person's, or everyone's if all were off).
-      if (!isMe && videoHidden(u)) {
-        if (VIDOFF.ids.has(u.id)) setVideoHidden(u.id, false);
-        else setAllVideoOff(false);
-        return;
-      }
-      H.spot = H.spot === v.id ? null : v.id;
-      renderCallPanel(c);
-    };
-    tile.oncontextmenu = (e) => callUserMenu(e, u, isMe);
-    grid.append(tile);
+    grid.append(callTile(u, v, () => { H.spot = H.spot === v.id ? null : v.id; renderCallPanel(c); }, v && H.spot === v.id));
   }
-  const cam = video2() ? !!camShare : !!share?.camera;
-  const scr = !!share && !share.camera;
-  const btn = (cls, title, label, fn) => h('button', { class: `call-ctl ${cls}`, title, onclick: fn }, label);
-  const ctl = h('div', { class: 'call-ctls' },
-    btn(S.muted ? 'off' : '', S.muted ? 'Unmute' : 'Mute', S.muted ? '🔇' : '🎙', () => toggleMute()),
-    btn(S.deafened ? 'off' : '', S.deafened ? 'Undeafen' : 'Deafen', S.deafened ? '🔕' : '🎧', () => toggleDeafen()),
-    btn(cam ? 'on' : '', cam ? 'Turn camera off' : 'Turn camera on', '📷', () => toggleCamera()),
-    btn(scr ? 'on' : '', scr ? 'Stop sharing your screen' : 'Share your screen', '🖥', (e) => { if (share?.camera) stopShare(share); screenButton(e); }),
-    btn(VIDOFF.all ? 'off' : '', VIDOFF.all ? "Show everyone's video" : "Turn off everyone's video for you (saves data)", '📺', () => setAllVideoOff(!VIDOFF.all)),
-    btn('hang', 'Leave the call', '📞', () => hangUp()),
-  );
+  const ctl = h('div', { class: 'call-ctls' }, ...callCtls(), shared ? h('label', { class: 'call-vol', title: 'How loud the shared screen is for you' }, '🔊', h('input', { type: 'range', min: 0, max: 200, step: 5, value: callVolNow(), oninput: (e) => callVol(e.target.value), onpointerdown: volDrag })) : null, hangBtn());
   // Your call, nobody else in it yet: say it's ringing.
   const alone = users.length && users.every((u) => u.session === S.call.session);
   const ringing = alone && (S.call.met || S.call.by === S.myId) && h('div', { class: 'call-ringing muted' }, !S.call.met ? `📞 Calling ${convTitle(c)}…` : c.group ? 'Everyone else has left the call. Waiting a moment in case someone comes back…' : `${convTitle(c)} left the call. Waiting a moment in case they come back…`);
@@ -2237,7 +2464,7 @@ function syncCallVideo() {
   if (!S.call) return stopCallVideo();
   // The server only takes a watch from someone in the call's voice: ask once you're in it.
   const mine = S.call.users.get(S.call.session)?.voice ?? null;
-  const want = mine == null ? [] : [...S.call.users.values()].filter((u) => u.voice != null && u.session !== S.call.session && !videoHidden(u)).flatMap((u) => [u.screen ? u.session : null, u.cam ? u.session | CAM_BIT : null]).filter((x) => x != null).sort((a, b) => a - b).slice(0, 9);
+  const want = mine == null ? [] : [...S.call.users.values()].filter((u) => u.voice != null && u.session !== S.call.session && !videoHidden(u)).flatMap((u) => [u.screen ? u.session : null, u.cam && !SV.noCams ? u.session | CAM_BIT : null]).filter((x) => x != null).sort((a, b) => a - b).slice(0, 9);
   const key = `${mine}:${want.join(',')}`;
   if (key === V.set) return;
   V.set = key;

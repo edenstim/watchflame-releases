@@ -1152,7 +1152,7 @@ function renderSpeaking() {
   // Who's talking comes from whichever has the mic: the call, else the server.
   for (const el of $$('.vu')) {
     const sess = Number(el.dataset.session);
-    const callTile = !!el.closest('#cv-call');
+    const callTile = !!el.closest('#cv-call, #sv-list');
     let speaking = false;
     if (callTile && S.call) speaking = sess === S.call.session ? S.transmitting : S.speaking.has(sess);
     else if (!callTile && !S.call && S.conn) speaking = sess === S.conn.session ? S.transmitting : S.speaking.has(sess);
@@ -1215,6 +1215,7 @@ function renderMain() {
     placeTogether(togetherUp(), true);
     return renderConvMain();
   }
+  svOff();
   if (seeOpenChat()) renderSidebar();
   $('#convo').hidden = true;
   $('#home').hidden = !!S.conn;
@@ -3865,7 +3866,10 @@ function onSquadRoom(m) {
 function joinVoice(id) {
   if (me()?.voice === id && wantVoice?.id === id) return; // (else you've just left it)
   // Here now, not back in a call that dropped. (One you've only just asked for still goes ahead.)
-  if (!S.call && !H.callConnecting && H.callBack) H.callBack = H.callWant = null;
+  if (!S.call && !H.callConnecting && H.callBack) {
+    H.callBack = H.callWant = null;
+    if (S.view === 'msgs' && H.convs.has(H.open)) renderCallPanel(H.convs.get(H.open)); // (it isn't coming back)
+  }
   // The mic is the call's while you're in one.
   if (S.call || H.callConnecting) return confirmAction('Leave your call?', 'Joining a voice channel hangs up your call.', async () => { await hangUp(); send({ t: 'join_voice', channel: id }); });
   return send({ t: 'join_voice', channel: id });
@@ -3986,6 +3990,9 @@ function newMessagesLine(box, row, n, since, mark, settle) {
     go,
     h('button', { class: 'x', title: 'Dismiss', onclick: () => { if (mark) mark.noBar = true; bar.remove(); } }, '✕'));
   holder.append(bar);
+  // What's above the messages can grow, or go (a call's panel, a shared screen): it moves along.
+  const placed = new ResizeObserver(() => { if (!bar.isConnected) placed.disconnect(); else if (box.clientHeight) bar.style.top = `${box.offsetTop + 8}px`; });
+  placed.observe(box);
   const onScroll = () => { if (!bar.isConnected) return box.removeEventListener('scroll', onScroll); if (seen()) { if (mark) mark.noBar = true; bar.remove(); box.removeEventListener('scroll', onScroll); } else arrow(); };
   box.addEventListener('scroll', onScroll);
 }
@@ -5841,7 +5848,7 @@ async function openSavedItem(x) {
   markSeen(x.key);
   if (x.kind === 'conv') {
     if (!H.convs.has(x.conv)) return toast("You're no longer in that chat.", true);
-    openConv(x.conv);
+    openConv(x.conv, true);
     convGoTo(x.conv, x.id);
     return;
   }
@@ -11455,6 +11462,7 @@ function wire() {
   $('#stage-chat').onclick = toggleStageChat;
   $('.vb-status').onclick = openNetDetails;
   $('.vb-status').title = 'Connection details';
+  initShareView();
   const vol = $('#stage-vol');
   vol.value = localStorage.getItem('wf-stream-vol') || '100';
   vol.oninput = () => {

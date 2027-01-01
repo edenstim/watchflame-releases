@@ -2457,5 +2457,18 @@
  "Send screen shares straight to friends in calls": "Enviar o compartilhamento de tela direto para os amigos nas chamadas",
  "They aren't in this call.": "Essa pessoa não está nesta chamada.",
  "Your calls keep using the server for screen shares. You can change this in Settings.": "Suas chamadas continuam usando o servidor para o compartilhamento de tela. Você pode mudar isso nas configurações.",
- "· Direct": "· Direto"
+ "· Direct": "· Direto",
+ "{0} is sharing": "{0} está compartilhando",
+ "{0} is sharing their screen.": "{0} está compartilhando a tela.",
+ "Back to the normal view. The call goes on.": "Voltar à visualização normal. A chamada continua.",
+ "Click to see their screen": "Clique para ver a tela",
+ "Full screen": "Tela cheia",
+ "Hide the people and the chat": "Ocultar as pessoas e o chat",
+ "How loud the shared screen is for you": "O volume da tela compartilhada para você",
+ "In the call · {0}": "Na chamada · {0}",
+ "It comes straight from their PC": "Vem direto do PC da pessoa",
+ "People and chat": "Pessoas e chat",
+ "Sharing": "Compartilhando",
+ "Show the shared screen over the whole app": "Mostrar a tela compartilhada no app inteiro",
+ "Small view": "Visualização pequena"
 }
