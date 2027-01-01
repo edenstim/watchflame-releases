@@ -2448,5 +2448,14 @@
  "Smileys": "Caritas",
  "Symbols": "Símbolos",
  "Travel and places": "Viajes y lugares",
- "Turn typed smileys into emoji when I send, like :) into 🙂": "Convertir las caritas escritas en emoji al enviar, como :) en 🙂"
+ "Turn typed smileys into emoji when I send, like :) into 🙂": "Convertir las caritas escritas en emoji al enviar, como :) en 🙂",
+ "— faster, but your friend's PC and yours see each other's IP address": "— más rápido, pero el PC de tu amigo y el tuyo ven la dirección IP del otro",
+ "Faster screen shares with friends": "Pantalla compartida más rápida con amigos",
+ "For that, your PC and your friend's see each other's IP address. It is only used with friends. You can change this in Settings at any time.": "Para eso, tu PC y el de tu amigo ven la dirección IP del otro. Solo se usa con amigos. Puedes cambiarlo en Ajustes cuando quieras.",
+ "Got it": "Entendido",
+ "In calls, screen shares can now go straight between your PC and a friend's. It is faster, and the quality stays up when Watchflame is busy.": "En las llamadas, la pantalla compartida ahora puede ir directamente entre tu PC y el de un amigo. Es más rápido, y la calidad se mantiene cuando Watchflame está muy ocupado.",
+ "Send screen shares straight to friends in calls": "Enviar la pantalla compartida directamente a los amigos en las llamadas",
+ "They aren't in this call.": "Esa persona no está en esta llamada.",
+ "Your calls keep using the server for screen shares. You can change this in Settings.": "Tus llamadas siguen usando el servidor para la pantalla compartida. Puedes cambiarlo en Ajustes.",
+ "· Direct": "· Directo"
 }

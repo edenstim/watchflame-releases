@@ -6186,6 +6186,7 @@ const FEAT2_GUESTS = 4;
 const FEAT2_MYDATA = 512;
 const FEAT2_REPORT = 2048;
 const FEAT2_QUEUE = 65536;
+const FEAT2_DIRECT = 131072;
 const RETAIN_CHOICES = [0, 7, 30, 90, 180, 365, 730, 2555];
 const fmtRetain = (d) => (!d ? 'Forever' : d % 365 === 0 ? (d === 365 ? '1 year' : `${d / 365} years`) : `${d} days`);
 function openRetention() {
@@ -6980,6 +6981,8 @@ async function openSettings() {
     $('#s-recap', m).checked = recapOn();
     $('#s-recap', m).onchange = (e) => localStorage.setItem('wf-recap', e.target.checked ? '1' : '0');
     $('#s-replay-help', m).textContent = `Saves the last ${replaySecs()} seconds of your screen share to Videos\\Watchflame`;
+    $('#s-direct', m).checked = directOn();
+    $('#s-direct', m).onchange = (e) => { localStorage.setItem('wf-direct', e.target.checked ? '1' : '0'); localStorage.setItem('wf-direct-told', '1'); directKeep(); syncDirect(); answerDirect(); };
     $('#s-steam', m).checked = s.share_steam !== false;
     $('#s-steam', m).onchange = (e) => { s.share_steam = e.target.checked; save(); };
     invoke('get_autostart').then((on) => ($('#s-autostart', m).checked = on)).catch(() => {});
@@ -10945,7 +10948,7 @@ function paintSharePreview() {
   if (!share) return;
   const n = share.watchers, st = share.st?.last;
   const info = $('#sp-info');
-  info.textContent = `${share.q.label.replace(' · ', ' ')}${st ? ` · ${Math.round(st.out)} fps sent` : ''}${share.sound ? ' · sound' : ''} · ${n ? `${n} watching` : 'nobody watching yet'}`;
+  info.textContent = `${share.q.label.replace(' · ', ' ')}${st ? ` · ${Math.round(st.out)} fps sent` : ''}${share.sound ? ' · sound' : ''} · ${n ? `${n} watching` : 'nobody watching yet'}${n && share.direct ? ' · Direct' : ''}`;
   info.title = st ? [
     `Screen gives ${Math.round(st.cap)} fps; ${Math.round(st.out)} fps encoded and sent at ${(st.kbps / 1000).toFixed(1)} Mbps (${share.w}×${share.h}, ${codecName(share.codec.codec)} on the ${encoderKind(share) === 'gpu' ? 'graphics card' : 'processor'}, ${st.ms.toFixed(0)} ms a frame).`,
     st.busy ? `${st.busy} frames skipped in the last second: the encoder couldn't keep up. A lower quality helps.` : '',

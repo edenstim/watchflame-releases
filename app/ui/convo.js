@@ -320,6 +320,7 @@ function onHome(ev) {
       }
       H.callEnd = null;
       H.friends = ev.friends || { friends: [], incoming: [], outgoing: [] };
+      directKeep();
       H.activity = new Map(Object.entries(ev.activity || {}));
       H.steam = new Map(Object.entries(ev.steam || {}));
       H.requests = new Set(ev.requests || []);
@@ -482,6 +483,7 @@ function onHome(ev) {
       const before = new Set(H.friends.incoming);
       const wasFriend = new Set(H.friends.friends);
       H.friends = ev.friends;
+      directKeep();
       const asked = ev.friends.incoming.filter((id) => !before.has(id));
       if (asked.length) { chime(); toast(`${asked.map((id) => person(id).name).join(', ')} sent you a friend request.`, false, 7000); }
       const accepted = ev.friends.friends.filter((id) => !wasFriend.has(id) && !before.has(id));
@@ -497,6 +499,7 @@ function onHome(ev) {
       break;
     case 'blocked':
       H.blocked = new Set(ev.ids);
+      directKeep();
       for (const id of H.blocked) S.unread.delete(id);
       break;
     case 'call':
@@ -1853,6 +1856,8 @@ function onCallMsg(m) {
   switch (m.t) {
     case 'user_joined':
     case 'user_updated':
+      // A share is over: the next one is watched anew, also if you're reading another chat meanwhile.
+      { const was = c.users.get(m.user.session); const over = was?.screen && !m.user.screen; if (m.user.session !== c.session && (over || (was?.cam && !m.user.cam))) V.set = ''; if (over) directTried.delete(m.user.session); }
       c.users.set(m.user.session, m.user);
       if (m.user.session === c.session && (share || camShare) && m.user.voice == null) stopShare();
       break;
@@ -1864,8 +1869,21 @@ function onCallMsg(m) {
       if (share?.native) invoke('native_share_key').catch(() => {});
       return;
     case 'screen_watchers':
-      if (share) share.watchers = m.count;
+      if (share) { share.watchers = m.count; paintSharePreview(); }
       return;
+    case 'share_feed':
+      // Everyone watching gets it straight from this PC (or not any more): then nothing holds it back.
+      if (share) { share.direct = !m.on; share.srvCap = 100; capShares(); paintSharePreview(); renderCallNow(); }
+      return;
+    case 'direct_note': {
+      const u = c.users.get(m.from);
+      if (!u) return;
+      if (!directWith(u.id)) { directLate.add(m.from); return; }
+      invoke('direct_note', { from: m.from, peer: u.id, data: m.data, watching: share?.watchers || 1 })
+        .then((again) => { if (again && S.call === c) { directTried.delete(m.from); syncDirect(); } })
+        .catch((e) => console.warn('direct share', e));
+      return;
+    }
     case 'cam_key':
       if (camShare) camShare.wantKey = true;
       return;
@@ -2098,7 +2116,7 @@ function setAllVideoOff(off) {
 /// Redraws the open call, if there is one.
 function renderCallNow() {
   const c = H.convs?.get(S.call?.conv);
-  if (c) renderCallPanel(c);
+  if (c && H.open === c.id && S.view === 'msgs') renderCallPanel(c);
 }
 
 // The call panel: everyone's tile (camera or screen when they share one), and the buttons.
@@ -2155,7 +2173,7 @@ function renderCallPanel(c) {
         tile.append(w.canvas);
         if (!w.frames) tile.append(h('div', { class: 'tile-msg' }, 'Connecting…'));
       }
-      tile.append(h('div', { class: 'tile-name' }, avatar(u.name, u.id, speaking ? 'speaking' : ''), u.name, v.camera ? '' : ' · screen'));
+      tile.append(h('div', { class: 'tile-name' }, avatar(u.name, u.id, speaking ? 'speaking' : ''), u.name, v.camera ? '' : ' · screen', isMe && !v.camera && share?.direct ? ' · Direct' : ''));
     } else {
       tile.append(h('div', { class: 'tile-center' }, avatar(u.name, u.id, `big-av${speaking ? ' speaking' : ''}`)), h('div', { class: 'tile-name' }, u.name));
     }
@@ -2228,9 +2246,69 @@ function syncCallVideo() {
   const { Channel } = window.__TAURI__.core;
   V.ch = new Channel();
   V.ch.onmessage = onVidFrame;
-  invoke('video_watch', { sessions: want, channel: V.ch }).catch((e) => toast(errText(e), true));
+  invoke('video_watch', { sessions: want, channel: V.ch }).then(syncDirect).catch((e) => toast(errText(e), true));
 }
+// ---------- screen shares straight between two friends' PCs (docs/DIRECT-SHARES.md) ----------
+const directOn = () => localStorage.getItem('wf-direct') !== '0';
+/// May a share go straight between this person's PC and yours? You'd see each other's IP address:
+/// only friends, and only once you've been told about it.
+const directWith = (id) => !window.WF_WEB && directOn() && id !== S.myId && isFriend(id) && !H.blocked.has(id) && directTold();
+/// The first time, a window says what it is, and nothing goes straight until that's closed.
+function directTold() {
+  if (localStorage.getItem('wf-direct-told')) return true;
+  if (H.directNote || (S.call && H.directShown === S.call)) return false;
+  H.directNote = true;
+  H.directShown = S.call;
+  // (Maybe later, once another window is closed: you may have chosen in Settings by then.)
+  whenFree(() => localStorage.getItem('wf-direct-told') || !S.call ? (H.directNote = false) : openModal((m, close) => {
+    const said = () => localStorage.setItem('wf-direct-told', '1');
+    const no = () => { localStorage.setItem('wf-direct', '0'); said(); close(); toast('Your calls keep using the server for screen shares. You can change this in Settings.', false, 5000); };
+    // (Closed some other way, by another window say: that's no yes. It's asked again in the next call.)
+    m.onclose = () => { H.directNote = false; syncDirect(); answerDirect(); };
+    m.append(
+      h('h2', {}, 'Faster screen shares with friends'),
+      h('p', {}, 'In calls, screen shares can now go straight between your PC and a friend\'s. It is faster, and the quality stays up when Watchflame is busy.'),
+      h('p', {}, 'For that, your PC and your friend\'s see each other\'s IP address. It is only used with friends. You can change this in Settings at any time.'),
+      h('div', { class: 'modal-actions' }, h('button', { onclick: no }, 'Turn off'), h('button', { class: 'primary', onclick: () => { said(); close(); } }, 'Got it')),
+    );
+  }, true));
+  return false;
+}
+const directTried = new Set();
+/// Who asked before you'd closed that window, or while it was off. Once you've said yes they're
+/// told to ask again: they may have changed their mind meanwhile.
+const directLate = new Set();
+function answerDirect() {
+  for (const from of directLate) {
+    const u = S.call?.users.get(from);
+    if (u && !directWith(u.id)) continue;
+    directLate.delete(from);
+    if (u) invoke('direct_again', { to: from, peer: u.id }).catch((e) => console.warn('direct share', e));
+  }
+}
+/// Asks for the screens you watch in this call straight from their PCs, once for each.
+function syncDirect() {
+  if (window.WF_WEB || !S.call || !((S.call.features2 || 0) & FEAT2_DIRECT)) return;
+  if (!V.set) return; // (watched anew once the call is on the screen: then)
+  const on = V.set.slice(V.set.indexOf(':') + 1).split(',').filter(Boolean).map(Number);
+  for (const s of directTried) if (!on.includes(s)) directTried.delete(s);
+  for (const s of on) {
+    const u = S.call.users.get(s);
+    if (!u || u.camera || directTried.has(s) || !directWith(u.id)) continue;
+    directTried.add(s);
+    invoke('direct_want', { video: s, peer: u.id }).catch((e) => console.warn('direct share', e));
+  }
+}
+/// Someone isn't a friend any more, or it was switched off: theirs go through the server again.
+function directKeep() {
+  if (window.WF_WEB || !S.call) return;
+  if (!directOn()) directTried.clear(); // (on again: asked for again)
+  invoke('direct_keep', { peers: directOn() ? H.friends.friends.filter((id) => !H.blocked.has(id)) : [] }).catch(() => {});
+}
+
 function stopCallVideo() {
+  directTried.clear();
+  directLate.clear();
   if (!V.ch && !V.decs.size) return;
   for (const w of V.decs.values()) { try { w.dec?.close(); } catch {} }
   V.decs.clear();
